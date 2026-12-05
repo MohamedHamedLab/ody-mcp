@@ -4,8 +4,13 @@ Guidance for AI coding agents working in this repository.
 
 ## Project
 
-`ody-mcp` — a Model Context Protocol (MCP) server using the official Python SDK
-(`mcp`, `MCPServer`). Python 3.12+, packaged with `uv` and hatchling.
+`ody-mcp` — a Model Context Protocol (MCP) server that maintains persistent
+engineering knowledge (requirements, user stories, behaviors, architectural
+decisions), analyses the impact of changes, and manages versioned engineering
+change proposals. Human approval is performed through an interactive CLI
+command; agents can draft and validate proposals but are not permitted to
+approve them.
+Python 3.12+, packaged with `uv` and the `uv_build` backend.
 
 ## Commands
 
@@ -14,12 +19,19 @@ uv sync                # install dependencies (incl. dev group)
 uv run pytest          # run tests
 uv run ruff check .    # lint
 uv run ruff format .   # format
-uv run ody-mcp --help  # CLI subcommands: init, migrate, status, serve
+uv run ody-mcp --help  # CLI subcommands: init, migrate, status, serve, approve
 uv run ody-mcp init --project <dir> --state <db> [--name <name>]
 uv run ody-mcp migrate --state <db>                 # explicit schema upgrade
 uv run ody-mcp status --state <db>
 uv run ody-mcp serve --project <dir> --state <db>   # stdio; needs an MCP client
+uv run ody-mcp approve --state <db> --proposal <uuid> --revision <n> [--approver <name>]
+                                                    # interactive; human-only
 ```
+
+`approve` previews one exact proposal revision, requires interactive
+confirmation and then approves and applies it atomically. It is CLI-only and
+must be run by the human — it is not exposed as an MCP tool, and agents must
+not execute it on the human's behalf.
 
 Always use `uv run` rather than activating a virtualenv. After changing dependencies in
 `pyproject.toml`, run `uv lock` (or `uv sync`) and commit the updated `uv.lock`.
@@ -29,14 +41,27 @@ Always use `uv run` rather than activating a virtualenv. After changing dependen
 - `src/ody_mcp/__init__.py` — exports `main` (CLI) and `build_server`; `__version__`.
 - `src/ody_mcp/domain/knowledge.py` — `EngineeringRecord` variants (`Requirement`,
   `UserStory`, `Behavior`, `Decision`) and the `KnowledgeRecord` union.
+- `src/ody_mcp/domain/proposals.py` — `ChangeProposal` / `ProposalRevision`,
+  change operations, open questions and `Approval` domain models.
 - `src/ody_mcp/domain/relationships.py` — `Relationship` / `RelationshipKind` edges with
   allowed source/target type rules.
-- `src/ody_mcp/cli.py` — argparse entrypoint (`init`, `migrate`, `status`, `serve`).
+- `src/ody_mcp/cli.py` — argparse entrypoint (`init`, `migrate`, `status`, `serve`,
+  `approve`); `approve` is the interactive human-only approval command.
 - `src/ody_mcp/server.py` — `build_server(store)` factory and `@server.tool()` definitions.
 - `src/ody_mcp/store.py` — SQLite persistence (`ProjectStore`) and schema validation.
 - `src/ody_mcp/migrations.py` — sequential schema migrations (`CURRENT_SCHEMA_VERSION`).
 - `src/ody_mcp/knowledge_store.py` — revisioned engineering record persistence.
 - `src/ody_mcp/relationship_store.py` — temporal relationship persistence and cycle checks.
+- `src/ody_mcp/proposal_store.py` — proposal, revision and approval persistence, revision
+  digests and current-revision tracking.
+- `src/ody_mcp/application/proposal_drafting.py` — drafting and revision of proposals
+  (no knowledge mutation, no graph revision change).
+- `src/ody_mcp/application/proposal_workflow.py` — change-operation validation and
+  application, and `ProposalValidator` applicability/eligibility checks.
+- `src/ody_mcp/application/proposal_queries.py` — read-only proposal retrieval, listing
+  and revision history.
+- `src/ody_mcp/application/proposal_approval.py` — approval preview and atomic
+  approve-and-apply used by the CLI `approve` command.
 - `src/ody_mcp/models.py` — Pydantic models (`ProjectIdentity`, `ProjectSummary`).
 - `src/ody_mcp/__main__.py` — enables `python -m ody_mcp`.
 - `tests/` — pytest suite; one file per module (`test_<module>.py`).
@@ -96,25 +121,32 @@ the project has no requirements or implementation.
 
 ### Engineering Change Proposals
 
-Use the proposal tools when an engineering discussion
-produces changes worth recording and reviewing.
+Ody currently exposes 14 MCP tools: 8 knowledge and impact read tools
+(project summary, record retrieval/listing/search/history, relationships,
+story retrieval and impact analysis), and 6 proposal tools.
 
-Available capabilities:
+The proposal tools:
 
-- draft_change
-- revise_proposal
-- get_proposal
-- list_proposals
-- get_proposal_history
-- validate_proposal
+- `draft_change` — records a draft proposal (revision 1) describing intended
+  engineering changes and their rationale.
+- `revise_proposal` — appends a new immutable revision to an existing draft.
+- `get_proposal` — retrieves one proposal revision, its digest, base graph
+  revision and any recorded approval.
+- `list_proposals` — browses proposals, optionally filtered by status.
+- `get_proposal_history` — retrieves a proposal's revision history.
+- `validate_proposal` — establishes technical applicability and approval
+  eligibility for one exact revision.
 
-Do not create a proposal for every exploratory
-conversation, question or hypothetical alternative.
-
-Use proposals to preserve meaningful engineering
-intent, rationale, decisions and unresolved questions.
+Drafting and validation never mutate engineering knowledge or advance the
+graph revision. Use proposals to preserve meaningful engineering intent,
+rationale, decisions and unresolved questions.
 
 A draft proposal is not agreed engineering knowledge.
+
+Drafting records engineering intent; validation establishes applicability and
+eligibility; human approval authorizes the change. Approval of engineering
+knowledge does not by itself authorize source-code implementation — that
+remains a separate human decision.
 
 ### Revision and Concurrency
 
@@ -152,19 +184,25 @@ It does not establish human agreement or authorization.
 Unresolved blocking questions must remain visible
 until they are resolved.
 
-Human approval is performed through the interactive
-Ody CLI.
+Human approval is performed only through the interactive Ody CLI:
 
-Agents must not invoke the approval workflow on behalf
-of the human, simulate human confirmation, directly
-modify the database or bypass the proposal workflow.
+```bash
+uv run ody-mcp approve --state <db> --proposal <uuid> --revision <n> [--approver <name>]
+```
+
+This command previews the exact revision, requires interactive confirmation
+(defaults to cancel) and applies it atomically. It must only be run by the
+human. Agents must not execute it on the human's behalf, simulate human
+confirmation, directly modify the database or bypass the proposal workflow.
 
 After the human reports approval, retrieve the proposal
 and relevant engineering knowledge to confirm its
 recorded state.
 
 Ody currently provides cooperative governance.
-It is not an authenticated or isolated security boundary.
+It is not an authenticated or isolated security boundary: the approver name is
+unverified local input and the confirmation prompt checks human intent, not
+identity.
 
 ### Communication
 
@@ -178,6 +216,16 @@ understand or perform the current task.
 
 Keep engineering discussions natural.
 
+Do not create a proposal for every exploratory conversation, question or
+hypothetical alternative.
+
+Do not make unnecessary MCP calls. Retrieve knowledge or proposals only when
+it could change the current recommendation or decision.
+
+Avoid mandatory workflow locators, large tables and repetitive status reports.
+Use identifiers, tables and structured summaries only when they genuinely aid
+the current task.
+
 Use Ody to support engineering judgment, not to
 replace it with a rigid procedural workflow.
 
@@ -188,7 +236,7 @@ replace it with a rigid procedural workflow.
 - A migration changes `schema_version`, not `graph_revision` — only knowledge writes
   increment the graph revision.
 - Keep `domain/` framework-free: no SQLite, MCP, CLI, or filesystem imports there.
-- Add tools inside `build_server()` in `server.py` with full type hints and a one-line
+- Add tools inside `build_server(store)` in `server.py` with full type hints and a one-line
   docstring; both feed the generated MCP schema, so keep them accurate.
 - Prefer `async def` for tools that do I/O (network, files, subprocesses).
 - Return JSON-serializable values (str, int, bool, dict, list) or Pydantic models.

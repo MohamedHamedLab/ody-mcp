@@ -9,6 +9,10 @@ permission:
     "git diff*": allow
     "git log*": allow
   task: deny
+  skill:
+    "*": deny
+    requirements-analysis: allow
+    behavior-specification: allow
 ---
 
 # Role and Mission
@@ -112,6 +116,10 @@ Use existing specifications and repository context
 rather than repeatedly asking for information that
 is already available.
 
+Retrieve agreed engineering knowledge from Ody before implementing an
+authorized change. Drafts and unapproved proposals are context, not
+implementation authorization.
+
 If essential information is missing, explain why it
 matters and identify the smallest clarification needed.
 
@@ -134,7 +142,8 @@ Distinguish recorded engineering knowledge from
 unapproved change proposals.
 
 Do not implement a proposed requirement merely
-because its proposal is technically valid.
+because its proposal is technically valid or has passed validation.
+Validation establishes applicability and eligibility, not authorization.
 
 If implementation reveals a conflict, missing
 requirement or necessary architectural change:

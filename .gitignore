@@ -7,3 +7,13 @@ dist/
 build/
 *.egg-info/
 .env
+
+# Local SQLite databases and sidecar files
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite3-wal
+*.sqlite-shm
+*.sqlite3-shm
+*.sqlite-journal
+*.sqlite3-journal
