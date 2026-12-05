@@ -238,6 +238,81 @@ def get_approval(
     )
 
 
+def insert_proposal(
+    connection: sqlite3.Connection,
+    revision: ProposalRevision,
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO change_proposals (
+            id,
+            status,
+            current_revision,
+            created_at
+        )
+        VALUES (?, ?, ?, ?)
+        """,
+        (
+            str(revision.proposal_id),
+            ProposalStatus.DRAFT.value,
+            1,
+            revision.created_at.isoformat(),
+        ),
+    )
+
+
+def insert_proposal_revision(
+    connection: sqlite3.Connection,
+    revision: ProposalRevision,
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO change_proposal_revisions (
+            proposal_id,
+            revision,
+            base_graph_revision,
+            payload,
+            digest,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(revision.proposal_id),
+            revision.revision,
+            revision.base_graph_revision,
+            canonical_payload(revision),
+            proposal_digest(revision),
+            revision.created_at.isoformat(),
+        ),
+    )
+
+
+def update_proposal_current_revision(
+    connection: sqlite3.Connection,
+    proposal_id: UUID,
+    *,
+    expected_revision: int,
+    new_revision: int,
+) -> int:
+    result = connection.execute(
+        """
+        UPDATE change_proposals
+        SET current_revision = ?
+        WHERE id = ?
+          AND current_revision = ?
+          AND status = 'draft'
+        """,
+        (
+            new_revision,
+            str(proposal_id),
+            expected_revision,
+        ),
+    )
+
+    return result.rowcount
+
+
 class ProposalStore:
     def __init__(self, project_store: ProjectStore):
         self.project_store = project_store
@@ -251,31 +326,11 @@ class ProposalStore:
                 "New proposals must start at revision 1."
             )
 
-        payload = canonical_payload(revision)
-        digest = proposal_digest(revision)
-        timestamp = revision.created_at.isoformat()
-
         with self.project_store.connect(require_schema=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
 
             try:
-                connection.execute(
-                    """
-                    INSERT INTO change_proposals (
-                        id,
-                        status,
-                        current_revision,
-                        created_at
-                    )
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        str(revision.proposal_id),
-                        ProposalStatus.DRAFT.value,
-                        1,
-                        timestamp,
-                    ),
-                )
+                insert_proposal(connection, revision)
 
             except sqlite3.IntegrityError as error:
                 if _is_duplicate_constraint(error):
@@ -288,27 +343,7 @@ class ProposalStore:
                 ) from error
 
             try:
-                connection.execute(
-                    """
-                    INSERT INTO change_proposal_revisions (
-                        proposal_id,
-                        revision,
-                        base_graph_revision,
-                        payload,
-                        digest,
-                        created_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        str(revision.proposal_id),
-                        revision.revision,
-                        revision.base_graph_revision,
-                        payload,
-                        digest,
-                        timestamp,
-                    ),
-                )
+                insert_proposal_revision(connection, revision)
 
             except sqlite3.IntegrityError as error:
                 raise ProposalStoreError(
@@ -329,10 +364,6 @@ class ProposalStore:
                 f"Proposal payload identity {revision.proposal_id} "
                 f"does not match target proposal {proposal_id}."
             )
-
-        payload = canonical_payload(revision)
-        digest = proposal_digest(revision)
-        timestamp = revision.created_at.isoformat()
 
         with self.project_store.connect(require_schema=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -366,27 +397,7 @@ class ProposalStore:
                 )
 
             try:
-                connection.execute(
-                    """
-                    INSERT INTO change_proposal_revisions (
-                        proposal_id,
-                        revision,
-                        base_graph_revision,
-                        payload,
-                        digest,
-                        created_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        str(proposal_id),
-                        revision.revision,
-                        revision.base_graph_revision,
-                        payload,
-                        digest,
-                        timestamp,
-                    ),
-                )
+                insert_proposal_revision(connection, revision)
 
             except sqlite3.IntegrityError as error:
                 if _is_duplicate_constraint(error):
@@ -399,19 +410,11 @@ class ProposalStore:
                 ) from error
 
             try:
-                result = connection.execute(
-                    """
-                    UPDATE change_proposals
-                    SET current_revision = ?
-                    WHERE id = ?
-                      AND current_revision = ?
-                      AND status = 'draft'
-                    """,
-                    (
-                        revision.revision,
-                        str(proposal_id),
-                        expected_revision,
-                    ),
+                updated = update_proposal_current_revision(
+                    connection,
+                    proposal_id,
+                    expected_revision=expected_revision,
+                    new_revision=revision.revision,
                 )
 
             except sqlite3.IntegrityError as error:
@@ -419,7 +422,7 @@ class ProposalStore:
                     "Optimistic proposal update failed."
                 ) from error
 
-            if result.rowcount != 1:
+            if updated != 1:
                 raise ProposalRevisionConflictError(
                     "Proposal revision changed concurrently."
                 )
