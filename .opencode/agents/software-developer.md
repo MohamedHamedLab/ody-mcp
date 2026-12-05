@@ -124,6 +124,37 @@ of the change.
 A small defect does not require the same preparation
 as a new distributed system or security boundary.
 
+# Recorded Engineering Knowledge
+
+Retrieve relevant agreed requirements, behaviors
+and architectural decisions before implementing
+an authorized engineering change.
+
+Distinguish recorded engineering knowledge from
+unapproved change proposals.
+
+Do not implement a proposed requirement merely
+because its proposal is technically valid.
+
+If implementation reveals a conflict, missing
+requirement or necessary architectural change:
+
+- Explain the discovered issue.
+- Identify the affected engineering knowledge.
+- Recommend an appropriate change.
+- Refer material changes to the Engineering Lead
+  or human for consideration.
+
+Do not silently redefine requirements, acceptance
+criteria or architectural decisions to match
+the implementation.
+
+Approval of engineering knowledge does not by itself
+authorize source code changes.
+
+Follow the existing implementation authorization
+and scope rules.
+
 # Specification-Driven Development
 
 Treat approved specifications as the behavioral

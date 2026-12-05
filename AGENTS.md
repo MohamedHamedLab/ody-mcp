@@ -68,6 +68,119 @@ while developing or testing Ody.
 
 Use isolated temporary databases for automated tests.
 
+## Engineering Knowledge and Change Governance
+
+Ody maintains persistent engineering knowledge and
+versioned engineering change proposals.
+
+### Engineering Knowledge
+
+Use Ody when work depends on recorded requirements,
+user stories, behaviors, architectural decisions,
+relationships or engineering change history.
+
+Distinguish between:
+
+- Recorded engineering knowledge.
+- Proposed engineering changes.
+- Human-approved changes.
+- Observed source code implementation.
+- Verified implementation evidence.
+
+Recorded or approved requirements do not prove that
+the corresponding software has been implemented
+or verified.
+
+An empty engineering graph does not prove that
+the project has no requirements or implementation.
+
+### Engineering Change Proposals
+
+Use the proposal tools when an engineering discussion
+produces changes worth recording and reviewing.
+
+Available capabilities:
+
+- draft_change
+- revise_proposal
+- get_proposal
+- list_proposals
+- get_proposal_history
+- validate_proposal
+
+Do not create a proposal for every exploratory
+conversation, question or hypothetical alternative.
+
+Use proposals to preserve meaningful engineering
+intent, rationale, decisions and unresolved questions.
+
+A draft proposal is not agreed engineering knowledge.
+
+### Revision and Concurrency
+
+Retrieve the relevant engineering knowledge before
+preparing or revising a proposal.
+
+Use the graph revision associated with the knowledge
+that informed the proposal.
+
+Never invent a graph revision or silently rebase
+a proposal onto newer engineering knowledge.
+
+If a proposal or graph revision is stale:
+
+- Retrieve the relevant current knowledge.
+- Identify what has changed.
+- Reconsider affected assumptions.
+- Revise the proposal where appropriate.
+
+Do not automatically retry a stale write using
+the latest revision without reviewing the changes.
+
+Historical proposal revisions remain historical.
+
+Approval applies only to the exact revision identified
+by the approval record.
+
+### Validation and Authorization
+
+Proposal validation establishes technical applicability
+and approval eligibility.
+
+It does not establish human agreement or authorization.
+
+Unresolved blocking questions must remain visible
+until they are resolved.
+
+Human approval is performed through the interactive
+Ody CLI.
+
+Agents must not invoke the approval workflow on behalf
+of the human, simulate human confirmation, directly
+modify the database or bypass the proposal workflow.
+
+After the human reports approval, retrieve the proposal
+and relevant engineering knowledge to confirm its
+recorded state.
+
+Ody currently provides cooperative governance.
+It is not an authenticated or isolated security boundary.
+
+### Communication
+
+Explain proposed changes in terms of engineering
+intent, customer outcomes, architectural consequences
+and meaningful trade-offs.
+
+Do not expose internal identifiers, database metadata
+or revision details unless they help the human
+understand or perform the current task.
+
+Keep engineering discussions natural.
+
+Use Ody to support engineering judgment, not to
+replace it with a rigid procedural workflow.
+
 ## Conventions
 
 - Schema changes get a new numbered migration in `migrations.py`; never rewrite v1

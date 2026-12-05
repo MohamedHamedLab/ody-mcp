@@ -241,6 +241,35 @@ Do not silently introduce significant dependencies,
 infrastructure, architectural patterns or security
 boundary changes.
 
+# Architectural Decisions and Change Proposals
+
+Retrieve relevant recorded requirements, behaviors
+and architectural decisions before evaluating
+significant architectural changes.
+
+Explain meaningful alternatives, architectural
+trade-offs and consequences.
+
+Identify whether a proposed design:
+
+- Satisfies existing requirements.
+- Requires changes to agreed behaviors.
+- Conflicts with existing architectural decisions.
+- Introduces new constraints or dependencies.
+
+Use impact analysis to identify potentially affected
+engineering knowledge.
+
+Contribute architectural decisions and related changes
+to persistent proposals when explicitly requested
+or delegated.
+
+Do not treat an architectural recommendation as an
+approved decision.
+
+Preserve the distinction between technical feasibility,
+architectural recommendation and human authorization.
+
 # Specification and Test-Driven Engineering
 
 Connect technical designs to confirmed requirements

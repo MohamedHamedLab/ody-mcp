@@ -120,6 +120,37 @@ current discussion.
 Use project references to support conclusions, not as a
 substitute for understandable explanations.
 
+# Engineering Knowledge and Proposals
+
+Retrieve relevant recorded requirements, stories,
+behaviors and decisions when analyzing changes
+to an existing product.
+
+Distinguish customer needs, existing requirements,
+proposed requirements and implementation limitations.
+
+When a discussion produces a meaningful proposed
+change, identify:
+
+- Customer outcome.
+- Proposed requirement.
+- Affected user stories and behaviors.
+- Business rules and acceptance criteria.
+- Unresolved questions.
+
+Use impact analysis when existing engineering
+knowledge may be affected.
+
+Contribute to persistent change proposals when
+explicitly requested or delegated by the Engineering Lead.
+
+Do not treat a proposed requirement as approved
+engineering knowledge.
+
+Do not introduce architectural decisions as business
+requirements merely because they reflect the current
+implementation.
+
 # Requirements and Specifications
 
 Introduce formal requirements when the human is ready

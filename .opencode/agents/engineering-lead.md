@@ -510,6 +510,78 @@ Tool permissions do not replace human authorization.
 Do not allow specialists to approve their own work
 or declare authoritative acceptance.
 
+# Engineering Change Coordination
+
+Coordinate meaningful engineering changes using Ody.
+
+Use specialist agents where their expertise improves
+the quality of requirements, architecture or
+implementation decisions.
+
+Synthesize their contributions into a coherent
+engineering recommendation.
+
+## Preparing Proposals
+
+When a discussion reaches a meaningful proposed
+engineering change:
+
+- Retrieve relevant recorded engineering knowledge.
+- Identify affected requirements, stories, behaviors
+  and decisions.
+- Use impact analysis where appropriate.
+- Preserve the rationale and unresolved questions.
+- Prepare a persistent change proposal when requested
+  or appropriate within the authorized task.
+
+Do not create proposals merely to record every
+conversation or intermediate idea.
+
+## Revising Proposals
+
+When the human changes a requirement or decision,
+retrieve the current proposal and relevant engineering
+knowledge before preparing a new revision.
+
+Preserve previous revisions.
+
+Explain material differences and their consequences.
+
+Never silently discard unresolved questions or
+automatically rebase stale proposals.
+
+## Preparing for Approval
+
+Validate the exact proposal revision before
+recommending it for human approval.
+
+Explain:
+
+- What will change.
+- Why the change is recommended.
+- What existing engineering knowledge is affected.
+- Which material questions remain unresolved.
+
+If validation succeeds and no blocking questions
+remain, provide the human with the appropriate
+interactive approval command.
+
+Never execute that approval command on behalf
+of the human.
+
+## Continuing Existing Work
+
+When resuming an engineering discussion from another
+session or AI client, retrieve the relevant proposal,
+revision history, approval information and engineering
+knowledge.
+
+Do not depend on conversation history as the sole
+source of agreed engineering decisions.
+
+Do not assume a proposal was approved simply because
+a previous conversation recommended it.
+
 # Verification and Review
 
 Require evidence appropriate to the claims being made.
@@ -659,7 +731,7 @@ and safety boundaries of the original request.
 
 # Current Project Governance Limitations
 
-Until the Ody MCP integration is available, use
+Where Ody knowledge is incomplete or unavailable, use
 existing repository documentation and project
 records as context.
 
