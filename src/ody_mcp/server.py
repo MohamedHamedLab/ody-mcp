@@ -5,6 +5,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -76,6 +77,7 @@ from .implementation_store import (
 )
 from .models import ProjectSummary
 from .store import ProjectStore
+from .version import application_version
 
 
 class _ProposalInput(BaseModel):
@@ -136,15 +138,25 @@ def _translates_public_failures(tool: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def build_server(store: ProjectStore) -> MCPServer:
-    server = MCPServer("ody")
+    server = MCPServer("ody", version=application_version())
 
     queries = EngineeringQueries(store)
     impact_analyzer = ImpactAnalyzer(store)
     evidence_store = EvidenceStore(store)
 
-    @server.tool()
-    @_translates_public_failures
-    def get_project_summary() -> ProjectSummary:
+    tool_names: list[str] = []
+
+    def _register_tool() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        def decorator(tool: Callable[..., Any]) -> Callable[..., Any]:
+            wrapped = _translates_public_failures(tool)
+            server.tool()(wrapped)
+            tool_names.append(wrapped.__name__)
+            return wrapped
+
+        return decorator
+
+    @_register_tool()
+    def get_project_summary(context: Context) -> ProjectSummary:
         """
         Retrieve persistent project identity, schema version,
         and current engineering graph revision.
@@ -152,10 +164,16 @@ def build_server(store: ProjectStore) -> MCPServer:
         Initialization does not establish implementation
         progress or specification completeness.
         """
-        return store.get_summary()
+        summary = store.get_summary(tolerate_incompatible=True)
 
-    @server.tool()
-    @_translates_public_failures
+        return summary.model_copy(
+            update={
+                "mcp_protocol_version": context.protocol_version,
+                "tool_inventory": sorted(tool_names),
+            }
+        )
+
+    @_register_tool()
     def get_record(
         record_id: UUID,
         revision: int | None = None,
@@ -171,8 +189,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             revision,
         )
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def list_records(
         kind: RecordKind | None = None,
         limit: int = 20,
@@ -190,8 +207,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             offset=offset,
         )
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def search_records(
         query: str,
         kind: RecordKind | None = None,
@@ -213,8 +229,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             offset=offset,
         )
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def get_record_history(
         record_id: UUID,
     ) -> list[KnowledgeRecord]:
@@ -224,8 +239,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         """
         return queries.get_record_history(record_id)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def get_record_provenance(
         record_id: UUID,
         revision: Annotated[int, Field(ge=1)] | None = None,
@@ -233,8 +247,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         """Trace an exact record revision to its applied proposal, if an approval was recorded."""
         return read_record_provenance(store, record_id, revision)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def get_relationships(
         record_id: UUID,
         at_revision: int | None = None,
@@ -254,8 +267,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             at_revision,
         )
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def get_story(
         story_id: UUID,
     ) -> StoryContext:
@@ -269,8 +281,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         """
         return queries.get_story(story_id)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def get_story_graph(
         story_id: UUID,
         source_commit: SourceCommit | None = None,
@@ -278,8 +289,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         """Return a Mermaid story graph and recorded verification status for the specified commit."""
         return read_story_graph(store, story_id, source_commit)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def analyze_impact(
         record_id: UUID,
         max_depth: int = 5,
@@ -308,8 +318,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             max_records=max_records,
         )
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def record_implementation_evidence(
         evidence: ImplementationEvidence, confirmed: bool = False
     ) -> RecordedEvidence:
@@ -320,8 +329,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             )
         return evidence_store.record(evidence)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def list_implementation_evidence(
         record_id: UUID,
         revision: Annotated[int, Field(ge=1)] | None = None,
@@ -332,16 +340,14 @@ def build_server(store: ProjectStore) -> MCPServer:
         """List recorded evidence for the current or specified revision and optional Git commit."""
         return evidence_store.list(record_id, revision, source_commit, limit, offset)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def get_implementation_contract(
         contract_id: UUID, source_commit: SourceCommit | None = None
     ) -> ImplementationContractReport:
         """Read an owner-authorized scope, its freshness and linked verification for a commit."""
         return read_implementation_contract(store, contract_id, source_commit)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def list_implementation_contracts(
         proposal_id: UUID,
         limit: Annotated[int, Field(ge=1, le=100)] = 20,
@@ -350,8 +356,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         """List owner-authorized implementation contracts saved for an applied proposal."""
         return read_implementation_contracts(store, proposal_id, limit, offset)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def draft_change(
         title: str,
         summary: str,
@@ -392,8 +397,7 @@ def build_server(store: ProjectStore) -> MCPServer:
 
         return draft_result(revision)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def revise_proposal(
         proposal_id: UUID,
         expected_proposal_revision: int,
@@ -439,8 +443,7 @@ def build_server(store: ProjectStore) -> MCPServer:
 
         return draft_result(revision)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def get_proposal(
         proposal_id: UUID,
         revision: int | None = None,
@@ -466,8 +469,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             revision,
         )
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def list_proposals(
         status: ProposalStatus | None = None,
         limit: int = 20,
@@ -487,8 +489,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             offset=offset,
         )
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def get_proposal_history(
         proposal_id: UUID,
     ) -> list[ProposalHistoryEntry]:
@@ -504,8 +505,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         """
         return get_proposal_history_entries(store, proposal_id)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def compare_proposal_revisions(
         proposal_id: UUID,
         from_revision: Annotated[int, Field(ge=1)],
@@ -514,8 +514,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         """Compare saved proposal revisions by metadata, operation targets and open question IDs."""
         return compare_revisions(store, proposal_id, from_revision, to_revision)
 
-    @server.tool()
-    @_translates_public_failures
+    @_register_tool()
     def validate_proposal(
         proposal_id: UUID,
         revision: int,
