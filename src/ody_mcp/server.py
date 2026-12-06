@@ -523,8 +523,11 @@ def build_server(store: ProjectStore) -> MCPServer:
 
         Report structural, stale and engineering-integrity issues,
         blocking questions and whether the proposal is eligible for
-        human approval. Validation does not authorize, approve or
-        apply anything; approval and application are CLI-only.
+        human approval. The whole decision is read from one consistent
+        snapshot and simulation is rolled back. Operation failures are
+        reported one at a time: only the first failing operation is
+        reported, not an exhaustive list. Validation does not authorize,
+        approve or apply anything; approval and application are CLI-only.
         """
         return validation_result(
             ProposalValidator(store).validate(

@@ -24,6 +24,8 @@ from ..proposal_store import (
     ProposalIntegrityError,
     ProposalNotFoundError,
     ProposalStore,
+    load_proposal,
+    load_revision,
 )
 from ..relationship_store import (
     DependencyCycleError,
@@ -84,9 +86,15 @@ class ProposalValidation(BaseModel):
     for a human decision; it is not human authorization and does not
     approve, apply, or record anything.
 
-    Validation executes the operations in a rolled-back simulation and
-    reports the first operation-execution failure it encounters. It does
-    not collect every independent failure in one pass.
+    The whole decision (proposal, requested revision, current graph
+    revision and operation simulation) is read and evaluated in one
+    ``BEGIN IMMEDIATE`` transaction that is always rolled back, so the
+    reported result reflects a single consistent database state.
+
+    Validation executes the operations in that rolled-back simulation and
+    reports the *first* operation-execution failure it encounters. It does
+    not collect every independent failure in one pass; exhaustive
+    validation is a separate decision that has not been taken.
     """
 
     model_config = ConfigDict(
@@ -236,10 +244,39 @@ class ProposalValidator:
         """
         Validate one exact proposal revision without modifying anything.
 
-        A historical (stale) revision is reported and returned
-        immediately without loading or simulating it against the current
-        graph. Operation failures are reported one at a time: the first
-        failure encountered in the rollback-only simulation.
+        The proposal, its requested revision, the current graph revision and
+        the operation simulation are all read inside one
+        ``BEGIN IMMEDIATE`` transaction, which is always rolled back. A
+        historical (stale) revision is reported and returned immediately
+        without loading or simulating it against the current graph.
+        Operation failures are reported one at a time: the first failure
+        encountered in the rollback-only simulation.
+        """
+
+        with self.project_store.connect(require_schema=True) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+
+            try:
+                return self.validate_in_connection(
+                    connection,
+                    proposal_id,
+                    revision,
+                )
+
+            finally:
+                connection.rollback()
+
+    def validate_in_connection(
+        self,
+        connection: sqlite3.Connection,
+        proposal_id: UUID,
+        revision: int,
+    ) -> ProposalValidation:
+        """
+        Evaluate one exact proposal revision inside the caller's transaction.
+
+        The caller owns the transaction and its rollback; this method never
+        begins, commits or rolls back on its own.
         """
 
         issues: list[ProposalIssue] = []
@@ -248,7 +285,7 @@ class ProposalValidator:
         structurally_applicable = True
 
         try:
-            proposal = self.proposals.get_proposal(proposal_id)
+            proposal = load_proposal(connection, proposal_id)
 
         except ProposalNotFoundError:
             return ProposalValidation(
@@ -303,7 +340,7 @@ class ProposalValidator:
             )
 
         try:
-            stored = self.proposals.get_revision(proposal_id, revision)
+            stored = load_revision(connection, proposal_id, revision)
 
         except ProposalNotFoundError:
             structurally_applicable = False
@@ -352,7 +389,7 @@ class ProposalValidator:
             question for question in stored.open_questions if question.blocking
         )
 
-        simulation_issues = self._simulate(stored)
+        simulation_issues = self._simulate_in_connection(connection, stored)
 
         issues.extend(simulation_issues)
 
@@ -374,48 +411,49 @@ class ProposalValidator:
             issues=issues,
         )
 
-    def _simulate(
+    def _simulate_in_connection(
         self,
+        connection: sqlite3.Connection,
         revision: ProposalRevision,
     ) -> list[ProposalIssue]:
+        """
+        Simulate operations inside the caller's transaction.
+
+        This never opens a connection, begins a transaction or rolls back;
+        the caller owns all three.
+        """
+
         issues: list[ProposalIssue] = []
 
-        with self.project_store.connect(require_schema=True) as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        graph_revision = current_graph_revision(connection)
 
-            try:
-                graph_revision = current_graph_revision(connection)
+        if revision.base_graph_revision != graph_revision:
+            issues.append(
+                _issue(
+                    IssueCategory.STALE,
+                    IssueCode.GRAPH_REVISION_STALE,
+                    f"Proposal base graph revision "
+                    f"{revision.base_graph_revision}, but the graph "
+                    f"is at revision {graph_revision}.",
+                )
+            )
 
-                if revision.base_graph_revision != graph_revision:
-                    issues.append(
-                        _issue(
-                            IssueCategory.STALE,
-                            IssueCode.GRAPH_REVISION_STALE,
-                            f"Proposal base graph revision "
-                            f"{revision.base_graph_revision}, but the graph "
-                            f"is at revision {graph_revision}.",
-                        )
-                    )
+        try:
+            apply_change_operations(
+                connection,
+                revision.operations,
+            )
 
-                try:
-                    apply_change_operations(
-                        connection,
-                        revision.operations,
-                    )
+        except tuple(_ERROR_CODES) as error:
+            issues.append(
+                _issue(
+                    IssueCategory.STRUCTURAL,
+                    _ERROR_CODES[type(error)],
+                    str(error),
+                )
+            )
 
-                except tuple(_ERROR_CODES) as error:
-                    issues.append(
-                        _issue(
-                            IssueCategory.STRUCTURAL,
-                            _ERROR_CODES[type(error)],
-                            str(error),
-                        )
-                    )
-
-                return issues
-
-            finally:
-                connection.rollback()
+        return issues
 
     @staticmethod
     def _result(
