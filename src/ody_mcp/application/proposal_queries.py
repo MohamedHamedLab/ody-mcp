@@ -16,10 +16,19 @@ from ..domain.proposals import (
     ProposalStatus,
     ReviseRecord,
 )
-from ..proposal_store import ProposalStore, load_revision, proposal_digest
+from ..proposal_store import (
+    get_approval,
+    load_history,
+    load_proposal,
+    load_revision,
+    proposal_digest,
+)
 from ..store import ProjectStore
-from .proposal_approval import get_existing_approval
-from .proposal_workflow import ProposalIssue, ProposalValidation
+from .proposal_workflow import (
+    ProposalIssue,
+    ProposalValidation,
+    current_graph_revision,
+)
 from .queries import QueryError
 
 
@@ -55,6 +64,7 @@ class ProposalDetail(BaseModel):
     requested_revision: int
     is_current: bool
     base_graph_revision: int
+    graph_revision: int
     digest: str
     revision: ProposalRevision
     approval: Approval | None = None
@@ -206,11 +216,15 @@ def get_proposal_detail(
     proposal_id: UUID,
     revision: int | None = None,
 ) -> ProposalDetail:
-    proposals = ProposalStore(project_store)
-    proposal = proposals.get_proposal(proposal_id)
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
 
-    requested_revision = proposal.current_revision if revision is None else revision
-    stored = proposals.get_revision(proposal_id, requested_revision)
+        proposal = load_proposal(connection, proposal_id)
+
+        requested_revision = proposal.current_revision if revision is None else revision
+        stored = load_revision(connection, proposal_id, requested_revision)
+        approval = get_approval(connection, proposal_id)
+        graph_revision = current_graph_revision(connection)
 
     return ProposalDetail(
         proposal_id=proposal_id,
@@ -219,9 +233,10 @@ def get_proposal_detail(
         requested_revision=requested_revision,
         is_current=requested_revision == proposal.current_revision,
         base_graph_revision=stored.base_graph_revision,
+        graph_revision=graph_revision,
         digest=proposal_digest(stored),
         revision=stored,
-        approval=get_existing_approval(project_store, proposal_id),
+        approval=approval,
     )
 
 
@@ -238,24 +253,47 @@ def list_proposal_page(
     if offset < 0:
         raise QueryError("Offset must not be negative.")
 
-    proposals = ProposalStore(project_store).list_proposals(status)
+    condition = ""
+    parameters: list[str] = []
 
-    page = proposals[offset : offset + limit]
+    if status is not None:
+        condition = " WHERE status = ?"
+        parameters.append(status.value)
+
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+
+        total = connection.execute(
+            f"SELECT COUNT(*) FROM change_proposals{condition}",
+            parameters,
+        ).fetchone()[0]
+
+        rows = connection.execute(
+            f"""
+            SELECT *
+            FROM change_proposals{condition}
+            ORDER BY created_at, id
+            LIMIT ? OFFSET ?
+            """,
+            [*parameters, limit, offset],
+        ).fetchall()
+
+        graph_revision = current_graph_revision(connection)
 
     return ProposalListPage(
         proposals=[
             ProposalListEntry(
-                proposal_id=proposal.id,
-                status=proposal.status,
-                current_revision=proposal.current_revision,
-                created_at=proposal.created_at,
+                proposal_id=UUID(row["id"]),
+                status=ProposalStatus(row["status"]),
+                current_revision=row["current_revision"],
+                created_at=row["created_at"],
             )
-            for proposal in page
+            for row in rows
         ],
-        total=len(proposals),
+        total=total,
         limit=limit,
         offset=offset,
-        graph_revision=project_store.get_summary().graph_revision,
+        graph_revision=graph_revision,
     )
 
 
@@ -263,9 +301,11 @@ def get_proposal_history_entries(
     project_store: ProjectStore,
     proposal_id: UUID,
 ) -> list[ProposalHistoryEntry]:
-    proposals = ProposalStore(project_store)
-    proposal = proposals.get_proposal(proposal_id)
-    history = proposals.get_history(proposal_id)
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+
+        proposal = load_proposal(connection, proposal_id)
+        history = load_history(connection, proposal_id)
 
     return [
         ProposalHistoryEntry(
