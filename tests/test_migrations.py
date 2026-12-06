@@ -1,8 +1,36 @@
 import sqlite3
 from uuid import uuid4
 
-from ody_mcp.migrations import CURRENT_SCHEMA_VERSION
-from ody_mcp.store import ProjectStore
+import pytest
+
+from ody_mcp.migrations import (
+    CURRENT_SCHEMA_VERSION,
+    MIGRATIONS,
+    MigrationError,
+    get_schema_version,
+)
+from ody_mcp.store import (
+    ProjectStore,
+    SchemaMigrationMissingError,
+    SchemaVersionUnsupportedError,
+)
+
+
+def initialized_store(tmp_path):
+    repository = tmp_path / "project"
+    repository.mkdir()
+    database = tmp_path / "engineering.sqlite3"
+    store = ProjectStore(database)
+    store.initialize(repository, "Existing Project")
+    return store, database
+
+
+def stamp_schema_version(database, version):
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE metadata SET value = ? WHERE key = 'schema_version'",
+            (version,),
+        )
 
 
 def test_migration_preserves_existing_project(tmp_path):
@@ -62,3 +90,51 @@ def test_migration_preserves_existing_project(tmp_path):
     # Repeating the migration must not modify the project.
     assert store.migrate_schema() == CURRENT_SCHEMA_VERSION
     assert store.get_summary() == summary
+
+
+def test_get_schema_version_rejects_a_missing_row(tmp_path):
+    database = tmp_path / "engineering.sqlite3"
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value)")
+        connection.execute("INSERT INTO metadata VALUES ('graph_revision', 0)")
+
+        with pytest.raises(MigrationError, match="is missing"):
+            get_schema_version(connection)
+
+
+def test_get_schema_version_rejects_a_non_integer_value(tmp_path):
+    database = tmp_path / "engineering.sqlite3"
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value)")
+        connection.execute("INSERT INTO metadata VALUES ('schema_version', 'seven')")
+
+        with pytest.raises(MigrationError, match="not an integer"):
+            get_schema_version(connection)
+
+
+def test_migrate_refuses_a_newer_database_without_writing(tmp_path):
+    store, database = initialized_store(tmp_path)
+    stamp_schema_version(database, 99)
+    before = database.read_bytes()
+
+    with pytest.raises(SchemaVersionUnsupportedError, match="Upgrade Ody") as error:
+        store.migrate_schema()
+
+    assert "do not migrate" in str(error.value)
+    assert database.read_bytes() == before
+
+    with sqlite3.connect(database) as connection:
+        assert get_schema_version(connection) == 99
+
+
+def test_migrate_reports_a_missing_migration_step(tmp_path, monkeypatch):
+    store, database = initialized_store(tmp_path)
+    stamp_schema_version(database, 5)
+    monkeypatch.delitem(MIGRATIONS, 5)
+
+    with pytest.raises(
+        SchemaMigrationMissingError, match="Repair the Ody installation"
+    ):
+        store.migrate_schema()

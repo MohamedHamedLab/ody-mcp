@@ -130,7 +130,9 @@ async def test_v5_keeps_existing_tools_working_until_evidence_migration(store):
         )
     assert not existing.is_error
     assert existing.structured_content["total"] == 1
-    assert evidence.is_error and "migrate" in evidence.content[0].text
+    assert evidence.is_error
+    assert "SCHEMA_UPGRADE_REQUIRED" in evidence.content[0].text
+    assert "migrate" in evidence.content[0].text
 
     assert store.migrate_schema() == CURRENT_SCHEMA_VERSION
     assert store.get_summary().graph_revision == 1

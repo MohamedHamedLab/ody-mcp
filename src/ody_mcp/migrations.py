@@ -8,6 +8,10 @@ class MigrationError(Exception):
     pass
 
 
+class MigrationStepMissingError(MigrationError):
+    pass
+
+
 def migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
     connection.execute("""
         CREATE TABLE engineering_records (
@@ -267,20 +271,35 @@ def get_schema_version(connection: sqlite3.Connection) -> int:
     if row is None:
         raise MigrationError("Database schema version is missing.")
 
-    return int(row[0])
+    value = row[0]
+
+    if not isinstance(value, int):
+        raise MigrationError("Database schema version is not an integer.")
+
+    return value
 
 
 def migrate(connection: sqlite3.Connection) -> int:
     version = get_schema_version(connection)
 
-    if version < 1 or version > CURRENT_SCHEMA_VERSION:
+    if version > CURRENT_SCHEMA_VERSION:
+        raise MigrationError(
+            f"Database schema version {version} is newer than this Ody release "
+            f"supports (current version {CURRENT_SCHEMA_VERSION}). "
+            "Upgrade Ody; do not migrate this database."
+        )
+
+    if version < 1:
         raise MigrationError(f"Unsupported database schema version: {version}")
 
     while version < CURRENT_SCHEMA_VERSION:
         migration = MIGRATIONS.get(version)
 
         if migration is None:
-            raise MigrationError(f"No migration available from version {version}.")
+            raise MigrationStepMissingError(
+                f"No migration is available from schema version {version}. "
+                "Repair the Ody installation."
+            )
 
         migration(connection)
 

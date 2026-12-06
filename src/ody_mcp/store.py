@@ -1,4 +1,5 @@
 import sqlite3
+import unicodedata
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -6,13 +7,21 @@ from uuid import uuid4
 
 from .migrations import (
     CURRENT_SCHEMA_VERSION,
+    MIGRATIONS,
     MINIMUM_SUPPORTED_SCHEMA_VERSION,
     MigrationError,
+    MigrationStepMissingError,
     get_schema_version,
     migrate,
 )
 from .models import ProjectIdentity, ProjectSummary
 from .version import application_version, build_identity
+
+
+def _ody_casefold(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return unicodedata.normalize("NFC", value).casefold()
 
 
 def schema_status_for(version: int) -> str:
@@ -34,7 +43,7 @@ def _capabilities_for(schema_version: int) -> dict[str, bool]:
         "request_receipts": schema_version >= 8,
         "implementation_evidence": schema_version >= 6,
         "implementation_contracts": schema_version >= 7,
-        "unicode_search": False,
+        "unicode_search": True,
     }
 
 
@@ -86,6 +95,7 @@ class ProjectStore:
             )
 
         connection.row_factory = sqlite3.Row
+        connection.create_function("ody_casefold", 1, _ody_casefold, deterministic=True)
 
         try:
             connection.execute("PRAGMA foreign_keys = ON")
@@ -195,19 +205,27 @@ class ProjectStore:
         self,
         connection: sqlite3.Connection,
     ) -> None:
-        version = get_schema_version(connection)
-
-        message = (
-            f"Database schema version {version} is incompatible "
-            f"with this server. The current version is {CURRENT_SCHEMA_VERSION}. "
-            "Run the Ody migration command."
-        )
+        version = _read_schema_version(connection)
 
         if version > CURRENT_SCHEMA_VERSION:
-            raise SchemaVersionUnsupportedError(message)
+            raise SchemaVersionUnsupportedError(
+                f"Database schema version {version} is newer than this Ody "
+                f"release supports (current version {CURRENT_SCHEMA_VERSION}). "
+                "Upgrade Ody to use this database."
+            )
 
         if version < MINIMUM_SUPPORTED_SCHEMA_VERSION:
-            raise SchemaUpgradeRequiredError(message)
+            raise SchemaVersionUnsupportedError(
+                f"Database schema version {version} is older than the minimum "
+                f"supported version {MINIMUM_SUPPORTED_SCHEMA_VERSION}. "
+                "Upgrade Ody or restore a supported database."
+            )
+
+        if version < CURRENT_SCHEMA_VERSION and MIGRATIONS.get(version) is None:
+            raise SchemaMigrationMissingError(
+                f"No migration is available from schema version {version}. "
+                "Repair the Ody installation."
+            )
 
     def migrate_schema(self) -> int:
         if not self.database_path.is_file():
@@ -215,6 +233,15 @@ class ProjectStore:
 
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+
+            version = _read_schema_version(connection)
+
+            if version > CURRENT_SCHEMA_VERSION:
+                raise SchemaVersionUnsupportedError(
+                    f"Database schema version {version} is newer than this Ody "
+                    f"release supports (current version {CURRENT_SCHEMA_VERSION}). "
+                    "Upgrade Ody; do not migrate this database."
+                )
 
             project = connection.execute(
                 """
@@ -227,7 +254,10 @@ class ProjectStore:
             if project is None:
                 raise ProjectNotFoundError("Project identity does not exist.")
 
-            return migrate(connection)
+            try:
+                return migrate(connection)
+            except MigrationStepMissingError as error:
+                raise SchemaMigrationMissingError(str(error)) from error
 
     @staticmethod
     def _to_identity(row) -> ProjectIdentity:
@@ -246,10 +276,10 @@ class ProjectStore:
             connection.execute("BEGIN")
 
             if tolerate_incompatible:
-                version = self._read_tolerant_schema_version(connection)
+                version = _read_schema_version(connection)
             else:
                 self._validate_schema(connection)
-                version = get_schema_version(connection)
+                version = _read_schema_version(connection)
 
             try:
                 project = connection.execute(
@@ -265,20 +295,7 @@ class ProjectStore:
             if project is None:
                 raise ProjectNotFoundError("Project identity does not exist.")
 
-            if tolerate_incompatible:
-                graph_revision = self._read_tolerant_graph_revision(connection)
-            else:
-                revision = connection.execute(
-                    """
-                    SELECT value FROM metadata
-                    WHERE key = 'graph_revision'
-                    """
-                ).fetchone()
-
-                if revision is None:
-                    raise ProjectStoreError("Graph revision does not exist.")
-
-                graph_revision = revision["value"]
+            graph_revision = _read_graph_revision(connection)
 
             return ProjectSummary(
                 project_id=project["id"],
@@ -297,30 +314,56 @@ class ProjectStore:
                 capabilities=_capabilities_for(version),
             )
 
-    @staticmethod
-    def _read_tolerant_schema_version(connection: sqlite3.Connection) -> int:
-        try:
-            return get_schema_version(connection)
-        except (MigrationError, ValueError, TypeError, sqlite3.Error) as error:
-            raise SchemaMetadataInvalidError(
-                "Database schema metadata is invalid."
-            ) from error
 
-    @staticmethod
-    def _read_tolerant_graph_revision(connection: sqlite3.Connection) -> int:
-        try:
-            revision = connection.execute(
-                """
-                SELECT value FROM metadata
-                WHERE key = 'graph_revision'
-                """
-            ).fetchone()
+def _read_schema_version(connection: sqlite3.Connection) -> int:
+    try:
+        return get_schema_version(connection)
+    except (MigrationError, ValueError, TypeError, sqlite3.Error) as error:
+        raise SchemaMetadataInvalidError(
+            "Database schema metadata is missing or unreadable."
+        ) from error
 
-            if revision is None:
-                raise SchemaMetadataInvalidError("Graph revision does not exist.")
 
-            return int(revision["value"])
-        except SchemaMetadataInvalidError:
-            raise
-        except (ValueError, TypeError, sqlite3.Error) as error:
-            raise SchemaMetadataInvalidError("Graph revision is invalid.") from error
+def _read_graph_revision(connection: sqlite3.Connection) -> int:
+    try:
+        row = connection.execute(
+            """
+            SELECT value FROM metadata
+            WHERE key = 'graph_revision'
+            """
+        ).fetchone()
+    except sqlite3.Error as error:
+        raise SchemaMetadataInvalidError(
+            "Graph revision metadata is missing or unreadable."
+        ) from error
+
+    if row is None:
+        raise SchemaMetadataInvalidError(
+            "Graph revision metadata is missing or unreadable."
+        )
+
+    value = row["value"]
+
+    if not isinstance(value, int):
+        raise SchemaMetadataInvalidError(
+            "Graph revision metadata is missing or unreadable."
+        )
+
+    return value
+
+
+def require_schema_version(
+    connection: sqlite3.Connection,
+    *,
+    feature: str,
+    minimum: int,
+) -> int:
+    version = _read_schema_version(connection)
+
+    if version < minimum:
+        raise SchemaUpgradeRequiredError(
+            f"{feature} requires schema version {minimum}; "
+            "run ody-mcp migrate to enable it."
+        )
+
+    return version

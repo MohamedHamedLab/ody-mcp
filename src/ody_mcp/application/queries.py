@@ -131,6 +131,14 @@ class EngineeringQueries:
         limit: int = 20,
         offset: int = 0,
     ) -> RecordPage:
+        """Search current record content with Unicode semantics.
+
+        Matching is a case-insensitive substring test over NFC-normalised
+        text: both stored text and the query are NFC-normalised and
+        casefolded before ``instr``. There is no tokenisation, stemming,
+        ranking or diacritic stripping, and composed (NFC) and decomposed
+        (NFD) spellings of the same text match each other.
+        """
         query = query.strip()
 
         if not query:
@@ -179,8 +187,8 @@ class EngineeringQueries:
                     FROM json_tree(revision.payload) AS content
                     WHERE content.type = 'text'
                       AND instr(
-                          lower(content.atom),
-                          lower(?)
+                          ody_casefold(content.atom),
+                          ody_casefold(?)
                       ) > 0
                 )
             """
