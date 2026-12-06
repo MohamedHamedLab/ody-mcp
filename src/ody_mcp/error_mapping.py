@@ -50,6 +50,7 @@ from .relationship_store import (
     RelationshipNotFoundError,
     RelationshipStoreError,
 )
+from .request_receipt_store import RequestConflictError
 from .store import (
     ProjectMismatchError,
     ProjectNotFoundError,
@@ -99,6 +100,7 @@ _MAPPINGS: tuple[tuple[type[BaseException], ErrorCode], ...] = (
     (ReferenceKindMismatchError, ErrorCode.RELATIONSHIP_INVALID),
     (RelationshipNotActiveError, ErrorCode.RELATIONSHIP_INVALID),
     (RelationshipStoreError, ErrorCode.RELATIONSHIP_INVALID),
+    (RequestConflictError, ErrorCode.REQUEST_CONFLICT),
     (EvidenceIntegrityError, ErrorCode.EVIDENCE_INTEGRITY_ERROR),
     (EvidenceStoreError, ErrorCode.EVIDENCE_INVALID),
     (

@@ -1,6 +1,9 @@
 import sqlite3
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..domain.proposals import (
     ChangeOperation,
@@ -18,7 +21,16 @@ from ..proposal_store import (
     load_revision,
     update_proposal_current_revision,
 )
+from ..request_receipt_store import (
+    RequestConflictError,
+    RequestReceipt,
+    get_receipt,
+    insert_receipt,
+    request_digest,
+    require_request_receipts_schema,
+)
 from ..store import ProjectStore
+from .proposal_queries import ProposalDraftResult, draft_result
 from .proposal_workflow import current_graph_revision
 
 
@@ -28,6 +40,43 @@ class ProposalDraftingError(Exception):
 
 class StaleGraphRevisionError(ProposalDraftingError):
     pass
+
+
+class DraftChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    operation: Literal["draft_change"] = "draft_change"
+    title: str
+    summary: str
+    rationale: str
+    expected_graph_revision: int
+    operations: tuple[ChangeOperation, ...] = Field(min_length=1)
+    open_questions: tuple[OpenQuestion, ...] = ()
+    provenance: ProposalProvenance | None = None
+
+
+class ReviseProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    operation: Literal["revise_proposal"] = "revise_proposal"
+    proposal_id: UUID
+    expected_proposal_revision: int
+    expected_graph_revision: int
+    title: str
+    summary: str
+    rationale: str
+    operations: tuple[ChangeOperation, ...] = Field(min_length=1)
+    open_questions: tuple[OpenQuestion, ...] = ()
+    provenance: ProposalProvenance | None = None
+
+
+def _replayed_revision(receipt: RequestReceipt, digest: str) -> ProposalRevision:
+    if receipt.request_digest != digest:
+        raise RequestConflictError(
+            f"Request {receipt.request_id} was already used with a different payload."
+        )
+
+    return ProposalDraftResult.model_validate_json(receipt.result_payload).payload
 
 
 def draft_proposal(
@@ -40,6 +89,7 @@ def draft_proposal(
     open_questions: tuple[OpenQuestion, ...] = (),
     expected_graph_revision: int,
     provenance: ProposalProvenance | None = None,
+    request_id: UUID | None = None,
 ) -> ProposalRevision:
     """
     Create revision 1 of a draft proposal without touching the graph.
@@ -47,10 +97,33 @@ def draft_proposal(
     Blocking open questions and structurally inapplicable operations are
     accepted: drafting is proposal preparation, not applicability
     validation or approval.
+
+    Reusing a request id replays the original proposal instead of writing
+    a second one; reusing it with different content raises a conflict.
     """
+
+    request = None
+    digest = None
+    if request_id is not None:
+        request = DraftChangeRequest(
+            title=title,
+            summary=summary,
+            rationale=rationale,
+            expected_graph_revision=expected_graph_revision,
+            operations=tuple(operations),
+            open_questions=tuple(open_questions),
+            provenance=provenance,
+        )
+        digest = request_digest(request)
 
     with project_store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")
+
+        if request_id is not None:
+            require_request_receipts_schema(connection)
+            receipt = get_receipt(connection, request_id)
+            if receipt is not None:
+                return _replayed_revision(receipt, digest)
 
         graph_revision = current_graph_revision(connection)
 
@@ -76,6 +149,18 @@ def draft_proposal(
         insert_proposal(connection, revision)
         insert_proposal_revision(connection, revision)
 
+        if request_id is not None:
+            insert_receipt(
+                connection,
+                RequestReceipt(
+                    request_id=request_id,
+                    operation=request.operation,
+                    request_digest=digest,
+                    result_payload=draft_result(revision).model_dump_json(),
+                    created_at=datetime.now(UTC),
+                ),
+            )
+
         return revision
 
 
@@ -91,6 +176,7 @@ def revise_proposal(
     operations: tuple[ChangeOperation, ...],
     open_questions: tuple[OpenQuestion, ...] = (),
     provenance: ProposalProvenance | None = None,
+    request_id: UUID | None = None,
 ) -> ProposalRevision:
     """
     Append a new draft revision only when the caller names the current
@@ -98,10 +184,35 @@ def revise_proposal(
 
     Existing revisions are immutable; only draft proposals may be
     revised. No applicability validation runs here.
+
+    Reusing a request id replays the original appended revision before
+    checking the now-advanced revision, so a retried request is safe.
     """
+
+    request = None
+    digest = None
+    if request_id is not None:
+        request = ReviseProposalRequest(
+            proposal_id=proposal_id,
+            expected_proposal_revision=expected_proposal_revision,
+            expected_graph_revision=expected_graph_revision,
+            title=title,
+            summary=summary,
+            rationale=rationale,
+            operations=tuple(operations),
+            open_questions=tuple(open_questions),
+            provenance=provenance,
+        )
+        digest = request_digest(request)
 
     with project_store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")
+
+        if request_id is not None:
+            require_request_receipts_schema(connection)
+            receipt = get_receipt(connection, request_id)
+            if receipt is not None:
+                return _replayed_revision(receipt, digest)
 
         graph_revision = current_graph_revision(connection)
 
@@ -168,6 +279,18 @@ def revise_proposal(
         if updated != 1:
             raise ProposalRevisionConflictError(
                 "Proposal revision changed concurrently."
+            )
+
+        if request_id is not None:
+            insert_receipt(
+                connection,
+                RequestReceipt(
+                    request_id=request_id,
+                    operation=request.operation,
+                    request_digest=digest,
+                    result_payload=draft_result(revision).model_dump_json(),
+                    created_at=datetime.now(UTC),
+                ),
             )
 
         return revision

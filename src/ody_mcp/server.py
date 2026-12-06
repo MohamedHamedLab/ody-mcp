@@ -366,6 +366,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         open_questions: tuple[OpenQuestion, ...] = (),
         operations_file: str | None = None,
         provenance: ProposalProvenance | None = None,
+        request_id: UUID | None = None,
     ) -> ProposalDraftResult:
         """
         Prepare revision 1 of a draft change proposal for human
@@ -380,6 +381,7 @@ def build_server(store: ProjectStore) -> MCPServer:
 
         Pass operations, open_questions and optional provenance inline or
         together in a project-relative .ody/proposals/*.json operations_file.
+        Supply request_id to make retries replay the original draft.
         """
         proposal_input = _proposal_input(
             store, operations, open_questions, operations_file, provenance
@@ -393,6 +395,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             open_questions=proposal_input.open_questions,
             expected_graph_revision=expected_graph_revision,
             provenance=proposal_input.provenance,
+            request_id=request_id,
         )
 
         return draft_result(revision)
@@ -409,6 +412,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         open_questions: tuple[OpenQuestion, ...] = (),
         operations_file: str | None = None,
         provenance: ProposalProvenance | None = None,
+        request_id: UUID | None = None,
     ) -> ProposalDraftResult:
         """
         Append a new revision to an existing draft proposal.
@@ -424,6 +428,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         Pass the complete operations and open_questions inline or in a
         project-relative .ody/proposals/*.json operations_file. Omit
         provenance to carry it forward, or include its replacement there.
+        Supply request_id to make retries replay the original revision.
         """
         proposal_input = _proposal_input(
             store, operations, open_questions, operations_file, provenance
@@ -439,6 +444,7 @@ def build_server(store: ProjectStore) -> MCPServer:
             operations=proposal_input.operations,
             open_questions=proposal_input.open_questions,
             provenance=proposal_input.provenance,
+            request_id=request_id,
         )
 
         return draft_result(revision)
