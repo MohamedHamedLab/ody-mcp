@@ -37,6 +37,7 @@ BACKED_CAPABILITIES = {
     "public_error_vocabulary",
     "implementation_evidence",
     "implementation_contracts",
+    "unicode_search",
 }
 
 
@@ -173,7 +174,7 @@ def test_capabilities_are_conservative(store):
     capabilities = store.get_summary().capabilities
 
     assert capabilities["request_receipts"] is False
-    assert capabilities["unicode_search"] is False
+    assert capabilities["unicode_search"] is True
     assert capabilities["approval_preview"] is True
     assert capabilities["canonical_record_decoding"] is True
     assert capabilities["impact_prioritisation"] is True

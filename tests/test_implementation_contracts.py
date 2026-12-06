@@ -20,6 +20,7 @@ from ody_mcp.knowledge_store import KnowledgeStore
 from ody_mcp.migrations import CURRENT_SCHEMA_VERSION
 from ody_mcp.proposal_store import proposal_digest
 from ody_mcp.server import build_server
+from ody_mcp.store import SchemaUpgradeRequiredError
 
 COMMIT = "a" * 40
 OTHER_COMMIT = "b" * 40
@@ -228,7 +229,7 @@ def test_contract_migration_preserves_v6_evidence_and_graph(
     evidence = EvidenceStore(project_store)
     original = evidence.record(evidence_for(requirement))
     before = project_store.get_summary()
-    with pytest.raises(ImplementationContractError, match="migrate"):
+    with pytest.raises(SchemaUpgradeRequiredError, match="migrate"):
         list_implementation_contracts(project_store, pending.proposal_id, 20, 0)
 
     assert project_store.migrate_schema() == CURRENT_SCHEMA_VERSION

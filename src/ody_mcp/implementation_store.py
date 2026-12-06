@@ -14,9 +14,8 @@ from .domain.knowledge import Behavior, Requirement
 from .domain.proposals import CreateRecord, ProposalStatus, ReviseRecord
 from .errors import AuthorizationRequiredError
 from .knowledge_store import load_record
-from .migrations import get_schema_version
 from .proposal_store import get_approval, load_proposal, load_revision, proposal_digest
-from .store import ProjectStore
+from .store import ProjectStore, require_schema_version
 
 
 class ImplementationContractError(Exception):
@@ -31,10 +30,11 @@ class ImplementationAuthorizationRequiredError(
 
 
 def _require_contract_schema(connection: sqlite3.Connection) -> None:
-    if get_schema_version(connection) < 7:
-        raise ImplementationContractError(
-            "Run ody-mcp migrate to enable implementation contracts."
-        )
+    require_schema_version(
+        connection,
+        feature="Implementation contracts",
+        minimum=7,
+    )
 
 
 def _load_scope(

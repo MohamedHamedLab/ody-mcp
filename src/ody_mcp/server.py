@@ -216,7 +216,7 @@ def build_server(store: ProjectStore) -> MCPServer:
     ) -> RecordPage:
         """
         Search current engineering record content using
-        case-insensitive substring matching.
+        Unicode-aware case-insensitive substring matching.
 
         Search results are not semantic relevance rankings.
         An empty result does not establish that a requirement

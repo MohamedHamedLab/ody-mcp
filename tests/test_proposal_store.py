@@ -240,13 +240,13 @@ def test_proposal_store_requires_the_current_schema(tmp_path):
 
     revision = proposal_revision()
 
-    with pytest.raises(ProjectStoreError, match="Run the Ody migration command"):
+    with pytest.raises(ProjectStoreError, match="older than the minimum supported"):
         proposals.get_proposal(uuid4())
 
-    with pytest.raises(ProjectStoreError, match="Run the Ody migration command"):
+    with pytest.raises(ProjectStoreError, match="older than the minimum supported"):
         proposals.create_proposal(revision)
 
-    with pytest.raises(ProjectStoreError, match="Run the Ody migration command"):
+    with pytest.raises(ProjectStoreError, match="older than the minimum supported"):
         proposals.append_revision(
             revision.proposal_id,
             revision,

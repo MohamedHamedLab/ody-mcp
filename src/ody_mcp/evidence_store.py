@@ -13,7 +13,7 @@ from .implementation_store import ImplementationContractError, load_contract
 from .integrity import decode_payload, require_matching
 from .knowledge_store import load_record
 from .migrations import get_schema_version
-from .store import ProjectStore
+from .store import ProjectStore, require_schema_version
 
 
 class EvidenceStoreError(Exception):
@@ -83,10 +83,11 @@ class EvidenceStore:
 
     @staticmethod
     def _check_schema(connection: sqlite3.Connection) -> None:
-        if get_schema_version(connection) < 6:
-            raise EvidenceStoreError(
-                "Run ody-mcp migrate to enable implementation evidence."
-            )
+        require_schema_version(
+            connection,
+            feature="Implementation evidence",
+            minimum=6,
+        )
 
     @staticmethod
     def _record_revision(
