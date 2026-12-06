@@ -177,6 +177,26 @@ def load_revision(
     return _revision_from_row(row, proposal_id=proposal_id)
 
 
+def load_history(
+    connection: sqlite3.Connection,
+    proposal_id: UUID,
+) -> list[ProposalRevision]:
+    rows = connection.execute(
+        """
+        SELECT payload, digest, revision
+        FROM change_proposal_revisions
+        WHERE proposal_id = ?
+        ORDER BY revision ASC
+        """,
+        (str(proposal_id),),
+    ).fetchall()
+
+    if not rows:
+        raise ProposalNotFoundError(f"Change proposal not found: {proposal_id}")
+
+    return [_revision_from_row(row, proposal_id=proposal_id) for row in rows]
+
+
 def insert_approval(
     connection: sqlite3.Connection,
     approval: Approval,
@@ -449,20 +469,7 @@ class ProposalStore:
         proposal_id: UUID,
     ) -> list[ProposalRevision]:
         with self.project_store.connect(require_schema=True) as connection:
-            rows = connection.execute(
-                """
-                SELECT payload, digest, revision
-                FROM change_proposal_revisions
-                WHERE proposal_id = ?
-                ORDER BY revision ASC
-                """,
-                (str(proposal_id),),
-            ).fetchall()
-
-            if not rows:
-                raise ProposalNotFoundError(f"Change proposal not found: {proposal_id}")
-
-            return [_revision_from_row(row, proposal_id=proposal_id) for row in rows]
+            return load_history(connection, proposal_id)
 
     def list_proposals(
         self,
