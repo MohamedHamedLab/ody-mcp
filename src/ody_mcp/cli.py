@@ -43,8 +43,8 @@ from .domain.knowledge import (
 )
 from .domain.proposals import Approval, ProposalStatus
 from .error_mapping import public_failure
+from .errors import AuthorizationRequiredError
 from .implementation_store import (
-    ImplementationAuthorizationRequiredError,
     authorize_implementation,
     preview_implementation_scope,
 )
@@ -160,7 +160,7 @@ def _is_interactive_terminal() -> bool:
 
 def _require_interactive_terminal() -> None:
     if not _is_interactive_terminal():
-        raise ImplementationAuthorizationRequiredError(
+        raise AuthorizationRequiredError(
             "This command requires an interactive terminal."
         )
 

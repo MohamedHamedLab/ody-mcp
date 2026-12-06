@@ -291,6 +291,9 @@ def build_server(store: ProjectStore) -> MCPServer:
 
         Returns potential impact, related context, and
         relationship paths explaining the results.
+        Potentially affected records are prioritised over
+        related context within max_records, output order is
+        deterministic, and incomplete traversal is reported.
 
         Results are not proof that implementation changes
         are necessary or that all actual dependencies

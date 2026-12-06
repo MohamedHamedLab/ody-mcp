@@ -18,7 +18,7 @@ from ody_mcp.application.proposal_drafting import (
 from ody_mcp.application.proposal_workflow import ProposalExecutionError
 from ody_mcp.application.queries import QueryError
 from ody_mcp.error_mapping import public_failure
-from ody_mcp.errors import ErrorCode, PublicFailure
+from ody_mcp.errors import AuthorizationRequiredError, ErrorCode, PublicFailure
 from ody_mcp.evidence_store import EvidenceStoreError
 from ody_mcp.implementation_store import (
     ImplementationAuthorizationRequiredError,
@@ -144,6 +144,7 @@ def test_public_failure_renders_code_and_message() -> None:
             ImplementationAuthorizationRequiredError("terminal"),
             ErrorCode.AUTHORIZATION_REQUIRED,
         ),
+        (AuthorizationRequiredError("terminal"), ErrorCode.AUTHORIZATION_REQUIRED),
         (ImplementationContractError("contract"), ErrorCode.CONTRACT_STALE),
         (ProposalExecutionError("execution"), ErrorCode.INVALID_ARGUMENT),
         (QueryError("query"), ErrorCode.INVALID_ARGUMENT),

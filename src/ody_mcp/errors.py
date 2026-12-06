@@ -33,6 +33,10 @@ class ErrorCode(StrEnum):
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
+class AuthorizationRequiredError(Exception):
+    pass
+
+
 class PublicFailure(BaseModel):
     code: ErrorCode
     message: str

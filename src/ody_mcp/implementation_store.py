@@ -12,6 +12,7 @@ from .domain.implementation import (
 )
 from .domain.knowledge import Behavior, Requirement
 from .domain.proposals import CreateRecord, ProposalStatus, ReviseRecord
+from .errors import AuthorizationRequiredError
 from .knowledge_store import load_record
 from .migrations import get_schema_version
 from .proposal_store import get_approval, load_proposal, load_revision, proposal_digest
@@ -22,7 +23,10 @@ class ImplementationContractError(Exception):
     pass
 
 
-class ImplementationAuthorizationRequiredError(ImplementationContractError):
+class ImplementationAuthorizationRequiredError(
+    AuthorizationRequiredError,
+    ImplementationContractError,
+):
     pass
 
 
