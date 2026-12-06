@@ -275,7 +275,9 @@ async def test_contract_mcp_is_read_only_and_cli_requires_a_terminal(
                 "1",
             ]
         )
-    assert "requires an interactive terminal" in capsys.readouterr().err
+    stderr = capsys.readouterr().err
+    assert "requires an interactive terminal" in stderr
+    assert "[AUTHORIZATION_REQUIRED]" in stderr
     assert list_implementation_contracts(project_store, proposal_id, 20, 0) == [
         authorized
     ]

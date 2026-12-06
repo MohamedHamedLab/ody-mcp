@@ -10,6 +10,7 @@ from .domain.evidence import (
 )
 from .domain.knowledge import Behavior, RecordKind
 from .implementation_store import ImplementationContractError, load_contract
+from .integrity import decode_payload, require_matching
 from .knowledge_store import load_record
 from .migrations import get_schema_version
 from .store import ProjectStore
@@ -17,6 +18,63 @@ from .store import ProjectStore
 
 class EvidenceStoreError(Exception):
     pass
+
+
+class EvidenceIntegrityError(EvidenceStoreError):
+    pass
+
+
+def decode_evidence(payload: str, *, row: sqlite3.Row) -> RecordedEvidence:
+    context = f"Implementation evidence {row['id']}"
+    evidence = decode_payload(
+        RecordedEvidence.model_validate_json,
+        payload,
+        error=EvidenceIntegrityError,
+        context=context,
+    )
+    contract_id = UUID(row["contract_id"]) if row["contract_id"] is not None else None
+    require_matching(
+        evidence.id,
+        UUID(row["id"]),
+        error=EvidenceIntegrityError,
+        context=context,
+        field="id",
+    )
+    require_matching(
+        evidence.record_id,
+        UUID(row["record_id"]),
+        error=EvidenceIntegrityError,
+        context=context,
+        field="record_id",
+    )
+    require_matching(
+        evidence.record_revision,
+        row["record_revision"],
+        error=EvidenceIntegrityError,
+        context=context,
+        field="record_revision",
+    )
+    require_matching(
+        evidence.source_commit,
+        row["source_commit"],
+        error=EvidenceIntegrityError,
+        context=context,
+        field="source_commit",
+    )
+    require_matching(
+        evidence.contract_id,
+        contract_id,
+        error=EvidenceIntegrityError,
+        context=context,
+        field="contract_id",
+    )
+    return evidence
+
+
+def _evidence_identity_columns(connection: sqlite3.Connection) -> str:
+    if get_schema_version(connection) >= 7:
+        return "payload, id, record_id, record_revision, source_commit, contract_id"
+    return "payload, id, record_id, record_revision, source_commit, NULL AS contract_id"
 
 
 class EvidenceStore:
@@ -61,11 +119,12 @@ class EvidenceStore:
             connection.execute("BEGIN IMMEDIATE")
             self._check_schema(connection)
             existing = connection.execute(
-                "SELECT payload FROM implementation_evidence WHERE id = ?",
+                f"SELECT {_evidence_identity_columns(connection)} "
+                "FROM implementation_evidence WHERE id = ?",
                 (str(evidence.id),),
             ).fetchone()
             if existing is not None:
-                recorded = RecordedEvidence.model_validate_json(existing["payload"])
+                recorded = decode_evidence(existing["payload"], row=existing)
                 if (
                     recorded.model_dump(exclude={"recorded_at"})
                     != evidence.model_dump()
@@ -155,7 +214,8 @@ class EvidenceStore:
                 "SELECT COUNT(*) " + scope, parameters
             ).fetchone()[0]
             rows = connection.execute(
-                "SELECT payload "
+                "SELECT "
+                + _evidence_identity_columns(connection)
                 + scope
                 + " ORDER BY recorded_at DESC, id DESC LIMIT ? OFFSET ?",
                 (*parameters, limit, offset),
@@ -166,9 +226,7 @@ class EvidenceStore:
             record_revision=record_revision,
             current_record_revision=current_revision,
             source_commit=source_commit,
-            evidence=[
-                RecordedEvidence.model_validate_json(row["payload"]) for row in rows
-            ],
+            evidence=[decode_evidence(row["payload"], row=row) for row in rows],
             total=total,
             limit=limit,
             offset=offset,

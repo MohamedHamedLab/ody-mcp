@@ -3,7 +3,13 @@ import sqlite3
 import pytest
 
 from ody_mcp.migrations import CURRENT_SCHEMA_VERSION
-from ody_mcp.store import ProjectStore, ProjectStoreError
+from ody_mcp.store import (
+    ProjectMismatchError,
+    ProjectStore,
+    ProjectStoreError,
+    SchemaUpgradeRequiredError,
+    SchemaVersionUnsupportedError,
+)
 
 
 @pytest.fixture
@@ -59,6 +65,18 @@ def test_initialize_rejects_other_project(store, project_root, tmp_path):
         store.initialize(other_root, "ODyseAI")
 
 
+def test_initialize_raises_project_mismatch_for_other_root(
+    store, project_root, tmp_path
+):
+    store.initialize(project_root, "ODyseAI")
+
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+
+    with pytest.raises(ProjectMismatchError, match="different project"):
+        store.initialize(other_root, "ODyseAI")
+
+
 def test_get_summary_returns_initialized_project(store, project_root):
     project = store.initialize(project_root, "ODyseAI")
 
@@ -88,4 +106,30 @@ def test_get_summary_rejects_unsupported_schema_version(
         )
 
     with pytest.raises(ProjectStoreError, match="schema version"):
+        store.get_summary()
+
+
+def test_get_summary_raises_unsupported_for_future_schema(
+    store, project_root, database_path
+):
+    store.initialize(project_root, "ODyseAI")
+
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "UPDATE metadata SET value = 999 WHERE key = 'schema_version'"
+        )
+
+    with pytest.raises(SchemaVersionUnsupportedError, match="schema version"):
+        store.get_summary()
+
+
+def test_get_summary_raises_upgrade_required_for_old_schema(
+    store, project_root, database_path
+):
+    store.initialize(project_root, "ODyseAI")
+
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("UPDATE metadata SET value = 4 WHERE key = 'schema_version'")
+
+    with pytest.raises(SchemaUpgradeRequiredError, match="schema version"):
         store.get_summary()

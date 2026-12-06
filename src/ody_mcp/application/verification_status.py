@@ -6,6 +6,8 @@ from pydantic import BaseModel, Field
 
 from ..domain.evidence import RecordedEvidence, SourceCommit, VerificationOutcome
 from ..domain.implementation import ImplementationRecord
+from ..evidence_store import decode_evidence
+from ..migrations import get_schema_version
 
 
 class ProgressStatus(StrEnum):
@@ -47,9 +49,15 @@ def record_progress(
 
     contract_filter = " AND contract_id = ?" if contract_id is not None else ""
     contract_params = (str(contract_id),) if contract_id is not None else ()
+    identity = (
+        "payload, id, record_id, record_revision, source_commit, contract_id"
+        if get_schema_version(connection) >= 7
+        else "payload, id, record_id, record_revision, source_commit, "
+        "NULL AS contract_id"
+    )
     rows = connection.execute(
         f"""
-        SELECT payload
+        SELECT {identity}
         FROM implementation_evidence
         WHERE record_id = ? AND record_revision = ?
           AND (? IS NULL OR source_commit = ?)
@@ -68,7 +76,7 @@ def record_progress(
     if first is None:
         other = connection.execute(
             f"""
-            SELECT payload
+            SELECT {identity}
             FROM implementation_evidence
             WHERE record_id = ?{contract_filter}
             ORDER BY record_revision DESC, recorded_at DESC, id DESC
@@ -79,12 +87,10 @@ def record_progress(
         progress.status = ProgressStatus.NO_EVIDENCE
         if other is not None:
             progress.status = ProgressStatus.EVIDENCE_OUT_OF_SCOPE
-            progress.latest_evidence = RecordedEvidence.model_validate_json(
-                other["payload"]
-            )
+            progress.latest_evidence = decode_evidence(other["payload"], row=other)
         return progress
 
-    latest = RecordedEvidence.model_validate_json(first["payload"])
+    latest = decode_evidence(first["payload"], row=first)
     progress.latest_evidence = latest
     if source_commit is None:
         progress.status = ProgressStatus.COMMIT_REQUIRED
@@ -94,7 +100,7 @@ def record_progress(
     if latest.verification is not None:
         by_method[latest.verification.method] = latest
     for row in rows:
-        evidence = RecordedEvidence.model_validate_json(row["payload"])
+        evidence = decode_evidence(row["payload"], row=row)
         if evidence.verification is not None:
             by_method.setdefault(evidence.verification.method, evidence)
     progress.latest_verifications_by_method = list(by_method.values())

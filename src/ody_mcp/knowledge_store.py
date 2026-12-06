@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import TypeAdapter
 
 from .domain.knowledge import KnowledgeRecord, RecordKind
+from .integrity import decode_payload, require_matching
 from .store import ProjectStore
 
 record_adapter = TypeAdapter(KnowledgeRecord)
@@ -28,6 +29,44 @@ class DuplicateRecordError(RevisionConflictError):
 
 class RecordKindChangeError(KnowledgeStoreError):
     pass
+
+
+class RecordIntegrityError(KnowledgeStoreError):
+    pass
+
+
+def decode_record(
+    payload: str,
+    *,
+    record_id: UUID,
+    revision: int,
+    kind: str,
+) -> KnowledgeRecord:
+    context = f"Engineering record {record_id} revision {revision}"
+    record = decode_payload(
+        record_adapter.validate_json,
+        payload,
+        error=RecordIntegrityError,
+        context=context,
+    )
+    require_matching(
+        record.id, record_id, error=RecordIntegrityError, context=context, field="id"
+    )
+    require_matching(
+        record.kind.value,
+        kind,
+        error=RecordIntegrityError,
+        context=context,
+        field="kind",
+    )
+    require_matching(
+        record.revision,
+        revision,
+        error=RecordIntegrityError,
+        context=context,
+        field="revision",
+    )
+    return record
 
 
 def insert_record_revision(
@@ -120,10 +159,12 @@ def load_record(
     if revision is None:
         row = connection.execute(
             """
-            SELECT payload
-            FROM engineering_record_revisions
-            WHERE record_id = ?
-            ORDER BY revision DESC
+            SELECT revision.payload, revision.record_id, revision.revision, record.kind
+            FROM engineering_record_revisions AS revision
+            JOIN engineering_records AS record
+                ON record.id = revision.record_id
+            WHERE revision.record_id = ?
+            ORDER BY revision.revision DESC
             LIMIT 1
             """,
             (str(record_id),),
@@ -131,10 +172,12 @@ def load_record(
     else:
         row = connection.execute(
             """
-            SELECT payload
-            FROM engineering_record_revisions
-            WHERE record_id = ?
-            AND revision = ?
+            SELECT revision.payload, revision.record_id, revision.revision, record.kind
+            FROM engineering_record_revisions AS revision
+            JOIN engineering_records AS record
+                ON record.id = revision.record_id
+            WHERE revision.record_id = ?
+            AND revision.revision = ?
             """,
             (str(record_id), revision),
         ).fetchone()
@@ -142,7 +185,12 @@ def load_record(
     if row is None:
         raise RecordNotFoundError(f"Engineering record not found: {record_id}")
 
-    return record_adapter.validate_json(row["payload"])
+    return decode_record(
+        row["payload"],
+        record_id=UUID(row["record_id"]),
+        revision=row["revision"],
+        kind=row["kind"],
+    )
 
 
 class KnowledgeStore:
@@ -164,10 +212,12 @@ class KnowledgeStore:
         with self.project_store.connect() as connection:
             rows = connection.execute(
                 """
-                SELECT payload
-                FROM engineering_record_revisions
-                WHERE record_id = ?
-                ORDER BY revision ASC
+                SELECT revision.payload, revision.record_id, revision.revision, record.kind
+                FROM engineering_record_revisions AS revision
+                JOIN engineering_records AS record
+                    ON record.id = revision.record_id
+                WHERE revision.record_id = ?
+                ORDER BY revision.revision ASC
                 """,
                 (str(record_id),),
             ).fetchall()
@@ -175,14 +225,22 @@ class KnowledgeStore:
             if not rows:
                 raise RecordNotFoundError(f"Engineering record not found: {record_id}")
 
-            return [record_adapter.validate_json(row["payload"]) for row in rows]
+            return [
+                decode_record(
+                    row["payload"],
+                    record_id=UUID(row["record_id"]),
+                    revision=row["revision"],
+                    kind=row["kind"],
+                )
+                for row in rows
+            ]
 
     def list_records(
         self,
         kind: RecordKind | None = None,
     ) -> list[KnowledgeRecord]:
         query = """
-            SELECT revision.payload
+            SELECT revision.payload, revision.record_id, revision.revision, record.kind
             FROM engineering_records AS record
             JOIN engineering_record_revisions AS revision
                 ON revision.record_id = record.id
@@ -207,7 +265,15 @@ class KnowledgeStore:
                 parameters,
             ).fetchall()
 
-            return [record_adapter.validate_json(row["payload"]) for row in rows]
+            return [
+                decode_record(
+                    row["payload"],
+                    record_id=UUID(row["record_id"]),
+                    revision=row["revision"],
+                    kind=row["kind"],
+                )
+                for row in rows
+            ]
 
     def append_revision(
         self,
