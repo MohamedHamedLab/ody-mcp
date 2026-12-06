@@ -34,7 +34,13 @@ from .application.proposal_approval import (
 )
 from .application.story_graph import get_story_graph
 from .domain.evidence import SourceCommit
-from .domain.knowledge import Behavior
+from .domain.knowledge import (
+    Behavior,
+    Decision,
+    KnowledgeRecord,
+    Requirement,
+    UserStory,
+)
 from .domain.proposals import Approval, ProposalStatus
 from .error_mapping import public_failure
 from .implementation_store import (
@@ -148,6 +154,17 @@ def _resolve_approver(value: str | None) -> str:
     return getpass.getuser()
 
 
+def _is_interactive_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _require_interactive_terminal() -> None:
+    if not _is_interactive_terminal():
+        raise ImplementationAuthorizationRequiredError(
+            "This command requires an interactive terminal."
+        )
+
+
 def _confirm(prompt: str = "Apply this proposal revision? [y/N]: ") -> bool:
     try:
         answer = input(prompt)
@@ -160,6 +177,54 @@ def _confirm(prompt: str = "Apply this proposal revision? [y/N]: ") -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
+def _render_record(record: KnowledgeRecord, prefix: str = "") -> None:
+    print(
+        f"{prefix}{record.kind.value}: {record.title} "
+        f"({record.id}, revision {record.revision})"
+    )
+
+    if isinstance(record, Requirement):
+        print(f"{prefix}  Requirement kind: {record.requirement_kind.value}")
+        print(f"{prefix}  Statement: {record.statement}")
+        print(f"{prefix}  Rationale: {record.rationale}")
+
+    elif isinstance(record, UserStory):
+        print(f"{prefix}  Actor: {record.actor}")
+        print(f"{prefix}  Need: {record.need}")
+        print(f"{prefix}  Benefit: {record.benefit}")
+
+    elif isinstance(record, Behavior):
+        print(f"{prefix}  Statement: {record.statement}")
+
+        for criterion in record.acceptance_criteria:
+            print(f"{prefix}  Criterion {criterion.id}: {criterion.statement}")
+
+    elif isinstance(record, Decision):
+        print(f"{prefix}  Question: {record.question}")
+
+        for option in record.options:
+            selected = " (selected)" if option.id == record.selected_option_id else ""
+            print(f"{prefix}  Option {option.id}: {option.description}{selected}")
+
+        print(f"{prefix}  Rationale: {record.rationale}")
+
+
+def _render_reference(
+    label: str,
+    reference,
+    title: str | None,
+) -> None:
+    if reference is None:
+        print(f"  {label}: unresolved")
+
+        return
+
+    print(
+        f"  {label}: {reference.kind.value} {reference.id} "
+        f"({title if title is not None else 'unresolved title'})"
+    )
+
+
 def _render_preview(preview: ProposalPreview) -> None:
     if preview.status is ProposalStatus.APPLIED:
         eligibility = "ALREADY APPLIED"
@@ -170,9 +235,12 @@ def _render_preview(preview: ProposalPreview) -> None:
     else:
         eligibility = "NOT ELIGIBLE FOR APPROVAL"
 
+    print(f"Project: {preview.project.name} ({preview.project.id})")
+    print(f"Repository root: {preview.project.repository_root}")
     print(f"Proposal: {preview.title}")
     print(f"Id: {preview.proposal_id}")
     print(f"Revision: {preview.revision}")
+    print(f"Status: {preview.status.value}")
     print(f"Eligibility: {eligibility}")
     print(f"Digest: {preview.digest}")
     print(
@@ -198,53 +266,73 @@ def _render_preview(preview: ProposalPreview) -> None:
     print("Record creations:")
 
     for creation in preview.record_creations:
-        print(f"- {creation.kind.value}: {creation.title} ({creation.record_id})")
+        _render_record(creation.record, prefix="- ")
 
     print("Revised records:")
 
     for revision in preview.record_revisions:
-        if revision.current is None:
-            print(
-                f"- {revision.record_id}: revision "
-                f"{revision.expected_revision} -> "
-                f"{revision.proposed_revision}"
-            )
-            print(f"  Problem: {revision.problem}")
-            continue
-
         print(
-            f"- {revision.record_id}: "
-            f"{revision.current.title} "
-            f"(revision {revision.current.revision}) -> "
-            f"{revision.proposed.title} "
-            f"(revision {revision.proposed.revision})"
+            f"- {revision.record_id}: revision "
+            f"{revision.expected_revision} -> "
+            f"{revision.proposed_revision}"
         )
+
+        if revision.current is None:
+            print(f"  Problem: {revision.problem}")
+            if revision.latest_revision is not None:
+                print(f"  Latest revision present: {revision.latest_revision}")
+        else:
+            print("  Existing content:")
+            _render_record(revision.current, prefix="    ")
+
+        print("  Proposed content:")
+        _render_record(revision.proposed, prefix="    ")
+
+        if revision.field_changes:
+            print("  Field changes:")
+
+            for change in revision.field_changes:
+                print(f"    {change.field}: {change.before!r} -> {change.after!r}")
+
+        changes = revision.criterion_changes
+
+        if changes.added:
+            print("  Added criteria:")
+
+            for change in changes.added:
+                print(f"    {change.criterion_id}: {change.after}")
+
+        if changes.removed:
+            print("  Removed criteria:")
+
+            for change in changes.removed:
+                print(f"    {change.criterion_id}: {change.before}")
+
+        if changes.changed:
+            print("  Changed criteria:")
+
+            for change in changes.changed:
+                print(
+                    f"    {change.criterion_id}: {change.before!r} -> {change.after!r}"
+                )
 
     print("Relationship additions:")
 
     for addition in preview.relationship_additions:
-        print(
-            f"- {addition.source.kind.value} "
-            f"{addition.relationship_id} -> "
-            f"{addition.target.kind.value} ({addition.kind.value})"
-        )
+        print(f"- {addition.relationship_id} ({addition.kind.value})")
+        _render_reference("source", addition.source, addition.source_title)
+        _render_reference("target", addition.target, addition.target_title)
+
+        if addition.problem is not None:
+            print(f"  Problem: {addition.problem}")
 
     print("Relationship retirements:")
 
     for retirement in preview.relationship_retirements:
-        if retirement.source is None or retirement.target is None:
-            print(f"- {retirement.relationship_id}: {retirement.problem}")
-
-            continue
-
-        print(
-            f"- {retirement.relationship_id}: "
-            f"{retirement.source.kind.value} "
-            f"{retirement.source.id} -> "
-            f"{retirement.target.kind.value} "
-            f"{retirement.target.id} "
-            f"({retirement.kind.value})"
-        )
+        kind = retirement.kind.value if retirement.kind is not None else "unknown"
+        print(f"- {retirement.relationship_id} ({kind})")
+        _render_reference("source", retirement.source, retirement.source_title)
+        _render_reference("target", retirement.target, retirement.target_title)
 
         if retirement.problem is not None:
             print(f"  Problem: {retirement.problem}")
@@ -267,6 +355,9 @@ def _render_preview(preview: ProposalPreview) -> None:
         for issue in preview.validation.issues:
             print(f"- [{issue.category.value}] {issue.code.value}: {issue.message}")
 
+    if preview.approval is not None:
+        _render_approval(preview.approval)
+
 
 def _render_approval(approval: Approval) -> None:
     print("Existing approval:")
@@ -286,6 +377,8 @@ def _run_approval(
     store: ProjectStore,
     args: argparse.Namespace,
 ) -> None:
+    _require_interactive_terminal()
+
     preview = preview_proposal(
         store,
         args.proposal,
@@ -302,7 +395,17 @@ def _run_approval(
                 "record. Nothing was changed.\n",
             )
 
-        _render_approval(preview.approval)
+        if (
+            preview.revision != preview.approval.proposal_revision
+            or preview.digest != preview.approval.proposal_digest
+        ):
+            parser.exit(
+                1,
+                "Ody error [APPROVAL_MISMATCH]: The requested revision and "
+                "digest do not match the recorded approval. Nothing was "
+                "changed.\n",
+            )
+
         print("Proposal is already applied. Nothing was changed.")
 
         return
@@ -315,7 +418,12 @@ def _run_approval(
 
     approver = _resolve_approver(args.approver)
 
-    if not _confirm():
+    confirmation = (
+        f"Approve proposal {preview.proposal_id} revision {preview.revision} "
+        f"digest {preview.digest} as {approver}? [y/N]: "
+    )
+
+    if not _confirm(confirmation):
         print("Approval cancelled. Nothing was changed.")
 
         return
@@ -326,6 +434,7 @@ def _run_approval(
         args.revision,
         approver=approver,
         expected_digest=preview.digest,
+        expected_project=preview.project,
     )
 
     if outcome.newly_applied:
@@ -345,10 +454,7 @@ def _run_approval(
 def _run_implementation_authorization(
     store: ProjectStore, args: argparse.Namespace
 ) -> None:
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise ImplementationAuthorizationRequiredError(
-            "Implementation authorization requires an interactive terminal."
-        )
+    _require_interactive_terminal()
 
     scope = preview_implementation_scope(
         store, args.proposal, args.revision, tuple(args.record)

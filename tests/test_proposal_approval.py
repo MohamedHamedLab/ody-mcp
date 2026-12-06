@@ -7,6 +7,7 @@ import pytest
 from mcp import Client
 
 from ody_mcp.application.proposal_approval import (
+    ProposalApprovalMismatchError,
     ProposalBlockingQuestionsError,
     ProposalDigestMismatchError,
     ProposalGraphStaleError,
@@ -16,8 +17,12 @@ from ody_mcp.application.proposal_approval import (
     preview_proposal,
 )
 from ody_mcp.application.proposal_workflow import ProposalValidator
-from ody_mcp.cli import main
+from ody_mcp.cli import _render_preview, main
 from ody_mcp.domain.knowledge import (
+    AcceptanceCriterion,
+    Behavior,
+    Decision,
+    DecisionOption,
     RecordKind,
     Requirement,
     RequirementKind,
@@ -37,6 +42,8 @@ from ody_mcp.domain.relationships import (
     Relationship,
     RelationshipKind,
 )
+from ody_mcp.error_mapping import public_failure
+from ody_mcp.errors import ErrorCode
 from ody_mcp.knowledge_store import KnowledgeStore
 from ody_mcp.migrations import (
     CURRENT_SCHEMA_VERSION,
@@ -45,6 +52,7 @@ from ody_mcp.migrations import (
     migrate_v2_to_v3,
     migrate_v3_to_v4,
 )
+from ody_mcp.models import ProjectIdentity
 from ody_mcp.proposal_store import (
     ProposalStore,
     canonical_payload,
@@ -56,9 +64,24 @@ from ody_mcp.relationship_store import (
     RelationshipStore,
 )
 from ody_mcp.server import build_server
-from ody_mcp.store import ProjectStore
+from ody_mcp.store import ProjectMismatchError, ProjectStore
 
 CREATED_AT = datetime(2026, 1, 1, 12, 30, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _interactive_terminal(monkeypatch):
+    """Approval is terminal-gated; tests run as if attached to a TTY.
+
+    The single ``_is_interactive_terminal`` symbol is patched because pytest
+    replaces ``sys.stdout`` after fixtures are set up, so patching
+    ``sys.stdout.isatty`` directly would be discarded.
+    """
+
+    monkeypatch.setattr(
+        "ody_mcp.cli._is_interactive_terminal",
+        lambda: True,
+    )
 
 
 @pytest.fixture
@@ -107,6 +130,63 @@ def satisfies(source: UserStory, target: Requirement) -> Relationship:
         source=RecordReference(id=source.id, kind=source.kind),
         target=RecordReference(id=target.id, kind=target.kind),
         kind=RelationshipKind.SATISFIES,
+    )
+
+
+def behavior(
+    *,
+    title: str = "Correct discovered information",
+    revision: int = 1,
+    record_id=None,
+    statement: str = "Owner corrects inaccurate information.",
+    criteria=(),
+) -> Behavior:
+    return Behavior(
+        id=record_id or uuid4(),
+        revision=revision,
+        title=title,
+        statement=statement,
+        acceptance_criteria=tuple(criteria)
+        or (
+            AcceptanceCriterion(
+                id=uuid4(),
+                statement="Original provenance is preserved.",
+            ),
+        ),
+    )
+
+
+def decision(
+    *,
+    revision: int = 1,
+    record_id=None,
+    rationale: str = "Maintain traceability.",
+) -> Decision:
+    first = DecisionOption(
+        id=uuid4(),
+        description="Preserve original information.",
+    )
+    second = DecisionOption(
+        id=uuid4(),
+        description="Replace information and lose history.",
+    )
+    return Decision(
+        id=record_id or uuid4(),
+        revision=revision,
+        title="Information provenance",
+        question="How should corrections be stored?",
+        options=(first, second),
+        selected_option_id=second.id,
+        rationale=rationale,
+    )
+
+
+def revise(record, **changes):
+    return type(record).model_validate(
+        {
+            **record.model_dump(),
+            **changes,
+        }
     )
 
 
@@ -984,6 +1064,8 @@ def test_preview_reports_retirement_endpoints(
         kind=RecordKind.REQUIREMENT,
     )
     assert retirement.kind == RelationshipKind.SATISFIES
+    assert retirement.source_title == story_record.title
+    assert retirement.target_title == base.title
     assert retirement.problem is None
 
     monkeypatch.setattr("builtins.input", lambda prompt: "")
@@ -995,6 +1077,8 @@ def test_preview_reports_retirement_endpoints(
 
     assert str(story_record.id) in output
     assert str(base.id) in output
+    assert story_record.title in output
+    assert base.title in output
     assert "satisfies" in output
     assert snapshot(project_store) == before
 
@@ -1088,6 +1172,98 @@ def test_cli_reports_an_existing_approval_without_prompting(
     assert snapshot(project_store) == before
 
 
+def test_cli_repeat_with_a_different_revision_reports_approval_mismatch(
+    project_store,
+    proposal_store,
+    monkeypatch,
+    capsys,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+
+    approve_proposal(
+        project_store,
+        revision.proposal_id,
+        1,
+        approver="Original Approver",
+        expected_digest=digest_of(
+            proposal_store,
+            revision.proposal_id,
+            1,
+        ),
+    )
+
+    before = snapshot(project_store)
+
+    def refuse_input(prompt):
+        raise AssertionError("input must not be requested")
+
+    monkeypatch.setattr("builtins.input", refuse_input)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_approval_argv(project_store, revision.proposal_id, 2))
+
+    assert exit_info.value.code == 1
+    assert "[APPROVAL_MISMATCH]" in capsys.readouterr().err
+    assert snapshot(project_store) == before
+
+
+def test_cli_repeat_with_a_different_digest_reports_approval_mismatch(
+    project_store,
+    proposal_store,
+    monkeypatch,
+    capsys,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+
+    approve_proposal(
+        project_store,
+        revision.proposal_id,
+        1,
+        approver="Original Approver",
+        expected_digest=digest_of(
+            proposal_store,
+            revision.proposal_id,
+            1,
+        ),
+    )
+
+    with project_store.connect() as connection:
+        connection.execute(
+            """
+            UPDATE proposal_approvals
+            SET proposal_digest = ?
+            WHERE proposal_id = ?
+            """,
+            ("0" * 64, str(revision.proposal_id)),
+        )
+
+    before = snapshot(project_store)
+
+    def refuse_input(prompt):
+        raise AssertionError("input must not be requested")
+
+    monkeypatch.setattr("builtins.input", refuse_input)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_approval_argv(project_store, revision.proposal_id, 1))
+
+    assert exit_info.value.code == 1
+    assert "[APPROVAL_MISMATCH]" in capsys.readouterr().err
+    assert snapshot(project_store) == before
+
+
 def test_cli_fails_loudly_when_an_applied_proposal_has_no_approval(
     project_store,
     proposal_store,
@@ -1145,7 +1321,10 @@ def _approval_argv(project_store, proposal_id, revision, *extra) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("failure", ["empty", "eof", "keyboard"])
+@pytest.mark.parametrize(
+    "failure",
+    ["empty", "eof", "keyboard", "no", "maybe"],
+)
 def test_cli_cancellation_changes_nothing(
     project_store,
     proposal_store,
@@ -1170,7 +1349,13 @@ def test_cli_cancellation_changes_nothing(
         if failure == "eof":
             raise EOFError
 
-        raise KeyboardInterrupt
+        if failure == "keyboard":
+            raise KeyboardInterrupt
+
+        if failure == "no":
+            return "n"
+
+        return "maybe"
 
     monkeypatch.setattr("builtins.input", fake_input)
 
@@ -1355,3 +1540,644 @@ async def test_existing_mcp_tools_still_work_after_approval(
 
     assert not result.is_error
     assert result.structured_content["graph_revision"] == 1
+
+
+def test_preview_renders_a_complete_behavior_creation(
+    project_store,
+    proposal_store,
+    capsys,
+):
+    first = AcceptanceCriterion(
+        id=uuid4(),
+        statement="Original provenance is preserved.",
+    )
+    second = AcceptanceCriterion(
+        id=uuid4(),
+        statement="Corrections require owner confirmation.",
+    )
+    created = behavior(
+        title="Correct discovered information",
+        statement="Owner corrects inaccurate information.",
+        criteria=(first, second),
+    )
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(project_store, (CreateRecord(record=created),)),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+
+    creation = preview.record_creations[0]
+
+    assert creation.record == created
+    assert creation.record_id == created.id
+    assert creation.kind == RecordKind.BEHAVIOR
+    assert creation.title == created.title
+
+    _render_preview(preview)
+
+    output = capsys.readouterr().out
+
+    assert created.title in output
+    assert created.statement in output
+    for criterion in (first, second):
+        assert str(criterion.id) in output
+        assert criterion.statement in output
+
+
+def test_preview_renders_a_same_title_requirement_statement_change(
+    project_store,
+    knowledge,
+    proposal_store,
+    capsys,
+):
+    base = Requirement(
+        id=uuid4(),
+        revision=1,
+        title="Stable requirement title",
+        requirement_kind=RequirementKind.FUNCTIONAL,
+        statement="Original statement text.",
+    )
+    knowledge.append_revision(base, expected_revision=0)
+    updated = revise(base, revision=2, statement="Updated statement text.")
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (ReviseRecord(expected_revision=1, record=updated),),
+        ),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+
+    record_revision = preview.record_revisions[0]
+
+    assert record_revision.current == base
+    assert record_revision.proposed == updated
+    assert any(
+        change.field == "statement"
+        and change.before == "Original statement text."
+        and change.after == "Updated statement text."
+        for change in record_revision.field_changes
+    )
+
+    _render_preview(preview)
+
+    output = capsys.readouterr().out
+
+    assert "Original statement text." in output
+    assert "Updated statement text." in output
+    assert "Stable requirement title" in output
+
+
+def test_preview_renders_behavior_criteria_added_removed_and_changed(
+    project_store,
+    knowledge,
+    proposal_store,
+    capsys,
+):
+    kept = AcceptanceCriterion(id=uuid4(), statement="Kept criterion text.")
+    removed = AcceptanceCriterion(id=uuid4(), statement="Removed criterion text.")
+    modified = AcceptanceCriterion(id=uuid4(), statement="Old modified text.")
+    base = behavior(criteria=(kept, removed, modified))
+    knowledge.append_revision(base, expected_revision=0)
+
+    updated_modified = AcceptanceCriterion(
+        id=modified.id,
+        statement="New modified text.",
+    )
+    added = AcceptanceCriterion(id=uuid4(), statement="Added criterion text.")
+    proposed = revise(
+        base,
+        revision=2,
+        acceptance_criteria=(kept, updated_modified, added),
+    )
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (ReviseRecord(expected_revision=1, record=proposed),),
+        ),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+
+    record_revision = preview.record_revisions[0]
+
+    assert record_revision.current == base
+    assert record_revision.proposed == proposed
+
+    changes = record_revision.criterion_changes
+
+    assert [change.criterion_id for change in changes.added] == [added.id]
+    assert changes.added[0].after == "Added criterion text."
+    assert [change.criterion_id for change in changes.removed] == [removed.id]
+    assert changes.removed[0].before == "Removed criterion text."
+    assert [change.criterion_id for change in changes.changed] == [modified.id]
+    assert changes.changed[0].before == "Old modified text."
+    assert changes.changed[0].after == "New modified text."
+
+    _render_preview(preview)
+
+    output = capsys.readouterr().out
+
+    for text in (
+        "Kept criterion text.",
+        "Removed criterion text.",
+        "Old modified text.",
+        "New modified text.",
+        "Added criterion text.",
+    ):
+        assert text in output
+
+
+def test_preview_renders_a_decision_question_options_selection_and_rationale(
+    project_store,
+    knowledge,
+    proposal_store,
+    capsys,
+):
+    base = decision(rationale="Original rationale.")
+    knowledge.append_revision(base, expected_revision=0)
+    proposed = revise(base, revision=2, rationale="Updated rationale.")
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (ReviseRecord(expected_revision=1, record=proposed),),
+        ),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+
+    assert preview.record_revisions[0].field_changes
+
+    _render_preview(preview)
+
+    output = capsys.readouterr().out
+
+    assert base.question in output
+    for option in base.options:
+        assert str(option.id) in output
+        assert option.description in output
+    assert "(selected)" in output
+    assert "Original rationale." in output
+    assert "Updated rationale." in output
+
+
+def test_preview_resolves_relationship_titles_from_the_same_proposal(
+    project_store,
+    knowledge,
+    proposal_store,
+    capsys,
+):
+    story_record = story()
+    knowledge.append_revision(story_record, expected_revision=0)
+    created = requirement("Created requirement")
+    added = Relationship(
+        id=uuid4(),
+        source=RecordReference(id=story_record.id, kind=story_record.kind),
+        target=RecordReference(id=created.id, kind=created.kind),
+        kind=RelationshipKind.SATISFIES,
+    )
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (
+                CreateRecord(record=created),
+                AddRelationship(relationship=added),
+            ),
+        ),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+
+    addition = preview.relationship_additions[0]
+
+    assert addition.relationship_id == added.id
+    assert addition.source == added.source
+    assert addition.target == added.target
+    assert addition.kind == RelationshipKind.SATISFIES
+    assert addition.source_title == story_record.title
+    assert addition.target_title == created.title
+    assert addition.problem is None
+
+    _render_preview(preview)
+
+    output = capsys.readouterr().out
+
+    for value in (
+        str(story_record.id),
+        str(created.id),
+        story_record.title,
+        created.title,
+        "satisfies",
+    ):
+        assert value in output
+
+
+def test_preview_reports_an_unresolvable_relationship_endpoint(
+    project_store,
+    knowledge,
+    proposal_store,
+    capsys,
+):
+    story_record = story()
+    knowledge.append_revision(story_record, expected_revision=0)
+    missing_id = uuid4()
+    added = Relationship(
+        id=uuid4(),
+        source=RecordReference(id=story_record.id, kind=story_record.kind),
+        target=RecordReference(id=missing_id, kind=RecordKind.REQUIREMENT),
+        kind=RelationshipKind.SATISFIES,
+    )
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (AddRelationship(relationship=added),),
+        ),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+
+    addition = preview.relationship_additions[0]
+
+    assert addition.target == added.target
+    assert addition.target_title is None
+    assert addition.problem is not None
+    assert str(missing_id) in addition.problem
+
+    _render_preview(preview)
+
+    output = capsys.readouterr().out
+
+    assert str(missing_id) in output
+    assert addition.problem in output
+
+
+def test_preview_shows_project_identity_repository_and_digest(
+    project_store,
+    proposal_store,
+    capsys,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+
+    expected = ProjectIdentity(
+        id=project_store.get_summary().project_id,
+        name="Test Project",
+        repository_root=project_store.get_summary().repository_root,
+        created_at=preview.project.created_at,
+    )
+
+    assert preview.project.id == expected.id
+    assert preview.project.name == expected.name
+    assert preview.project.repository_root == expected.repository_root
+    assert preview.digest == digest_of(
+        proposal_store,
+        revision.proposal_id,
+        1,
+    )
+
+    _render_preview(preview)
+
+    output = capsys.readouterr().out
+
+    assert expected.name in output
+    assert expected.id in output
+    assert expected.repository_root in output
+    assert preview.digest in output
+
+
+def test_preview_reports_the_latest_revision_when_the_expected_one_is_absent(
+    project_store,
+    knowledge,
+    proposal_store,
+):
+    base = requirement()
+    knowledge.append_revision(base, expected_revision=0)
+    proposed = revise(base, revision=3, statement="Jumped revision.")
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (ReviseRecord(expected_revision=2, record=proposed),),
+        ),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+
+    record_revision = preview.record_revisions[0]
+
+    assert record_revision.current is None
+    assert record_revision.latest_revision == 1
+    assert record_revision.problem is not None
+    assert not preview.eligible_for_approval
+
+
+def test_cli_refuses_non_interactive_approval_before_prompting(
+    project_store,
+    proposal_store,
+    monkeypatch,
+    capsys,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+
+    calls = []
+
+    def refuse_input(prompt):
+        calls.append(prompt)
+        raise AssertionError("input must not be requested")
+
+    monkeypatch.setattr("builtins.input", refuse_input)
+    monkeypatch.setattr(
+        "ody_mcp.cli._is_interactive_terminal",
+        lambda: False,
+    )
+
+    before = snapshot(project_store)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_approval_argv(project_store, revision.proposal_id, 1))
+
+    assert exit_info.value.code == 1
+    assert calls == []
+
+    stderr = capsys.readouterr().err
+
+    assert "[AUTHORIZATION_REQUIRED]" in stderr
+    assert "interactive terminal" in stderr
+    assert snapshot(project_store) == before
+
+
+def test_preview_holds_no_write_lock_while_prompting(
+    project_store,
+    proposal_store,
+    monkeypatch,
+    capsys,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+
+    observed = {}
+
+    def write_during_prompt(prompt):
+        connection = sqlite3.connect(project_store.database_path, timeout=0.2)
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "UPDATE metadata SET value = value WHERE key = 'graph_revision'"
+            )
+            connection.commit()
+            observed["wrote"] = True
+        finally:
+            connection.close()
+        return ""
+
+    monkeypatch.setattr("builtins.input", write_during_prompt)
+
+    before = snapshot(project_store)
+    main(_approval_argv(project_store, revision.proposal_id, 1))
+    output = capsys.readouterr().out
+
+    assert observed["wrote"] is True
+    assert "cancelled" in output.lower()
+    assert snapshot(project_store) == before
+
+
+def test_approve_after_a_concurrent_revision_reports_not_current(
+    project_store,
+    proposal_store,
+):
+    first = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement("First")),),
+        ),
+    )
+    preview = preview_proposal(project_store, first.proposal_id, 1)
+
+    second = ProposalRevision(
+        proposal_id=first.proposal_id,
+        revision=2,
+        base_graph_revision=first.base_graph_revision,
+        title="Second revision",
+        summary="Add another record.",
+        rationale="Broaden the proposal.",
+        operations=(CreateRecord(record=requirement("Second")),),
+        created_at=CREATED_AT,
+    )
+    proposal_store.append_revision(
+        first.proposal_id,
+        second,
+        expected_revision=1,
+    )
+
+    before = snapshot(project_store)
+
+    with pytest.raises(ProposalRevisionStaleError) as exc_info:
+        approve_proposal(
+            project_store,
+            first.proposal_id,
+            1,
+            approver="Engineering Lead",
+            expected_digest=preview.digest,
+        )
+
+    assert public_failure(exc_info.value).code is ErrorCode.PROPOSAL_NOT_CURRENT
+    assert snapshot(project_store) == before
+
+
+def test_approve_after_a_graph_change_reports_stale(
+    project_store,
+    knowledge,
+    proposal_store,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+    knowledge.append_revision(requirement("Concurrent"), expected_revision=0)
+
+    before = snapshot(project_store)
+
+    with pytest.raises(ProposalGraphStaleError) as exc_info:
+        approve_proposal(
+            project_store,
+            revision.proposal_id,
+            1,
+            approver="Engineering Lead",
+            expected_digest=preview.digest,
+        )
+
+    assert public_failure(exc_info.value).code is ErrorCode.PROPOSAL_STALE
+    assert snapshot(project_store) == before
+
+
+def test_repeat_with_a_different_revision_is_an_explicit_mismatch(
+    project_store,
+    proposal_store,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+    digest = digest_of(proposal_store, revision.proposal_id, 1)
+
+    approve_proposal(
+        project_store,
+        revision.proposal_id,
+        1,
+        approver="Engineering Lead",
+        expected_digest=digest,
+    )
+
+    before = snapshot(project_store)
+
+    with pytest.raises(ProposalApprovalMismatchError) as exc_info:
+        approve_proposal(
+            project_store,
+            revision.proposal_id,
+            2,
+            approver="Engineering Lead",
+            expected_digest=digest,
+        )
+
+    assert public_failure(exc_info.value).code is ErrorCode.APPROVAL_MISMATCH
+    assert snapshot(project_store) == before
+
+
+def test_repeat_with_a_different_digest_is_an_explicit_mismatch(
+    project_store,
+    proposal_store,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+    digest = digest_of(proposal_store, revision.proposal_id, 1)
+
+    approve_proposal(
+        project_store,
+        revision.proposal_id,
+        1,
+        approver="Engineering Lead",
+        expected_digest=digest,
+    )
+
+    before = snapshot(project_store)
+
+    with pytest.raises(ProposalDigestMismatchError):
+        approve_proposal(
+            project_store,
+            revision.proposal_id,
+            1,
+            approver="Engineering Lead",
+            expected_digest="0" * 64,
+        )
+
+    assert snapshot(project_store) == before
+
+
+def test_approve_rejects_a_project_identity_mismatch(
+    project_store,
+    proposal_store,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+    digest = digest_of(proposal_store, revision.proposal_id, 1)
+    summary = project_store.get_summary()
+    wrong = ProjectIdentity(
+        id=summary.project_id,
+        name=summary.project,
+        repository_root="/somewhere/else",
+        created_at="2026-12-01T00:00:00+00:00",
+    )
+
+    before = snapshot(project_store)
+
+    with pytest.raises(ProjectMismatchError):
+        approve_proposal(
+            project_store,
+            revision.proposal_id,
+            1,
+            approver="Engineering Lead",
+            expected_digest=digest,
+            expected_project=wrong,
+        )
+
+    assert snapshot(project_store) == before
+
+
+def test_approve_accepts_a_matching_expected_project(
+    project_store,
+    proposal_store,
+):
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (CreateRecord(record=requirement()),),
+        ),
+    )
+    summary = project_store.get_summary()
+    expected = ProjectIdentity(
+        id=summary.project_id,
+        name=summary.project,
+        repository_root=summary.repository_root,
+        created_at="2026-12-01T00:00:00+00:00",
+    )
+
+    outcome = approve_proposal(
+        project_store,
+        revision.proposal_id,
+        1,
+        approver="Engineering Lead",
+        expected_digest=digest_of(proposal_store, revision.proposal_id, 1),
+        expected_project=expected,
+    )
+
+    assert outcome.newly_applied
