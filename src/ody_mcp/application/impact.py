@@ -13,10 +13,18 @@ from ..knowledge_store import load_record
 from ..store import ProjectStore
 from .queries import EngineeringQueries, QueryError
 
+_TRAVERSAL_WORK_LIMIT = 10_000
+
 
 class ImpactCategory(StrEnum):
     POTENTIAL_IMPACT = "potential_impact"
     RELATED_CONTEXT = "related_context"
+
+
+class ImpactTruncationReason(StrEnum):
+    RESULT_LIMIT = "result_limit"
+    DEPTH_LIMIT = "depth_limit"
+    WORK_LIMIT = "work_limit"
 
 
 class ImpactStep(BaseModel):
@@ -43,6 +51,8 @@ class ImpactAnalysis(BaseModel):
     potential_impact: list[ImpactRecord]
     related_context: list[ImpactRecord]
     truncated: bool
+    truncated_reason: ImpactTruncationReason | None = None
+    traversal_complete: bool = True
 
 
 class ImpactAnalyzer:
@@ -130,9 +140,11 @@ class ImpactAnalyzer:
             potential: dict[UUID, ImpactRecord] = {}
             context: dict[UUID, ImpactRecord] = {}
 
-            truncated = False
+            depth_limited = False
+            work_limited = False
+            inspected = 0
 
-            while queue:
+            while queue and not work_limited:
                 current_id, path, depth = queue.popleft()
 
                 relationships = self.queries._get_connected_relationships(
@@ -141,81 +153,101 @@ class ImpactAnalyzer:
                 )
 
                 for relationship in relationships:
+                    inspected += 1
+
                     other_id, category, reason = self._classify_relationship(
                         current_id,
                         relationship,
                     )
 
-                    if other_id == record_id:
-                        continue
-
-                    if other_id in potential:
-                        continue
-
-                    if (
-                        other_id in context
-                        and category == ImpactCategory.RELATED_CONTEXT
-                    ):
-                        continue
-
-                    if depth >= max_depth:
-                        truncated = True
-                        continue
-
-                    known = other_id in potential or other_id in context
-
-                    if not known and len(potential) + len(context) >= max_records:
-                        truncated = True
-                        continue
-
-                    other = load_record(
-                        connection,
-                        other_id,
+                    already_known = (
+                        other_id == record_id
+                        or other_id in potential
+                        or (
+                            other_id in context
+                            and category == ImpactCategory.RELATED_CONTEXT
+                        )
                     )
 
-                    next_path = [
-                        *path,
-                        ImpactStep(
-                            relationship_id=relationship.id,
-                            relationship_kind=relationship.kind,
-                            from_record_id=current_id,
-                            to_record_id=other_id,
-                        ),
-                    ]
+                    if not already_known:
+                        if depth >= max_depth:
+                            depth_limited = True
 
-                    result = ImpactRecord(
-                        record_id=other.id,
-                        kind=other.kind,
-                        title=other.title,
-                        revision=other.revision,
-                        category=category,
-                        reason=reason,
-                        path=next_path,
-                    )
-
-                    if category == ImpactCategory.POTENTIAL_IMPACT:
-                        potential[other_id] = result
-                        context.pop(other_id, None)
-
-                        if other_id not in visited:
-                            visited.add(other_id)
-
-                            queue.append(
-                                (
-                                    other_id,
-                                    next_path,
-                                    depth + 1,
-                                )
+                        else:
+                            other = load_record(
+                                connection,
+                                other_id,
                             )
 
-                    else:
-                        context[other_id] = result
+                            next_path = [
+                                *path,
+                                ImpactStep(
+                                    relationship_id=relationship.id,
+                                    relationship_kind=relationship.kind,
+                                    from_record_id=current_id,
+                                    to_record_id=other_id,
+                                ),
+                            ]
+
+                            result = ImpactRecord(
+                                record_id=other.id,
+                                kind=other.kind,
+                                title=other.title,
+                                revision=other.revision,
+                                category=category,
+                                reason=reason,
+                                path=next_path,
+                            )
+
+                            if category == ImpactCategory.POTENTIAL_IMPACT:
+                                potential[other_id] = result
+                                context.pop(other_id, None)
+
+                                if other_id not in visited:
+                                    visited.add(other_id)
+
+                                    queue.append(
+                                        (
+                                            other_id,
+                                            next_path,
+                                            depth + 1,
+                                        )
+                                    )
+
+                            else:
+                                context[other_id] = result
+
+                    if inspected >= _TRAVERSAL_WORK_LIMIT:
+                        work_limited = True
+                        break
+
+            impact_candidates = list(potential.values())
+            context_candidates = list(context.values())
+
+            impact_selected = impact_candidates[:max_records]
+            remaining = max_records - len(impact_selected)
+            context_selected = context_candidates[:remaining]
+
+            result_limited = (
+                len(impact_candidates) + len(context_candidates) > max_records
+            )
+
+            if work_limited:
+                truncated_reason = ImpactTruncationReason.WORK_LIMIT
+            elif depth_limited:
+                truncated_reason = ImpactTruncationReason.DEPTH_LIMIT
+            elif result_limited:
+                truncated_reason = ImpactTruncationReason.RESULT_LIMIT
+            else:
+                truncated_reason = None
 
             return ImpactAnalysis(
                 root_record_id=root.id,
                 root_record_revision=root.revision,
                 graph_revision=graph_revision,
-                potential_impact=list(potential.values()),
-                related_context=list(context.values()),
-                truncated=truncated,
+                potential_impact=impact_selected,
+                related_context=context_selected,
+                truncated=truncated_reason is not None,
+                truncated_reason=truncated_reason,
+                traversal_complete=not (work_limited or depth_limited),
             )

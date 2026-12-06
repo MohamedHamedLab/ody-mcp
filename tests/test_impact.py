@@ -6,6 +6,7 @@ from mcp import Client
 from ody_mcp.application.impact import (
     ImpactAnalyzer,
     ImpactCategory,
+    ImpactTruncationReason,
 )
 from ody_mcp.domain.knowledge import (
     AcceptanceCriterion,
@@ -67,6 +68,27 @@ def add_behavior(knowledge, title) -> Behavior:
                 statement=f"{title} is observable.",
             ),
         ),
+    )
+
+    knowledge.append_revision(record, expected_revision=0)
+
+    return record
+
+
+def add_decision(knowledge, title) -> Decision:
+    option = DecisionOption(
+        id=uuid4(),
+        description=f"Choose {title}.",
+    )
+
+    record = Decision(
+        id=uuid4(),
+        revision=1,
+        title=title,
+        question=f"How should {title} be applied?",
+        options=(option,),
+        selected_option_id=option.id,
+        rationale="Exercise impact prioritisation.",
     )
 
     knowledge.append_revision(record, expected_revision=0)
@@ -199,6 +221,8 @@ def test_impact_analysis_reports_truncation(
     )
 
     assert result.truncated
+    assert result.truncated_reason == ImpactTruncationReason.DEPTH_LIMIT
+    assert result.traversal_complete is False
 
 
 def test_transitive_dependency_impact(project_store):
@@ -247,7 +271,36 @@ def test_max_records_limit_is_reported(project_store):
     result = analyzer.analyze(fourth.id, max_records=1)
 
     assert result.truncated
+    assert result.truncated_reason == ImpactTruncationReason.RESULT_LIMIT
+    assert result.traversal_complete is True
     assert [record.record_id for record in result.potential_impact] == [third.id]
+
+
+def test_affected_records_are_prioritised_over_earlier_context(project_store):
+    knowledge = KnowledgeStore(project_store)
+    relationships = RelationshipStore(project_store)
+
+    requirement = add_requirement(knowledge, "Affected requirement")
+    story = add_story(knowledge, "Affected story")
+    behavior = add_behavior(knowledge, "Affected behavior")
+    decision = add_decision(knowledge, "Constraining decision")
+
+    # The context edge is introduced first, so it is the first relationship
+    # inspected for the requirement. It must not consume the result budget.
+    connect(relationships, decision, requirement, RelationshipKind.CONSTRAINS)
+    connect(relationships, story, requirement, RelationshipKind.SATISFIES)
+    connect(relationships, behavior, requirement, RelationshipKind.SATISFIES)
+
+    result = ImpactAnalyzer(project_store).analyze(
+        requirement.id,
+        max_records=1,
+    )
+
+    assert [record.record_id for record in result.potential_impact] == [story.id]
+    assert result.related_context == []
+    assert result.truncated is True
+    assert result.truncated_reason == ImpactTruncationReason.RESULT_LIMIT
+    assert result.traversal_complete is True
 
 
 def test_context_record_is_promoted_to_potential_impact(project_store):
@@ -289,6 +342,62 @@ def test_context_record_is_promoted_to_potential_impact(project_store):
 
     assert affected.id in impacted_ids
     assert affected.id not in context_ids
+
+    promoted = next(
+        record for record in result.potential_impact if record.record_id == affected.id
+    )
+
+    # The context path reached the record first through ``second``; promotion
+    # replaced it with the impact path that arrived later through ``first``.
+    assert promoted.path[0].from_record_id == decision.id
+    assert promoted.path[0].to_record_id == first.id
+    assert promoted.path[-1].from_record_id == first.id
+    assert promoted.path[-1].to_record_id == affected.id
+    assert promoted.path[-1].relationship_kind == RelationshipKind.DEPENDS_ON
+
+    assert len({record.record_id for record in result.potential_impact}) == len(
+        result.potential_impact
+    )
+
+
+def test_impact_order_is_deterministic(project_store, graph):
+    analyzer = ImpactAnalyzer(project_store)
+
+    first = analyzer.analyze(graph[3].id, max_records=2)
+    second = analyzer.analyze(graph[3].id, max_records=2)
+
+    assert [record.record_id for record in first.potential_impact] == [
+        record.record_id for record in second.potential_impact
+    ]
+    assert [record.record_id for record in first.related_context] == [
+        record.record_id for record in second.related_context
+    ]
+
+
+def test_traversal_work_limit_stops_exploration(project_store, monkeypatch):
+    knowledge = KnowledgeStore(project_store)
+    relationships = RelationshipStore(project_store)
+
+    first = add_requirement(knowledge, "A")
+    second = add_requirement(knowledge, "B")
+    third = add_requirement(knowledge, "C")
+    fourth = add_requirement(knowledge, "D")
+
+    connect(relationships, first, second, RelationshipKind.DEPENDS_ON)
+    connect(relationships, second, third, RelationshipKind.DEPENDS_ON)
+    connect(relationships, third, fourth, RelationshipKind.DEPENDS_ON)
+
+    monkeypatch.setattr(
+        "ody_mcp.application.impact._TRAVERSAL_WORK_LIMIT",
+        1,
+    )
+
+    result = ImpactAnalyzer(project_store).analyze(fourth.id)
+
+    assert result.truncated is True
+    assert result.truncated_reason == ImpactTruncationReason.WORK_LIMIT
+    assert result.traversal_complete is False
+    assert [record.record_id for record in result.potential_impact] == [third.id]
 
 
 def test_story_impact_includes_its_behaviors(project_store):
