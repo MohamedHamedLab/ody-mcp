@@ -17,6 +17,30 @@ class ProjectStoreError(Exception):
     pass
 
 
+class ProjectNotFoundError(ProjectStoreError):
+    pass
+
+
+class ProjectMismatchError(ProjectStoreError):
+    pass
+
+
+class SchemaUpgradeRequiredError(ProjectStoreError):
+    pass
+
+
+class SchemaVersionUnsupportedError(ProjectStoreError):
+    pass
+
+
+class SchemaMigrationMissingError(ProjectStoreError):
+    pass
+
+
+class SchemaMetadataInvalidError(ProjectStoreError):
+    pass
+
+
 class ProjectStore:
     def __init__(self, database_path: Path):
         self.database_path = database_path.expanduser().resolve()
@@ -96,7 +120,9 @@ class ProjectStore:
 
             if existing is not None:
                 if existing["repository_root"] != str(repository_root):
-                    raise ProjectStoreError("Database belongs to a different project.")
+                    raise ProjectMismatchError(
+                        "Database belongs to a different project."
+                    )
 
                 self._validate_schema(connection)
 
@@ -146,16 +172,21 @@ class ProjectStore:
     ) -> None:
         version = get_schema_version(connection)
 
-        if not MINIMUM_SUPPORTED_SCHEMA_VERSION <= version <= CURRENT_SCHEMA_VERSION:
-            raise ProjectStoreError(
-                f"Database schema version {version} is incompatible "
-                f"with this server. The current version is {CURRENT_SCHEMA_VERSION}. "
-                "Run the Ody migration command."
-            )
+        message = (
+            f"Database schema version {version} is incompatible "
+            f"with this server. The current version is {CURRENT_SCHEMA_VERSION}. "
+            "Run the Ody migration command."
+        )
+
+        if version > CURRENT_SCHEMA_VERSION:
+            raise SchemaVersionUnsupportedError(message)
+
+        if version < MINIMUM_SUPPORTED_SCHEMA_VERSION:
+            raise SchemaUpgradeRequiredError(message)
 
     def migrate_schema(self) -> int:
         if not self.database_path.is_file():
-            raise ProjectStoreError("Project database has not been initialized.")
+            raise ProjectNotFoundError("Project database has not been initialized.")
 
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -169,7 +200,7 @@ class ProjectStore:
             ).fetchone()
 
             if project is None:
-                raise ProjectStoreError("Project identity does not exist.")
+                raise ProjectNotFoundError("Project identity does not exist.")
 
             return migrate(connection)
 
@@ -184,7 +215,7 @@ class ProjectStore:
 
     def get_summary(self) -> ProjectSummary:
         if not self.database_path.is_file():
-            raise ProjectStoreError("Project database has not been initialized.")
+            raise ProjectNotFoundError("Project database has not been initialized.")
 
         with self.connect() as connection:
             connection.execute("BEGIN")
@@ -196,7 +227,7 @@ class ProjectStore:
             ).fetchone()
 
             if project is None:
-                raise ProjectStoreError("Project identity does not exist.")
+                raise ProjectNotFoundError("Project identity does not exist.")
 
             revision = connection.execute(
                 """

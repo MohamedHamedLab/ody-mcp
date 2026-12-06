@@ -17,8 +17,8 @@ from ..domain.relationships import (
 )
 from ..knowledge_store import (
     KnowledgeStore,
+    decode_record,
     load_record,
-    record_adapter,
 )
 from ..relationship_store import RelationshipStore
 from ..store import ProjectStore
@@ -198,7 +198,7 @@ class EngineeringQueries:
             ).fetchone()[0]
 
             rows = connection.execute(
-                "SELECT revision.payload "
+                "SELECT revision.payload, revision.record_id, revision.revision, record.kind "
                 + base_query
                 + """
                     ORDER BY record.created_at, record.id
@@ -208,7 +208,15 @@ class EngineeringQueries:
             ).fetchall()
 
             return RecordPage(
-                records=[record_adapter.validate_json(row["payload"]) for row in rows],
+                records=[
+                    decode_record(
+                        row["payload"],
+                        record_id=UUID(row["record_id"]),
+                        revision=row["revision"],
+                        kind=row["kind"],
+                    )
+                    for row in rows
+                ],
                 total=total,
                 limit=limit,
                 offset=offset,

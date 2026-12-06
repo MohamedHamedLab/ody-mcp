@@ -118,6 +118,11 @@ async def test_unknown_record_returns_error(store):
 
         assert result.is_error
 
+        text = result.content[0].text
+
+        assert "RECORD_NOT_FOUND:" in text
+        assert text.strip() != "Error executing tool get_record"
+
 
 @pytest.mark.anyio
 async def test_populated_graph_through_mcp(store):

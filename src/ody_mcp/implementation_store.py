@@ -22,6 +22,10 @@ class ImplementationContractError(Exception):
     pass
 
 
+class ImplementationAuthorizationRequiredError(ImplementationContractError):
+    pass
+
+
 def _require_contract_schema(connection: sqlite3.Connection) -> None:
     if get_schema_version(connection) < 7:
         raise ImplementationContractError(

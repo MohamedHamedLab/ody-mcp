@@ -1,0 +1,121 @@
+import sqlite3
+
+from .application.proposal_approval import (
+    ProposalApprovalError,
+    ProposalApprovalIntegrityError,
+    ProposalBlockingQuestionsError,
+    ProposalDigestMismatchError,
+    ProposalGraphStaleError,
+    ProposalNotDraftError,
+    ProposalRevisionStaleError,
+)
+from .application.proposal_drafting import (
+    ProposalDraftingError,
+    StaleGraphRevisionError,
+)
+from .application.proposal_workflow import ProposalExecutionError
+from .application.queries import QueryError
+from .errors import ErrorCode, PublicFailure
+from .evidence_store import EvidenceIntegrityError, EvidenceStoreError
+from .implementation_store import (
+    ImplementationAuthorizationRequiredError,
+    ImplementationContractError,
+)
+from .knowledge_store import (
+    DuplicateRecordError,
+    KnowledgeStoreError,
+    RecordIntegrityError,
+    RecordKindChangeError,
+    RecordNotFoundError,
+    RevisionConflictError,
+)
+from .migrations import MigrationError
+from .proposal_store import (
+    DuplicateProposalError,
+    ProposalIdentityMismatchError,
+    ProposalIntegrityError,
+    ProposalNotFoundError,
+    ProposalRevisionConflictError,
+    ProposalStateError,
+    ProposalStoreError,
+)
+from .relationship_store import (
+    DependencyCycleError,
+    DuplicateRelationshipError,
+    MissingReferenceError,
+    ReferenceKindMismatchError,
+    RelationshipNotActiveError,
+    RelationshipNotFoundError,
+    RelationshipStoreError,
+)
+from .store import (
+    ProjectMismatchError,
+    ProjectNotFoundError,
+    ProjectStoreError,
+    SchemaMetadataInvalidError,
+    SchemaMigrationMissingError,
+    SchemaUpgradeRequiredError,
+    SchemaVersionUnsupportedError,
+)
+
+_MAPPINGS: tuple[tuple[type[BaseException], ErrorCode], ...] = (
+    (ProjectNotFoundError, ErrorCode.PROJECT_NOT_FOUND),
+    (ProjectMismatchError, ErrorCode.PROJECT_MISMATCH),
+    (SchemaUpgradeRequiredError, ErrorCode.SCHEMA_UPGRADE_REQUIRED),
+    (SchemaVersionUnsupportedError, ErrorCode.SCHEMA_VERSION_UNSUPPORTED),
+    (SchemaMigrationMissingError, ErrorCode.SCHEMA_MIGRATION_MISSING),
+    (SchemaMetadataInvalidError, ErrorCode.SCHEMA_METADATA_INVALID),
+    (ProjectStoreError, ErrorCode.INTERNAL_ERROR),
+    (RecordNotFoundError, ErrorCode.RECORD_NOT_FOUND),
+    (DuplicateRecordError, ErrorCode.REQUEST_CONFLICT),
+    (RevisionConflictError, ErrorCode.REVISION_CONFLICT),
+    (RecordKindChangeError, ErrorCode.RECORD_INTEGRITY_ERROR),
+    (RecordIntegrityError, ErrorCode.RECORD_INTEGRITY_ERROR),
+    (KnowledgeStoreError, ErrorCode.RECORD_INTEGRITY_ERROR),
+    (ProposalNotFoundError, ErrorCode.PROPOSAL_NOT_FOUND),
+    (ProposalRevisionConflictError, ErrorCode.REVISION_CONFLICT),
+    (DuplicateProposalError, ErrorCode.REQUEST_CONFLICT),
+    (ProposalStateError, ErrorCode.PROPOSAL_NOT_DRAFT),
+    (ProposalIntegrityError, ErrorCode.PROPOSAL_INTEGRITY_ERROR),
+    (ProposalIdentityMismatchError, ErrorCode.PROPOSAL_INTEGRITY_ERROR),
+    (ProposalStoreError, ErrorCode.PROPOSAL_INTEGRITY_ERROR),
+    (StaleGraphRevisionError, ErrorCode.PROPOSAL_STALE),
+    (ProposalDraftingError, ErrorCode.INVALID_ARGUMENT),
+    (ProposalNotDraftError, ErrorCode.PROPOSAL_NOT_DRAFT),
+    (ProposalRevisionStaleError, ErrorCode.PROPOSAL_STALE),
+    (ProposalGraphStaleError, ErrorCode.PROPOSAL_STALE),
+    (ProposalDigestMismatchError, ErrorCode.PROPOSAL_DIGEST_MISMATCH),
+    (ProposalBlockingQuestionsError, ErrorCode.APPROVAL_BLOCKED),
+    (ProposalApprovalIntegrityError, ErrorCode.APPROVAL_MISMATCH),
+    (ProposalApprovalError, ErrorCode.APPROVAL_BLOCKED),
+    (RelationshipNotFoundError, ErrorCode.RELATIONSHIP_INVALID),
+    (DuplicateRelationshipError, ErrorCode.RELATIONSHIP_INVALID),
+    (DependencyCycleError, ErrorCode.RELATIONSHIP_INVALID),
+    (MissingReferenceError, ErrorCode.RELATIONSHIP_INVALID),
+    (ReferenceKindMismatchError, ErrorCode.RELATIONSHIP_INVALID),
+    (RelationshipNotActiveError, ErrorCode.RELATIONSHIP_INVALID),
+    (RelationshipStoreError, ErrorCode.RELATIONSHIP_INVALID),
+    (EvidenceIntegrityError, ErrorCode.EVIDENCE_INTEGRITY_ERROR),
+    (EvidenceStoreError, ErrorCode.EVIDENCE_INVALID),
+    (
+        ImplementationAuthorizationRequiredError,
+        ErrorCode.AUTHORIZATION_REQUIRED,
+    ),
+    (ImplementationContractError, ErrorCode.CONTRACT_STALE),
+    (ProposalExecutionError, ErrorCode.INVALID_ARGUMENT),
+    (QueryError, ErrorCode.INVALID_ARGUMENT),
+    (MigrationError, ErrorCode.SCHEMA_VERSION_UNSUPPORTED),
+    (sqlite3.Error, ErrorCode.INTERNAL_ERROR),
+)
+
+
+def public_failure(exc: BaseException) -> PublicFailure | None:
+    for exception_type, code in _MAPPINGS:
+        if isinstance(exc, exception_type):
+            return PublicFailure(
+                code=code,
+                message=str(exc),
+                retryable=code is ErrorCode.INTERNAL_ERROR,
+            )
+
+    return None

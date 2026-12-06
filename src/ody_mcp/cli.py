@@ -19,8 +19,8 @@ after the operator confirms.
 import argparse
 import getpass
 import os
-import sqlite3
 import sys
+import traceback
 from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID
@@ -28,28 +28,26 @@ from uuid import UUID
 from pydantic import TypeAdapter, ValidationError
 
 from .application.proposal_approval import (
-    ProposalApprovalError,
     ProposalPreview,
     approve_proposal,
     preview_proposal,
 )
-from .application.proposal_workflow import ProposalExecutionError
-from .application.queries import QueryError
 from .application.story_graph import get_story_graph
 from .domain.evidence import SourceCommit
 from .domain.knowledge import Behavior
 from .domain.proposals import Approval, ProposalStatus
+from .error_mapping import public_failure
 from .implementation_store import (
-    ImplementationContractError,
+    ImplementationAuthorizationRequiredError,
     authorize_implementation,
     preview_implementation_scope,
 )
-from .knowledge_store import KnowledgeStoreError
-from .migrations import MigrationError
-from .proposal_store import ProposalStoreError
-from .relationship_store import RelationshipStoreError
 from .server import build_server
-from .store import ProjectStore, ProjectStoreError
+from .store import (
+    ProjectMismatchError,
+    ProjectNotFoundError,
+    ProjectStore,
+)
 
 
 def _source_commit(value: str) -> SourceCommit:
@@ -348,7 +346,7 @@ def _run_implementation_authorization(
     store: ProjectStore, args: argparse.Namespace
 ) -> None:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise ImplementationContractError(
+        raise ImplementationAuthorizationRequiredError(
             "Implementation authorization requires an interactive terminal."
         )
 
@@ -414,10 +412,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             project_root = args.project.expanduser().resolve()
 
             if not project_root.is_dir():
-                raise ProjectStoreError("Project directory does not exist.")
+                raise ProjectNotFoundError("Project directory does not exist.")
 
             if summary.repository_root != str(project_root):
-                raise ProjectStoreError("Database belongs to a different project.")
+                raise ProjectMismatchError("Database belongs to a different project.")
 
             server = build_server(store)
             server.run(transport="stdio")
@@ -425,16 +423,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         elif args.command == "approve":
             _run_approval(parser, store, args)
 
-    except (
-        ProjectStoreError,
-        MigrationError,
-        ProposalStoreError,
-        ProposalApprovalError,
-        ProposalExecutionError,
-        QueryError,
-        KnowledgeStoreError,
-        ImplementationContractError,
-        RelationshipStoreError,
-        sqlite3.Error,
-    ) as error:
-        parser.exit(1, f"Ody error: {error}\n")
+    except Exception as error:  # noqa: BLE001 - CLI boundary maps or sanitizes failures
+        failure = public_failure(error)
+
+        if failure is not None:
+            parser.exit(1, f"Ody error [{failure.code.value}]: {failure.message}\n")
+
+        if os.environ.get("ODY_DEBUG") == "1":
+            traceback.print_exc()
+
+        parser.exit(1, "Ody error: An unexpected internal error occurred.\n")
