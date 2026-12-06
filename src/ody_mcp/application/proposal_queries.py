@@ -1,15 +1,22 @@
+from collections.abc import Callable
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
 
 from ..domain.proposals import (
+    AddRelationship,
     Approval,
+    ChangeOperation,
+    CreateRecord,
     OpenQuestion,
+    ProposalProvenance,
     ProposalRevision,
     ProposalStatus,
+    ReviseRecord,
 )
-from ..proposal_store import ProposalStore, proposal_digest
+from ..proposal_store import ProposalStore, load_revision, proposal_digest
 from ..store import ProjectStore
 from .proposal_approval import get_existing_approval
 from .proposal_workflow import ProposalIssue, ProposalValidation
@@ -71,6 +78,100 @@ class ProposalHistoryEntry(BaseModel):
     created_at: datetime
     title: str
     summary: str
+
+
+class RevisionChange[T](BaseModel):
+    before: T
+    after: T
+
+
+class RevisionItems[T](BaseModel):
+    added: list[T]
+    removed: list[T]
+    changed: list[RevisionChange[T]]
+    shared_items_reordered: bool
+
+
+class ProposalComparison(BaseModel):
+    proposal_id: UUID
+    from_revision: int
+    to_revision: int
+    from_digest: str
+    to_digest: str
+    metadata: dict[
+        Literal["title", "summary", "rationale", "base_graph_revision", "provenance"],
+        RevisionChange[str | int | ProposalProvenance | None],
+    ]
+    operations: RevisionItems[ChangeOperation]
+    open_questions: RevisionItems[OpenQuestion]
+
+
+def _compare_items[T, K](
+    before: tuple[T, ...], after: tuple[T, ...], key: Callable[[T], K]
+) -> RevisionItems[T]:
+    previous = {key(item): item for item in before}
+    current = {key(item): item for item in after}
+    return RevisionItems[T](
+        added=[
+            item for identifier, item in current.items() if identifier not in previous
+        ],
+        removed=[
+            item for identifier, item in previous.items() if identifier not in current
+        ],
+        changed=[
+            RevisionChange[T](before=previous[identifier], after=item)
+            for identifier, item in current.items()
+            if identifier in previous and previous[identifier] != item
+        ],
+        shared_items_reordered=(
+            [identifier for identifier in previous if identifier in current]
+            != [identifier for identifier in current if identifier in previous]
+        ),
+    )
+
+
+def _operation_target(operation: ChangeOperation) -> tuple[str, UUID]:
+    if isinstance(operation, (CreateRecord, ReviseRecord)):
+        return "record", operation.record.id
+    if isinstance(operation, AddRelationship):
+        return "relationship", operation.relationship.id
+    return "relationship", operation.relationship_id
+
+
+def compare_proposal_revisions(
+    project_store: ProjectStore,
+    proposal_id: UUID,
+    from_revision: int,
+    to_revision: int,
+) -> ProposalComparison:
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        before = load_revision(connection, proposal_id, from_revision)
+        after = load_revision(connection, proposal_id, to_revision)
+
+    metadata = {}
+    for field in ("title", "summary", "rationale", "base_graph_revision", "provenance"):
+        old_value = getattr(before, field)
+        new_value = getattr(after, field)
+        if old_value != new_value:
+            metadata[field] = RevisionChange[str | int | ProposalProvenance | None](
+                before=old_value, after=new_value
+            )
+
+    return ProposalComparison(
+        proposal_id=proposal_id,
+        from_revision=from_revision,
+        to_revision=to_revision,
+        from_digest=proposal_digest(before),
+        to_digest=proposal_digest(after),
+        metadata=metadata,
+        operations=_compare_items(
+            before.operations, after.operations, _operation_target
+        ),
+        open_questions=_compare_items(
+            before.open_questions, after.open_questions, lambda q: q.id
+        ),
+    )
 
 
 def validation_result(

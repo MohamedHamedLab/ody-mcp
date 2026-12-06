@@ -7,6 +7,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    field_validator,
     model_validator,
 )
 
@@ -101,6 +102,21 @@ class OpenQuestion(BaseModel):
     blocking: bool = True
 
 
+class ProposalProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    original_owner_intent: str | None = None
+    owner_decisions: tuple[NonEmptyText, ...] = ()
+    source_references: tuple[NonEmptyText, ...] = ()
+
+    @field_validator("original_owner_intent")
+    @classmethod
+    def validate_original_owner_intent(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("Original owner intent must contain text.")
+        return value
+
+
 class ProposalRevision(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -116,6 +132,10 @@ class ProposalRevision(BaseModel):
     operations: tuple[ChangeOperation, ...] = Field(min_length=1)
     open_questions: tuple[OpenQuestion, ...] = ()
     created_at: datetime
+    # Omitting absent provenance preserves existing canonical payloads and digests.
+    provenance: ProposalProvenance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def has_blocking_questions(self) -> bool:

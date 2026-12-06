@@ -1,6 +1,7 @@
 import sqlite3
 
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 7
+MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
 class MigrationError(Exception):
@@ -202,11 +203,55 @@ def migrate_v4_to_v5(
     """)
 
 
+def migrate_v5_to_v6(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        CREATE TABLE implementation_evidence (
+            id TEXT PRIMARY KEY,
+            record_id TEXT NOT NULL,
+            record_revision INTEGER NOT NULL CHECK (record_revision >= 1),
+            source_commit TEXT NOT NULL CHECK (length(source_commit) IN (40, 64)),
+            payload TEXT NOT NULL CHECK (json_valid(payload)),
+            recorded_at TEXT NOT NULL,
+
+            FOREIGN KEY (record_id, record_revision)
+                REFERENCES engineering_record_revisions(record_id, revision)
+                ON DELETE RESTRICT
+        )
+    """)
+    connection.execute("""
+        CREATE INDEX idx_implementation_evidence_revision
+        ON implementation_evidence(record_id, record_revision, recorded_at, id)
+    """)
+
+
+def migrate_v6_to_v7(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        CREATE TABLE implementation_contracts (
+            id TEXT PRIMARY KEY,
+            proposal_id TEXT NOT NULL,
+            scope_digest TEXT NOT NULL CHECK (length(scope_digest) = 64),
+            payload TEXT NOT NULL CHECK (json_valid(payload)),
+            UNIQUE (proposal_id, scope_digest),
+            FOREIGN KEY (proposal_id) REFERENCES proposal_approvals(proposal_id)
+        )
+    """)
+    connection.execute("""
+        ALTER TABLE implementation_evidence
+        ADD COLUMN contract_id TEXT REFERENCES implementation_contracts(id)
+    """)
+    connection.execute("""
+        CREATE INDEX idx_implementation_evidence_contract
+        ON implementation_evidence(contract_id, source_commit, record_id)
+    """)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
     3: migrate_v3_to_v4,
     4: migrate_v4_to_v5,
+    5: migrate_v5_to_v6,
+    6: migrate_v6_to_v7,
 }
 
 

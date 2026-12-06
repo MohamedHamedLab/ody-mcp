@@ -249,7 +249,7 @@ def raw_snapshot(database) -> dict:
         }
 
 
-def test_migrate_v4_to_v5_preserves_knowledge_and_proposals(tmp_path):
+def test_migrate_v4_to_current_preserves_knowledge_and_proposals(tmp_path):
     database = tmp_path / "v4.sqlite3"
 
     build_v4_database(database)
@@ -309,12 +309,11 @@ def test_migrate_v4_to_v5_preserves_knowledge_and_proposals(tmp_path):
     assert before["schema_version"] == 4
     assert before["graph_revision"] == 1
 
-    assert CURRENT_SCHEMA_VERSION == 5
-    assert store.migrate_schema() == 5
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION
 
     after = raw_snapshot(database)
 
-    assert after["schema_version"] == 5
+    assert after["schema_version"] == CURRENT_SCHEMA_VERSION
 
     for key in (
         "graph_revision",
@@ -335,6 +334,7 @@ def test_migrate_v4_to_v5_preserves_knowledge_and_proposals(tmp_path):
         }
 
     assert "proposal_approvals" in tables
+    assert "implementation_evidence" in tables
 
 
 def test_preview_reports_creations_revisions_and_relationships(

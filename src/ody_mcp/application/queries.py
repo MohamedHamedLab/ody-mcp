@@ -17,7 +17,7 @@ from ..domain.relationships import (
 )
 from ..knowledge_store import (
     KnowledgeStore,
-    RecordNotFoundError,
+    load_record,
     record_adapter,
 )
 from ..relationship_store import RelationshipStore
@@ -216,27 +216,6 @@ class EngineeringQueries:
             )
 
     @staticmethod
-    def _get_record(
-        connection: sqlite3.Connection,
-        record_id: UUID,
-    ) -> KnowledgeRecord:
-        row = connection.execute(
-            """
-            SELECT payload
-            FROM engineering_record_revisions
-            WHERE record_id = ?
-            ORDER BY revision DESC
-            LIMIT 1
-            """,
-            (str(record_id),),
-        ).fetchone()
-
-        if row is None:
-            raise RecordNotFoundError(f"Engineering record not found: {record_id}")
-
-        return record_adapter.validate_json(row["payload"])
-
-    @staticmethod
     def _get_connected_relationships(
         connection: sqlite3.Connection,
         record_id: UUID,
@@ -279,96 +258,100 @@ class EngineeringQueries:
         with self.project_store.connect() as connection:
             connection.execute("BEGIN")
 
-            graph_revision = self._graph_revision(connection)
+            return self.load_story(connection, story_id)
 
-            story = self._get_record(
+    @classmethod
+    def load_story(cls, connection: sqlite3.Connection, story_id: UUID) -> StoryContext:
+        graph_revision = cls._graph_revision(connection)
+
+        story = load_record(
+            connection,
+            story_id,
+        )
+
+        if not isinstance(story, UserStory):
+            raise QueryError(f"Record {story_id} is not a user story.")
+
+        requirements: dict[UUID, Requirement] = {}
+        behaviors: dict[UUID, Behavior] = {}
+        decisions: dict[UUID, Decision] = {}
+        relationships: dict[UUID, StoredRelationship] = {}
+
+        story_relationships = cls._get_connected_relationships(
+            connection,
+            story_id,
+        )
+
+        for relationship in story_relationships:
+            relationships[relationship.id] = relationship
+
+            if (
+                relationship.kind == RelationshipKind.BELONGS_TO
+                and relationship.target.id == story_id
+            ):
+                record = load_record(
+                    connection,
+                    relationship.source.id,
+                )
+
+                if isinstance(record, Behavior):
+                    behaviors[record.id] = record
+
+        context_ids = [story_id, *behaviors]
+
+        for record_id in context_ids:
+            connected = cls._get_connected_relationships(
                 connection,
-                story_id,
+                record_id,
             )
 
-            if not isinstance(story, UserStory):
-                raise QueryError(f"Record {story_id} is not a user story.")
-
-            requirements: dict[UUID, Requirement] = {}
-            behaviors: dict[UUID, Behavior] = {}
-            decisions: dict[UUID, Decision] = {}
-            relationships: dict[UUID, StoredRelationship] = {}
-
-            story_relationships = self._get_connected_relationships(
-                connection,
-                story_id,
-            )
-
-            for relationship in story_relationships:
+            for relationship in connected:
                 relationships[relationship.id] = relationship
 
                 if (
-                    relationship.kind == RelationshipKind.BELONGS_TO
-                    and relationship.target.id == story_id
+                    relationship.kind == RelationshipKind.SATISFIES
+                    and relationship.source.id == record_id
                 ):
-                    record = self._get_record(
+                    record = load_record(
+                        connection,
+                        relationship.target.id,
+                    )
+
+                    if isinstance(record, Requirement):
+                        requirements[record.id] = record
+
+        decision_targets = [
+            story_id,
+            *behaviors,
+            *requirements,
+        ]
+
+        for record_id in decision_targets:
+            connected = cls._get_connected_relationships(
+                connection,
+                record_id,
+            )
+
+            for relationship in connected:
+                if (
+                    relationship.kind == RelationshipKind.CONSTRAINS
+                    and relationship.target.id == record_id
+                ):
+                    relationships[relationship.id] = relationship
+
+                    record = load_record(
                         connection,
                         relationship.source.id,
                     )
 
-                    if isinstance(record, Behavior):
-                        behaviors[record.id] = record
+                    if isinstance(record, Decision):
+                        decisions[record.id] = record
 
-            context_ids = [story_id, *behaviors]
-
-            for record_id in context_ids:
-                connected = self._get_connected_relationships(
-                    connection,
-                    record_id,
-                )
-
-                for relationship in connected:
-                    relationships[relationship.id] = relationship
-
-                    if (
-                        relationship.kind == RelationshipKind.SATISFIES
-                        and relationship.source.id == record_id
-                    ):
-                        record = self._get_record(
-                            connection,
-                            relationship.target.id,
-                        )
-
-                        if isinstance(record, Requirement):
-                            requirements[record.id] = record
-
-            decision_targets = [
-                story_id,
-                *behaviors,
-                *requirements,
-            ]
-
-            for record_id in decision_targets:
-                connected = self._get_connected_relationships(
-                    connection,
-                    record_id,
-                )
-
-                for relationship in connected:
-                    if (
-                        relationship.kind == RelationshipKind.CONSTRAINS
-                        and relationship.target.id == record_id
-                    ):
-                        relationships[relationship.id] = relationship
-
-                        record = self._get_record(
-                            connection,
-                            relationship.source.id,
-                        )
-
-                        if isinstance(record, Decision):
-                            decisions[record.id] = record
-
-            return StoryContext(
-                story=story,
-                requirements=list(requirements.values()),
-                behaviors=list(behaviors.values()),
-                decisions=list(decisions.values()),
-                relationships=list(relationships.values()),
-                graph_revision=graph_revision,
-            )
+        return StoryContext(
+            story=story,
+            requirements=list(requirements.values()),
+            behaviors=list(behaviors.values()),
+            decisions=list(decisions.values()),
+            relationships=list(relationships.values()),
+            graph_revision=graph_revision,
+        )

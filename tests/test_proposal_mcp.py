@@ -4,11 +4,14 @@ from uuid import UUID, uuid4
 import pytest
 from mcp import Client
 
-from ody_mcp.application.proposal_approval import approve_proposal
+from ody_mcp.application.proposal_approval import approve_proposal, preview_proposal
 from ody_mcp.application.proposal_queries import (
     ProposalDetail,
     ProposalValidationResult,
+    compare_proposal_revisions,
 )
+from ody_mcp.application.record_provenance import get_record_provenance
+from ody_mcp.cli import _render_preview
 from ody_mcp.domain.knowledge import Requirement, RequirementKind
 from ody_mcp.knowledge_store import KnowledgeStore
 from ody_mcp.proposal_store import ProposalStore, proposal_digest
@@ -21,14 +24,21 @@ EXPECTED_TOOLS = {
     "list_records",
     "search_records",
     "get_record_history",
+    "get_record_provenance",
     "get_relationships",
     "get_story",
+    "get_story_graph",
     "analyze_impact",
+    "record_implementation_evidence",
+    "list_implementation_evidence",
+    "get_implementation_contract",
+    "list_implementation_contracts",
     "draft_change",
     "revise_proposal",
     "get_proposal",
     "list_proposals",
     "get_proposal_history",
+    "compare_proposal_revisions",
     "validate_proposal",
 }
 
@@ -60,6 +70,13 @@ def record_payload(
         "requirement_kind": "functional",
         "statement": f"System must support {title}.",
     }
+
+
+def proposal_file(project_root, name, payload):
+    path = project_root / ".ody" / "proposals" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return str(path.relative_to(project_root))
 
 
 def create_record_operation(record_id=None, title: str = "Proposed requirement"):
@@ -201,13 +218,13 @@ def stored_digest(store, proposal_id, revision: int) -> str:
 
 
 @pytest.mark.anyio
-async def test_all_fourteen_tools_are_discovered(store):
+async def test_all_tools_are_discovered(store):
     async with Client(build_server(store)) as client:
         tools = await client.list_tools()
         names = {tool.name for tool in tools.tools}
 
         assert names == EXPECTED_TOOLS
-        assert len(tools.tools) == 14
+        assert len(tools.tools) == 21
 
         summary = await client.call_tool("get_project_summary", {})
         records = await client.call_tool("list_records", {})
@@ -215,6 +232,154 @@ async def test_all_fourteen_tools_are_discovered(store):
     assert not summary.is_error
     assert not records.is_error
     assert summary.structured_content["graph_revision"] == 0
+
+
+@pytest.mark.anyio
+async def test_compare_revisions_matches_by_identity_and_reports_reordering(store):
+    kept, edited, removed, added = (create_record_operation() for _ in range(4))
+    changed = create_record_operation(
+        edited["record"]["id"], title="Refined requirement"
+    )
+    question = {"id": str(uuid4()), "question": "Is approval needed?", "blocking": True}
+    obsolete = {"id": str(uuid4()), "question": "Is this in scope?", "blocking": False}
+    new_question = {"id": str(uuid4()), "question": "Who approves?", "blocking": False}
+    provenance = {"owner_decisions": ["The owner approves changes."]}
+
+    async with Client(build_server(store)) as client:
+        first = await draft(
+            client, [kept, edited, removed], open_questions=[question, obsolete]
+        )
+        proposal_id = first.structured_content["proposal_id"]
+        second = await revise(
+            client,
+            proposal_id,
+            [changed, added, kept],
+            open_questions=[{**question, "blocking": False}, new_question],
+            provenance=provenance,
+        )
+        before = full_state(store)
+        comparison = compare_proposal_revisions(store, UUID(proposal_id), 1, 2)
+        result = await client.call_tool(
+            "compare_proposal_revisions",
+            {"proposal_id": proposal_id, "from_revision": 1, "to_revision": 2},
+        )
+        missing = await client.call_tool(
+            "compare_proposal_revisions",
+            {"proposal_id": proposal_id, "from_revision": 1, "to_revision": 3},
+        )
+
+    assert result.structured_content == comparison.model_dump(mode="json")
+    assert "Proposal revision not found" in missing.content[0].text
+    assert missing.is_error
+    assert comparison.from_digest == first.structured_content["digest"]
+    assert comparison.to_digest == second.structured_content["digest"]
+    assert comparison.metadata["title"].after == "Revised proposal"
+    assert comparison.metadata["provenance"].before is None
+    assert comparison.metadata["provenance"].after.owner_decisions == tuple(
+        provenance["owner_decisions"]
+    )
+    assert [str(op.record.id) for op in comparison.operations.added] == [
+        added["record"]["id"]
+    ]
+    assert [str(op.record.id) for op in comparison.operations.removed] == [
+        removed["record"]["id"]
+    ]
+    (change,) = comparison.operations.changed
+    assert str(change.before.record.id) == edited["record"]["id"]
+    assert change.after.record.title == "Refined requirement"
+    assert comparison.operations.shared_items_reordered
+    assert comparison.open_questions.added[0].model_dump(mode="json") == new_question
+    assert comparison.open_questions.removed[0].model_dump(mode="json") == obsolete
+    assert comparison.open_questions.changed[0].before.blocking
+    assert not comparison.open_questions.changed[0].after.blocking
+    assert not comparison.open_questions.shared_items_reordered
+    assert compare_proposal_revisions(store, UUID(proposal_id), 2, 2).metadata == {}
+    assert full_state(store) == before
+
+
+@pytest.mark.anyio
+async def test_record_provenance_uses_applied_revision_and_preserves_owner_intent(
+    store, project_root, capsys
+):
+    record_id = uuid4()
+    legacy = Requirement.model_validate(
+        record_payload(record_id, title="Legacy requirement")
+    )
+    KnowledgeStore(store).append_revision(legacy, expected_revision=0)
+    provenance = {
+        "original_owner_intent": "  Keep the owner in control.\nKeep this wording.  ",
+        "owner_decisions": ["Ask the owner before changing priority."],
+        "source_references": ["Discovery notes, section 2"],
+    }
+    path = proposal_file(
+        project_root,
+        "intent.json",
+        {"operations": [revise_record_operation(record_id)], "provenance": provenance},
+    )
+
+    async with Client(build_server(store)) as client:
+        first = await draft(client, [], expected_graph_revision=1, operations_file=path)
+        proposal_id = UUID(first.structured_content["proposal_id"])
+        revised = await revise(
+            client,
+            proposal_id,
+            [revise_record_operation(record_id)],
+            expected_graph_revision=1,
+        )
+        payload = revised.structured_content["payload"]
+        assert payload["provenance"] == provenance
+        assert get_record_provenance(store, record_id).origin is None
+
+        preview = preview_proposal(store, proposal_id, 2)
+        _render_preview(preview)
+        output = capsys.readouterr().out
+        for submitted in (
+            provenance["original_owner_intent"],
+            *provenance["owner_decisions"],
+            *provenance["source_references"],
+        ):
+            assert submitted in output
+
+        # Exercise the underlying application transaction on the disposable test store.
+        outcome = approve_proposal(
+            store,
+            proposal_id,
+            revision=2,
+            expected_digest=revised.structured_content["digest"],
+            approver="Fixture owner",
+        )
+        draft_only = await draft(
+            client,
+            [revise_record_operation(record_id, expected_revision=2)],
+            expected_graph_revision=2,
+        )
+        assert not draft_only.is_error
+
+        before = full_state(store)
+        result = await client.call_tool(
+            "get_record_provenance", {"record_id": str(record_id)}
+        )
+        historical = await client.call_tool(
+            "get_record_provenance", {"record_id": str(record_id), "revision": 1}
+        )
+        missing = await client.call_tool(
+            "get_record_provenance", {"record_id": str(record_id), "revision": 3}
+        )
+
+    assert result.structured_content == get_record_provenance(
+        store, record_id, 2
+    ).model_dump(mode="json")
+    origin = result.structured_content["origin"]
+    assert origin["provenance"] == provenance
+    assert origin["approval"] == outcome.approval.model_dump(mode="json")
+    assert origin["approval"]["proposal_revision"] == 2
+    assert origin["approval"]["proposal_digest"] != first.structured_content["digest"]
+    assert historical.structured_content == {
+        "record": legacy.model_dump(mode="json"),
+        "origin": None,
+    }
+    assert missing.is_error
+    assert full_state(store) == before
 
 
 @pytest.mark.anyio
@@ -249,6 +414,85 @@ async def test_generated_schema_represents_operations_and_questions(store):
         "question",
         "blocking",
     }
+    assert "operations_file" in schema["properties"]
+
+
+@pytest.mark.anyio
+async def test_draft_and_revise_from_proposal_files(store, project_root):
+    first = create_record_operation()
+    second = create_record_operation(title="Additional requirement")
+    question = {
+        "id": str(uuid4()),
+        "question": "Record a follow-up?",
+        "blocking": False,
+    }
+    v1_file = proposal_file(
+        project_root, "v1.json", {"operations": [first], "open_questions": [question]}
+    )
+    v2_file = proposal_file(
+        project_root,
+        "v2.json",
+        {"operations": [first, second], "open_questions": [question]},
+    )
+    before = engineering_state(store)
+
+    async with Client(build_server(store)) as client:
+        created = await draft(client, [], operations_file=v1_file)
+        assert not created.is_error
+        proposal_id = created.structured_content["proposal_id"]
+        revised = await revise(client, proposal_id, [], operations_file=v2_file)
+        assert not revised.is_error
+        historical = await client.call_tool(
+            "get_proposal", {"proposal_id": proposal_id, "revision": 1}
+        )
+        validation = await client.call_tool(
+            "validate_proposal", {"proposal_id": proposal_id, "revision": 2}
+        )
+
+    assert (
+        historical.structured_content["digest"] == created.structured_content["digest"]
+    )
+    assert revised.structured_content["revision"] == 2
+    payload = revised.structured_content["payload"]
+    assert [op["record"]["id"] for op in payload["operations"]] == [
+        first["record"]["id"],
+        second["record"]["id"],
+    ]
+    assert payload["open_questions"] == [question]
+    assert validation.structured_content["eligible_for_approval"]
+    assert engineering_state(store) == before
+
+
+@pytest.mark.anyio
+async def test_proposal_files_reject_outside_paths_and_invalid_payloads(
+    store, project_root, tmp_path
+):
+    operation = create_record_operation()
+    staging = project_root / ".ody" / "proposals"
+    good_file = proposal_file(project_root, "good.json", {"operations": [operation]})
+    invalid_file = proposal_file(
+        project_root, "invalid.json", {"operations": [{"operation": "bad"}]}
+    )
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"operations": [operation]}), encoding="utf-8")
+    (staging / "outside.json").symlink_to(outside)
+    (staging / "malformed.json").write_text("{", encoding="utf-8")
+    before = full_state(store)
+
+    async with Client(build_server(store)) as client:
+        for path in (
+            str(outside),
+            ".ody/proposals/../../outside.json",
+            ".ody/proposals/outside.json",
+            ".ody/proposals/malformed.json",
+            invalid_file,
+        ):
+            result = await draft(client, [], operations_file=path)
+            assert result.is_error, path
+        mixed = await draft(client, [operation], operations_file=good_file)
+        assert mixed.is_error
+
+    assert full_state(store) == before
 
 
 @pytest.mark.anyio

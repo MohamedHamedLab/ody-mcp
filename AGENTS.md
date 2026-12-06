@@ -19,12 +19,14 @@ uv sync                # install dependencies (incl. dev group)
 uv run pytest          # run tests
 uv run ruff check .    # lint
 uv run ruff format .   # format
-uv run ody-mcp --help  # CLI subcommands: init, migrate, status, serve, approve
+uv run ody-mcp --help  # list CLI subcommands
 uv run ody-mcp init --project <dir> --state <db> [--name <name>]
 uv run ody-mcp migrate --state <db>                 # explicit schema upgrade
 uv run ody-mcp status --state <db>
 uv run ody-mcp serve --project <dir> --state <db>   # stdio; needs an MCP client
 uv run ody-mcp approve --state <db> --proposal <uuid> --revision <n> [--approver <name>]
+                                                    # interactive; human-only
+uv run ody-mcp authorize-implementation --state <db> --proposal <uuid> --revision <n>
                                                     # interactive; human-only
 ```
 
@@ -45,12 +47,14 @@ Always use `uv run` rather than activating a virtualenv. After changing dependen
   change operations, open questions and `Approval` domain models.
 - `src/ody_mcp/domain/relationships.py` — `Relationship` / `RelationshipKind` edges with
   allowed source/target type rules.
-- `src/ody_mcp/cli.py` — argparse entrypoint (`init`, `migrate`, `status`, `serve`,
-  `approve`); `approve` is the interactive human-only approval command.
+- `src/ody_mcp/cli.py` — argparse entrypoint, including the separate human-only
+  `approve` and `authorize-implementation` commands.
 - `src/ody_mcp/server.py` — `build_server(store)` factory and `@server.tool()` definitions.
 - `src/ody_mcp/store.py` — SQLite persistence (`ProjectStore`) and schema validation.
 - `src/ody_mcp/migrations.py` — sequential schema migrations (`CURRENT_SCHEMA_VERSION`).
 - `src/ody_mcp/knowledge_store.py` — revisioned engineering record persistence.
+- `src/ody_mcp/evidence_store.py` — append-only implementation and verification observations.
+- `src/ody_mcp/implementation_store.py` — applied proposal scope and implementation authorization.
 - `src/ody_mcp/relationship_store.py` — temporal relationship persistence and cycle checks.
 - `src/ody_mcp/proposal_store.py` — proposal, revision and approval persistence, revision
   digests and current-revision tracking.
@@ -75,6 +79,13 @@ Maintain reusable definitions in:
 
 - `.opencode/agents/`
 - `.opencode/skills/`
+
+The user-facing entry point is `product-orchestrator`. It delegates
+adaptively to `product-analyst`, `research-specialist`,
+`independent-reviewer` and `engineering-lead`. The Engineering Lead
+coordinates `software-architect`, `implementation-engineer` and
+`quality-engineer`. Only the Engineering Lead may call the Ody proposal
+drafting and revision tools. Human approval remains CLI-only.
 
 Agent and skill definitions must remain project-independent.
 
@@ -121,9 +132,16 @@ the project has no requirements or implementation.
 
 ### Engineering Change Proposals
 
-Ody currently exposes 14 MCP tools: 8 knowledge and impact read tools
+Ody currently exposes 21 MCP tools: 10 knowledge and impact read tools
 (project summary, record retrieval/listing/search/history, relationships,
-story retrieval and impact analysis), and 6 proposal tools.
+story retrieval and visualization, record provenance and impact analysis),
+7 proposal tools, 2 implementation evidence tools and 2 contract read tools.
+Evidence is linked to an exact record revision and Git commit,
+and recording it leaves the engineering graph and proposal approvals unchanged.
+
+Use `get_story_graph` for a story diagram with evidence-backed status.
+Use the commit being reviewed to establish the scope of the status and
+report any gaps in acceptance-criterion coverage separately.
 
 The proposal tools:
 
@@ -134,6 +152,7 @@ The proposal tools:
   revision and any recorded approval.
 - `list_proposals` — browses proposals, optionally filtered by status.
 - `get_proposal_history` — retrieves a proposal's revision history.
+- `compare_proposal_revisions` — compares two saved revisions of a proposal.
 - `validate_proposal` — establishes technical applicability and approval
   eligibility for one exact revision.
 
@@ -141,12 +160,23 @@ Drafting and validation never mutate engineering knowledge or advance the
 graph revision. Use proposals to preserve meaningful engineering intent,
 rationale, decisions and unresolved questions.
 
+Use optional proposal provenance for verbatim owner intent, explicit owner
+decisions and source references that need to survive formalization. Use
+`get_record_provenance` to inspect the exact applied proposal and approval
+behind a recorded revision, when available.
+
 A draft proposal is not agreed engineering knowledge.
 
 Drafting records engineering intent; validation establishes applicability and
 eligibility; human approval authorizes the change. Approval of engineering
 knowledge does not by itself authorize source-code implementation — that
 remains a separate human decision.
+
+For implementation of an applied proposal, the owner runs
+`authorize-implementation` in their terminal. Retrieve the recorded
+contract and check its exact scope and freshness before delegating edits.
+Only the owner runs the authorization command. Record verification against
+the contract, the selected commit and the exact scoped record revisions.
 
 ### Revision and Concurrency
 

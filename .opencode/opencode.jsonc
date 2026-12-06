@@ -1,0 +1,54 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "product-orchestrator",
+  "experimental": {
+    "subagent_depth": 2
+  },
+  "agents": {
+    "build": { "disabled": true },
+    "plan": { "disabled": true },
+    "general": { "disabled": true },
+    "explore": { "disabled": true }
+  },
+  "permissions": [
+    // Shared baseline. Agents add only the capabilities their role needs.
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": "*.env", "effect": "ask" },
+    { "action": "read", "resource": "*.env.*", "effect": "ask" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    // These tools read engineering knowledge or simulate validation.
+    { "action": "ody_get_project_summary", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_record", "resource": "*", "effect": "allow" },
+    { "action": "ody_list_records", "resource": "*", "effect": "allow" },
+    { "action": "ody_search_records", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_record_history", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_record_provenance", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_relationships", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_story", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_story_graph", "resource": "*", "effect": "allow" },
+    { "action": "ody_analyze_impact", "resource": "*", "effect": "allow" },
+    { "action": "ody_list_implementation_evidence", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_implementation_contract", "resource": "*", "effect": "allow" },
+    { "action": "ody_list_implementation_contracts", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_proposal", "resource": "*", "effect": "allow" },
+    { "action": "ody_list_proposals", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_proposal_history", "resource": "*", "effect": "allow" },
+    { "action": "ody_compare_proposal_revisions", "resource": "*", "effect": "allow" },
+    { "action": "ody_validate_proposal", "resource": "*", "effect": "allow" }
+  ],
+  "policies": [
+    // Block recognizable approval commands and direct edits to workflow controls.
+    { "action": "tool.use", "resource": "shell:*ody-mcp approve *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* -m ody_mcp approve *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:*ody-mcp authorize-implementation *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* -m ody_mcp authorize-implementation *", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*.opencode/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:opencode.json*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*/opencode.json*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:AGENTS.md", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*/AGENTS.md", "effect": "deny" }
+  ]
+}

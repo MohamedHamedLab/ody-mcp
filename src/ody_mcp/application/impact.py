@@ -9,6 +9,7 @@ from ..domain.relationships import (
     RelationshipKind,
     StoredRelationship,
 )
+from ..knowledge_store import load_record
 from ..store import ProjectStore
 from .queries import EngineeringQueries, QueryError
 
@@ -115,7 +116,7 @@ class ImpactAnalyzer:
 
             graph_revision = self.queries._graph_revision(connection)
 
-            root = self.queries._get_record(
+            root = load_record(
                 connection,
                 record_id,
             )
@@ -167,7 +168,7 @@ class ImpactAnalyzer:
                         truncated = True
                         continue
 
-                    other = self.queries._get_record(
+                    other = load_record(
                         connection,
                         other_id,
                     )

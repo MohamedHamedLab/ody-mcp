@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from ..domain.proposals import (
     ChangeOperation,
     OpenQuestion,
+    ProposalProvenance,
     ProposalRevision,
     ProposalStatus,
 )
@@ -14,6 +15,7 @@ from ..proposal_store import (
     ProposalStateError,
     insert_proposal,
     insert_proposal_revision,
+    load_revision,
     update_proposal_current_revision,
 )
 from ..store import ProjectStore
@@ -37,6 +39,7 @@ def draft_proposal(
     operations: tuple[ChangeOperation, ...],
     open_questions: tuple[OpenQuestion, ...] = (),
     expected_graph_revision: int,
+    provenance: ProposalProvenance | None = None,
 ) -> ProposalRevision:
     """
     Create revision 1 of a draft proposal without touching the graph.
@@ -67,6 +70,7 @@ def draft_proposal(
             operations=tuple(operations),
             open_questions=tuple(open_questions),
             created_at=datetime.now(UTC),
+            provenance=provenance,
         )
 
         insert_proposal(connection, revision)
@@ -86,6 +90,7 @@ def revise_proposal(
     rationale: str,
     operations: tuple[ChangeOperation, ...],
     open_questions: tuple[OpenQuestion, ...] = (),
+    provenance: ProposalProvenance | None = None,
 ) -> ProposalRevision:
     """
     Append a new draft revision only when the caller names the current
@@ -127,6 +132,11 @@ def revise_proposal(
                 f"but current revision is {proposal['current_revision']}."
             )
 
+        if provenance is None:
+            provenance = load_revision(
+                connection, proposal_id, expected_proposal_revision
+            ).provenance
+
         revision = ProposalRevision(
             proposal_id=proposal_id,
             revision=expected_proposal_revision + 1,
@@ -137,6 +147,7 @@ def revise_proposal(
             operations=tuple(operations),
             open_questions=tuple(open_questions),
             created_at=datetime.now(UTC),
+            provenance=provenance,
         )
 
         try:
