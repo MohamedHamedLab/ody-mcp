@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from .migrations import (
     CURRENT_SCHEMA_VERSION,
+    MINIMUM_SUPPORTED_SCHEMA_VERSION,
     get_schema_version,
     migrate,
 )
@@ -145,10 +146,10 @@ class ProjectStore:
     ) -> None:
         version = get_schema_version(connection)
 
-        if version != CURRENT_SCHEMA_VERSION:
+        if not MINIMUM_SUPPORTED_SCHEMA_VERSION <= version <= CURRENT_SCHEMA_VERSION:
             raise ProjectStoreError(
                 f"Database schema version {version} is incompatible "
-                f"with expected version {CURRENT_SCHEMA_VERSION}. "
+                f"with this server. The current version is {CURRENT_SCHEMA_VERSION}. "
                 "Run the Ody migration command."
             )
 

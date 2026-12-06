@@ -20,9 +20,12 @@ import argparse
 import getpass
 import os
 import sqlite3
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID
+
+from pydantic import TypeAdapter, ValidationError
 
 from .application.proposal_approval import (
     ProposalApprovalError,
@@ -31,13 +34,31 @@ from .application.proposal_approval import (
     preview_proposal,
 )
 from .application.proposal_workflow import ProposalExecutionError
+from .application.queries import QueryError
+from .application.story_graph import get_story_graph
+from .domain.evidence import SourceCommit
+from .domain.knowledge import Behavior
 from .domain.proposals import Approval, ProposalStatus
+from .implementation_store import (
+    ImplementationContractError,
+    authorize_implementation,
+    preview_implementation_scope,
+)
 from .knowledge_store import KnowledgeStoreError
 from .migrations import MigrationError
 from .proposal_store import ProposalStoreError
 from .relationship_store import RelationshipStoreError
 from .server import build_server
 from .store import ProjectStore, ProjectStoreError
+
+
+def _source_commit(value: str) -> SourceCommit:
+    try:
+        return TypeAdapter(SourceCommit).validate_python(value)
+    except ValidationError as error:
+        raise argparse.ArgumentTypeError(
+            "Provide a full lowercase Git commit hash."
+        ) from error
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -64,6 +85,32 @@ def _build_parser() -> argparse.ArgumentParser:
 
     migrate_parser = commands.add_parser("migrate")
     migrate_parser.add_argument("--state", type=Path, required=True)
+
+    graph_parser = commands.add_parser(
+        "story-graph",
+        help="Print a Mermaid diagram of a story and its recorded verification.",
+    )
+    graph_parser.add_argument("--state", type=Path, required=True)
+    graph_parser.add_argument("--story", type=UUID, required=True)
+    graph_parser.add_argument("--source-commit", type=_source_commit)
+
+    contract_parser = commands.add_parser(
+        "authorize-implementation",
+        help="Preview and separately authorize a proposal's implementation scope.",
+    )
+    contract_parser.add_argument("--state", type=Path, required=True)
+    contract_parser.add_argument("--proposal", type=UUID, required=True)
+    contract_parser.add_argument("--revision", type=int, required=True)
+    contract_parser.add_argument(
+        "--record",
+        action="append",
+        type=UUID,
+        default=[],
+        help="Limit scope to this requirement or behavior. Repeat for multiple records.",
+    )
+    contract_parser.add_argument(
+        "--approver", help="The human authorizing implementation."
+    )
 
     approve_parser = commands.add_parser(
         "approve",
@@ -103,9 +150,9 @@ def _resolve_approver(value: str | None) -> str:
     return getpass.getuser()
 
 
-def _confirm() -> bool:
+def _confirm(prompt: str = "Apply this proposal revision? [y/N]: ") -> bool:
     try:
-        answer = input("Apply this proposal revision? [y/N]: ")
+        answer = input(prompt)
 
     except (EOFError, KeyboardInterrupt):
         print()
@@ -136,6 +183,19 @@ def _render_preview(preview: ProposalPreview) -> None:
     )
     print(f"Summary: {preview.summary}")
     print(f"Rationale: {preview.rationale}")
+
+    if preview.provenance is not None:
+        if preview.provenance.original_owner_intent is not None:
+            print("Submitted owner intention:")
+            print(preview.provenance.original_owner_intent)
+        if preview.provenance.owner_decisions:
+            print("Submitted owner decisions:")
+            for decision in preview.provenance.owner_decisions:
+                print(f"- {decision}")
+        if preview.provenance.source_references:
+            print("Submitted source references:")
+            for reference in preview.provenance.source_references:
+                print(f"- {reference}")
 
     print("Record creations:")
 
@@ -284,6 +344,39 @@ def _run_approval(
         )
 
 
+def _run_implementation_authorization(
+    store: ProjectStore, args: argparse.Namespace
+) -> None:
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ImplementationContractError(
+            "Implementation authorization requires an interactive terminal."
+        )
+
+    scope = preview_implementation_scope(
+        store, args.proposal, args.revision, tuple(args.record)
+    )
+    print(f"Implementation scope for {scope.title}")
+    print(
+        f"Applied proposal {scope.approval.proposal_id} revision {scope.approval.proposal_revision}"
+    )
+    print(f"Scope digest {scope.digest}")
+    for record in scope.records:
+        print(
+            f"- {record.kind.value.title()} {record.title} ({record.id}, revision {record.revision})"
+        )
+        print(f"  {record.statement}")
+        if isinstance(record, Behavior):
+            for criterion in record.acceptance_criteria:
+                print(f"  - {criterion.statement} ({criterion.id})")
+
+    authorized_by = _resolve_approver(args.approver)
+    if not _confirm(f"Authorize implementation as {authorized_by}? [y/N]: "):
+        print("Implementation authorization cancelled.")
+        return
+    contract = authorize_implementation(store, scope, authorized_by)
+    print(f"Implementation contract {contract.id} recorded for the selected scope.")
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -309,6 +402,12 @@ def main(argv: Sequence[str] | None = None) -> None:
 
             print(f"Database schema version: {version}")
 
+        elif args.command == "story-graph":
+            print(get_story_graph(store, args.story, args.source_commit).mermaid)
+
+        elif args.command == "authorize-implementation":
+            _run_implementation_authorization(store, args)
+
         elif args.command == "serve":
             summary = store.get_summary()
 
@@ -332,7 +431,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         ProposalStoreError,
         ProposalApprovalError,
         ProposalExecutionError,
+        QueryError,
         KnowledgeStoreError,
+        ImplementationContractError,
         RelationshipStoreError,
         sqlite3.Error,
     ) as error:

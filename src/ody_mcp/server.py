@@ -1,10 +1,20 @@
+from pathlib import Path
+from typing import Annotated
 from uuid import UUID
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel, ConfigDict, Field
 
 from .application.impact import (
     ImpactAnalysis,
     ImpactAnalyzer,
+)
+from .application.implementation_contracts import (
+    ImplementationContractReport,
+)
+from .application.implementation_contracts import (
+    get_implementation_contract as read_implementation_contract,
 )
 from .application.proposal_drafting import (
     draft_proposal,
@@ -13,6 +23,7 @@ from .application.proposal_drafting import (
     revise_proposal as revise_draft,
 )
 from .application.proposal_queries import (
+    ProposalComparison,
     ProposalDetail,
     ProposalDraftResult,
     ProposalHistoryEntry,
@@ -24,21 +35,89 @@ from .application.proposal_queries import (
     list_proposal_page,
     validation_result,
 )
+from .application.proposal_queries import (
+    compare_proposal_revisions as compare_revisions,
+)
 from .application.proposal_workflow import ProposalValidator
 from .application.queries import (
     EngineeringQueries,
+    QueryError,
     RecordPage,
     StoryContext,
 )
+from .application.record_provenance import (
+    RecordProvenance,
+)
+from .application.record_provenance import (
+    get_record_provenance as read_record_provenance,
+)
+from .application.story_graph import StoryGraph
+from .application.story_graph import get_story_graph as read_story_graph
+from .domain.evidence import (
+    EvidencePage,
+    ImplementationEvidence,
+    RecordedEvidence,
+    SourceCommit,
+)
+from .domain.implementation import ImplementationContract
 from .domain.knowledge import KnowledgeRecord, RecordKind
 from .domain.proposals import (
     ChangeOperation,
     OpenQuestion,
+    ProposalProvenance,
     ProposalStatus,
 )
 from .domain.relationships import StoredRelationship
+from .evidence_store import EvidenceStore, EvidenceStoreError
+from .implementation_store import ImplementationContractError
+from .implementation_store import (
+    list_implementation_contracts as read_implementation_contracts,
+)
+from .knowledge_store import RecordNotFoundError
 from .models import ProjectSummary
+from .proposal_store import ProposalStoreError
 from .store import ProjectStore
+
+
+class _ProposalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operations: tuple[ChangeOperation, ...] = Field(min_length=1)
+    open_questions: tuple[OpenQuestion, ...] = ()
+    provenance: ProposalProvenance | None = None
+
+
+def _proposal_input(
+    store: ProjectStore,
+    operations: tuple[ChangeOperation, ...],
+    open_questions: tuple[OpenQuestion, ...],
+    operations_file: str | None,
+    provenance: ProposalProvenance | None,
+) -> _ProposalInput:
+    if operations_file is None:
+        return _ProposalInput(
+            operations=operations, open_questions=open_questions, provenance=provenance
+        )
+    if operations or open_questions or provenance is not None:
+        raise ValueError(
+            "Use either operations_file or inline operations, open_questions and provenance."
+        )
+
+    relative_path = Path(operations_file)
+    staging_directory = Path(".ody/proposals")
+    if relative_path.parent != staging_directory or relative_path.suffix != ".json":
+        raise ValueError(
+            "operations_file must be a project-relative .ody/proposals/*.json file."
+        )
+
+    project_root = Path(store.get_summary().repository_root)
+    file_path = (project_root / relative_path).resolve()
+    if file_path.parent != project_root / staging_directory or not file_path.is_file():
+        raise ValueError(
+            "operations_file must be a regular file in the project's staging directory."
+        )
+
+    return _ProposalInput.model_validate_json(file_path.read_bytes())
 
 
 def build_server(store: ProjectStore) -> MCPServer:
@@ -46,6 +125,7 @@ def build_server(store: ProjectStore) -> MCPServer:
 
     queries = EngineeringQueries(store)
     impact_analyzer = ImpactAnalyzer(store)
+    evidence_store = EvidenceStore(store)
 
     @server.tool()
     def get_project_summary() -> ProjectSummary:
@@ -125,6 +205,17 @@ def build_server(store: ProjectStore) -> MCPServer:
         return queries.get_record_history(record_id)
 
     @server.tool()
+    def get_record_provenance(
+        record_id: UUID,
+        revision: Annotated[int, Field(ge=1)] | None = None,
+    ) -> RecordProvenance:
+        """Trace an exact record revision to its applied proposal, if an approval was recorded."""
+        try:
+            return read_record_provenance(store, record_id, revision)
+        except (RecordNotFoundError, ProposalStoreError) as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
     def get_relationships(
         record_id: UUID,
         at_revision: int | None = None,
@@ -159,6 +250,17 @@ def build_server(store: ProjectStore) -> MCPServer:
         return queries.get_story(story_id)
 
     @server.tool()
+    def get_story_graph(
+        story_id: UUID,
+        source_commit: SourceCommit | None = None,
+    ) -> StoryGraph:
+        """Return a Mermaid story graph and recorded verification status for the specified commit."""
+        try:
+            return read_story_graph(store, story_id, source_commit)
+        except (QueryError, RecordNotFoundError) as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
     def analyze_impact(
         record_id: UUID,
         max_depth: int = 5,
@@ -185,13 +287,71 @@ def build_server(store: ProjectStore) -> MCPServer:
         )
 
     @server.tool()
+    def record_implementation_evidence(
+        evidence: ImplementationEvidence, confirmed: bool = False
+    ) -> RecordedEvidence:
+        """Append confirmed source and verification references for an exact engineering revision."""
+        if not confirmed:
+            raise ToolError(
+                "Set confirmed=true only when recording evidence is authorized."
+            )
+        try:
+            return evidence_store.record(evidence)
+        except EvidenceStoreError as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
+    def list_implementation_evidence(
+        record_id: UUID,
+        revision: Annotated[int, Field(ge=1)] | None = None,
+        source_commit: SourceCommit | None = None,
+        limit: Annotated[int, Field(ge=1, le=100)] = 20,
+        offset: Annotated[int, Field(ge=0)] = 0,
+    ) -> EvidencePage:
+        """List recorded evidence for the current or specified revision and optional Git commit."""
+        try:
+            return evidence_store.list(
+                record_id, revision, source_commit, limit, offset
+            )
+        except EvidenceStoreError as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
+    def get_implementation_contract(
+        contract_id: UUID, source_commit: SourceCommit | None = None
+    ) -> ImplementationContractReport:
+        """Read an owner-authorized scope, its freshness and linked verification for a commit."""
+        try:
+            return read_implementation_contract(store, contract_id, source_commit)
+        except (
+            ImplementationContractError,
+            RecordNotFoundError,
+            ProposalStoreError,
+        ) as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
+    def list_implementation_contracts(
+        proposal_id: UUID,
+        limit: Annotated[int, Field(ge=1, le=100)] = 20,
+        offset: Annotated[int, Field(ge=0)] = 0,
+    ) -> list[ImplementationContract]:
+        """List owner-authorized implementation contracts saved for an applied proposal."""
+        try:
+            return read_implementation_contracts(store, proposal_id, limit, offset)
+        except (ImplementationContractError, ProposalStoreError) as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
     def draft_change(
         title: str,
         summary: str,
         rationale: str,
-        operations: tuple[ChangeOperation, ...],
         expected_graph_revision: int,
+        operations: tuple[ChangeOperation, ...] = (),
         open_questions: tuple[OpenQuestion, ...] = (),
+        operations_file: str | None = None,
+        provenance: ProposalProvenance | None = None,
     ) -> ProposalDraftResult:
         """
         Prepare revision 1 of a draft change proposal for human
@@ -203,15 +363,22 @@ def build_server(store: ProjectStore) -> MCPServer:
         A draft is not agreed engineering knowledge and does not
         authorize anything. Drafting does not run applicability
         validation. Approval and application are CLI-only.
+
+        Pass operations, open_questions and optional provenance inline or
+        together in a project-relative .ody/proposals/*.json operations_file.
         """
+        proposal_input = _proposal_input(
+            store, operations, open_questions, operations_file, provenance
+        )
         revision = draft_proposal(
             store,
             title=title,
             summary=summary,
             rationale=rationale,
-            operations=operations,
-            open_questions=open_questions,
+            operations=proposal_input.operations,
+            open_questions=proposal_input.open_questions,
             expected_graph_revision=expected_graph_revision,
+            provenance=proposal_input.provenance,
         )
 
         return draft_result(revision)
@@ -224,8 +391,10 @@ def build_server(store: ProjectStore) -> MCPServer:
         title: str,
         summary: str,
         rationale: str,
-        operations: tuple[ChangeOperation, ...],
+        operations: tuple[ChangeOperation, ...] = (),
         open_questions: tuple[OpenQuestion, ...] = (),
+        operations_file: str | None = None,
+        provenance: ProposalProvenance | None = None,
     ) -> ProposalDraftResult:
         """
         Append a new revision to an existing draft proposal.
@@ -237,7 +406,14 @@ def build_server(store: ProjectStore) -> MCPServer:
         A draft revision is not agreed engineering knowledge.
         Revision does not run applicability validation or imply
         approval. Approval and application are CLI-only.
+
+        Pass the complete operations and open_questions inline or in a
+        project-relative .ody/proposals/*.json operations_file. Omit
+        provenance to carry it forward, or include its replacement there.
         """
+        proposal_input = _proposal_input(
+            store, operations, open_questions, operations_file, provenance
+        )
         revision = revise_draft(
             store,
             proposal_id,
@@ -246,8 +422,9 @@ def build_server(store: ProjectStore) -> MCPServer:
             title=title,
             summary=summary,
             rationale=rationale,
-            operations=operations,
-            open_questions=open_questions,
+            operations=proposal_input.operations,
+            open_questions=proposal_input.open_questions,
+            provenance=proposal_input.provenance,
         )
 
         return draft_result(revision)
@@ -313,6 +490,18 @@ def build_server(store: ProjectStore) -> MCPServer:
         Approval remains CLI-only.
         """
         return get_proposal_history_entries(store, proposal_id)
+
+    @server.tool()
+    def compare_proposal_revisions(
+        proposal_id: UUID,
+        from_revision: Annotated[int, Field(ge=1)],
+        to_revision: Annotated[int, Field(ge=1)],
+    ) -> ProposalComparison:
+        """Compare saved proposal revisions by metadata, operation targets and open question IDs."""
+        try:
+            return compare_revisions(store, proposal_id, from_revision, to_revision)
+        except ProposalStoreError as error:
+            raise ToolError(str(error)) from error
 
     @server.tool()
     def validate_proposal(

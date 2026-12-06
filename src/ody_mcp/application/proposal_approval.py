@@ -9,6 +9,7 @@ from ..domain.proposals import (
     Approval,
     CreateRecord,
     OpenQuestion,
+    ProposalProvenance,
     ProposalStatus,
     RetireRelationship,
     ReviseRecord,
@@ -123,6 +124,7 @@ class ProposalPreview(BaseModel):
     title: str
     summary: str
     rationale: str
+    provenance: ProposalProvenance | None = None
     digest: str
     base_graph_revision: int
     current_graph_revision: int
@@ -281,6 +283,7 @@ def preview_proposal(
         title=stored.title,
         summary=stored.summary,
         rationale=stored.rationale,
+        provenance=stored.provenance,
         digest=proposal_digest(stored),
         base_graph_revision=stored.base_graph_revision,
         current_graph_revision=project_store.get_summary().graph_revision,

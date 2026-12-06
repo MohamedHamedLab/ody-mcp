@@ -1,4 +1,5 @@
 import hashlib
+import json
 import sqlite3
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -14,6 +15,7 @@ from ody_mcp.domain.knowledge import (
 )
 from ody_mcp.domain.proposals import (
     CreateRecord,
+    ProposalProvenance,
     ProposalRevision,
     ProposalStatus,
 )
@@ -159,7 +161,7 @@ def snapshot(database) -> dict:
         }
 
 
-def test_migrate_v3_to_v4_preserves_engineering_knowledge(tmp_path):
+def test_migrate_v3_to_current_preserves_engineering_knowledge(tmp_path):
     database = tmp_path / "v3.sqlite3"
 
     build_v3_database(database)
@@ -202,12 +204,11 @@ def test_migrate_v3_to_v4_preserves_engineering_knowledge(tmp_path):
     assert before["graph_revision"] == 3
     assert len(before["relationships"]) == 1
 
-    assert CURRENT_SCHEMA_VERSION == 5
-    assert store.migrate_schema() == 5
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION
 
     after = snapshot(database)
 
-    assert after["schema_version"] == 5
+    assert after["schema_version"] == CURRENT_SCHEMA_VERSION
 
     for key in ("graph_revision", "records", "revisions", "relationships"):
         assert after[key] == before[key]
@@ -225,7 +226,7 @@ def test_migrate_v3_to_v4_preserves_engineering_knowledge(tmp_path):
 
     summary = store.get_summary()
 
-    assert summary.schema_version == 5
+    assert summary.schema_version == CURRENT_SCHEMA_VERSION
     assert summary.graph_revision == 3
 
 
@@ -554,6 +555,38 @@ def test_digest_is_deterministic_for_identical_payloads():
     )
 
     assert proposal_digest(first) != proposal_digest(changed)
+
+
+def test_optional_provenance_preserves_legacy_payload_and_changes_digest_when_present():
+    first = proposal_revision()
+    original_fields = {
+        "proposal_id",
+        "revision",
+        "base_graph_revision",
+        "title",
+        "summary",
+        "rationale",
+        "operations",
+        "open_questions",
+        "created_at",
+    }
+    legacy_payload = json.dumps(
+        first.model_dump(mode="json", include=original_fields),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    restored = ProposalRevision.model_validate_json(legacy_payload)
+    assert restored.provenance is None
+    assert canonical_payload(restored) == legacy_payload
+    assert (
+        proposal_digest(restored) == hashlib.sha256(legacy_payload.encode()).hexdigest()
+    )
+
+    traced = restored.model_copy(
+        update={"provenance": ProposalProvenance(original_owner_intent="Exact wording")}
+    )
+    assert proposal_digest(traced) != proposal_digest(restored)
 
 
 def test_stored_digest_matches_recomputation(project_store, proposal_store):

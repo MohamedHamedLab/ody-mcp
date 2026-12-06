@@ -1,87 +1,103 @@
-# ody-mcp
+# Ody MCP
 
-Ody MCP is a [Model Context Protocol](https://modelcontextprotocol.io) server for
-persistent engineering knowledge. It stores requirements, user stories, behaviors,
-architectural decisions and the relationships between them, analyses the impact of
-proposed changes, and manages versioned engineering change proposals.
+**Shared engineering knowledge for teams that build with AI.** Ody records
+what the team agreed to build, what the owner authorized, and which behaviors
+were verified on a particular Git commit.
 
-Human approval is deliberately CLI-only. Agents can draft, revise and validate
-proposals, but approval and application happen through an interactive command run by
-a person.
+The [Model Context Protocol](https://modelcontextprotocol.io) gives compatible
+clients access to the same Ody project. Git holds the code and its history.
+Conversation history belongs to each client, so a new session can recover the
+decisions it needs from Ody and resume from an exact commit. The full agent
+workflow has been verified in OpenCode. Cross-client and team workflows are
+planned in the V2 roadmap.
 
-## Requirements
+[Get started](#get-started) · [Workflow](#how-a-feature-goes-from-idea-to-verified-code) · [Scenarios](#example-scenarios) · [CLI reference](#cli-reference) · [MCP tools](#mcp-server-and-tools) · [V2 roadmap](ODY-V2-ROADMAP.md)
 
-- Python 3.12+
-- [`uv`](https://docs.astral.sh/uv/)
+![Captured terminal output showing Ody project status on schema v7 and two passing correction tests.](docs/images/ody-cli.png)
 
-## Build and packaging
+*Actual CLI output and test results from a disposable ODyseAI correction demo.
+The [story graph below](#story-graph-and-completion) shows what evidence the tests
+provided and what still needs checking.*
 
-The project is packaged with `uv` and the `uv_build` backend. Install the runtime and
-development dependencies with:
+## Get started
+
+Ody requires Python 3.12+ and [`uv`](https://docs.astral.sh/uv/). From the
+`ody-mcp` repository, install the dependencies:
 
 ```bash
 uv sync
 ```
 
-## Usage
-
-All commands are subcommands of `ody-mcp`:
+Initialize a database for a project. Replace the project path with the actual
+repository path and choose a state path outside the worktree:
 
 ```bash
-# 1. Create the project database (safe to re-run; verifies identity)
+ody_project="/absolute/path/to/odyseai"
+ody_state="$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3"
+
 uv run ody-mcp init \
-  --project /absolute/path/to/odyseai \
-  --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3" \
+  --project "$ody_project" \
+  --state "$ody_state" \
   --name "ODyseAI"
 
-# 2. Upgrade an existing database (explicit; never runs on server startup)
-uv run ody-mcp migrate --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3"
-
-# 3. Inspect it
-uv run ody-mcp status --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3"
-
-# 4. Serve it over MCP (stdio) — needs a client, not a bare terminal
-uv run ody-mcp serve \
-  --project /absolute/path/to/odyseai \
-  --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3"
+uv run ody-mcp status --state "$ody_state"
 ```
 
-`uv run python -m ody_mcp` is equivalent to `uv run ody-mcp`.
+For an existing project, use the state path already registered for it. The
+status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates the project identity and metadata (`schema_version = 1`,
-`graph_revision = 0`) and then migrates the database to the current schema. Schema
-changes are applied only by the explicit `migrate` command; the MCP server never
-migrates on startup. If the database schema does not match the version the code
-expects, `get_project_summary` and other schema-dependent operations fail with an
-error asking you to run `ody-mcp migrate`.
+`init` creates a new database at **schema v7** with an empty engineering graph.
+Existing databases at schema v5 or later support the knowledge and proposal
+tools. Implementation evidence requires v6 or later. Implementation contracts
+require v7. Run an explicit migration when upgrading an existing database:
 
-The current schema version is 5. SQLite foreign keys and a five-second busy timeout
-are enabled; WAL mode is not enabled.
+```bash
+uv run ody-mcp migrate --state "$ody_state"
+```
 
-### MCP client configuration
+Keep experiments in a separate initialized database. Use owner approval to
+bring agreed product knowledge into the real project.
 
-Add the server to your client configuration (example for Claude Desktop or a similar
-client):
+### Connect OpenCode
+
+Install the reusable agents, skills, and shared permission configuration in the
+consumer project's `.opencode/` directory. Merge the following server registration
+into that project's OpenCode V2 configuration. Use the actual Ody installation,
+repository, and database paths. [OpenCode setup and role permissions](.opencode/README.md)
 
 ```json
 {
-  "mcpServers": {
-    "ody": {
-      "command": "uv",
-      "args": [
-        "run", "--directory", "/absolute/path/to/ody-mcp",
-        "ody-mcp", "serve",
-        "--project", "/absolute/path/to/odyseai",
-        "--state", "/absolute/path/to/engineering.sqlite3"
-      ]
+  "mcp": {
+    "servers": {
+      "ody": {
+        "type": "local",
+        "codemode": false,
+        "command": [
+          "uv", "run", "--directory", "/absolute/path/to/ody-mcp",
+          "ody-mcp", "serve",
+          "--project", "/absolute/path/to/odyseai",
+          "--state", "/absolute/path/to/engineering.sqlite3"
+        ]
+      }
     }
   }
 }
 ```
 
-For interactive inspection:
+Open a fresh OpenCode session in the consumer project and start with
+`product-orchestrator`. A first prompt could be:
+
+> Show me what Ody has recorded for this project. Then help me clarify a feature
+> idea. Keep the discussion read-only until I ask for a proposal.
+
+### Connect another MCP client
+
+Use the same `ody-mcp serve` command and absolute paths in the client's local
+stdio MCP configuration. The server checks that the supplied project directory
+matches the one registered in the database. Review the client's tool permissions
+before enabling write operations. For interactive tool inspection:
 
 ```bash
 npx @modelcontextprotocol/inspector uv run ody-mcp serve \
@@ -89,133 +105,304 @@ npx @modelcontextprotocol/inspector uv run ody-mcp serve \
   --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3"
 ```
 
-`serve` checks that the project directory exists and that it matches the
-database's recorded `repository_root` before starting the server.
+## What Ody helps teams solve
 
-## MCP server and tools
+A developer picks up a feature in a fresh chat. The code and tests are in Git,
+but the owner’s decision, the approved scope, and the reason for the latest
+change may be spread across previous conversations. Ody gives that developer
+and their agent a project record they can retrieve before making changes.
 
-The server uses the official Python SDK (`mcp`; 2.3.0 is the currently locked
-version) and `MCPServer` from `mcp.server`, with the stdio transport.
+- **Recover the decision.** Look up the linked story, requirement, behavior,
+  and architecture decision. Their revision history lets you see what changed
+  and, where available, which approved proposal established it.
+- **Check the scope before editing.** Explore ideas in conversation, turn an
+  agreed change into a proposal, and ask the owner for a separate implementation
+  contract. If a scoped requirement or behavior changes, Ody can flag the contract
+  as stale.
+- **Show what was verified.** Tie observed checks to the behavior revision and
+  Git commit. A reviewer can see the test evidence and identify what still
+  needs checking before accepting the work.
 
-It exposes 14 tools in two groups.
+## How a feature goes from idea to verified code
 
-### Knowledge and impact (8 tools)
+Consider a business owner who wants ODyseAI to suggest corrections to business
+hours. The owner should have the final say over what gets saved.
 
-- `get_project_summary` — project identity, schema version and current graph revision.
-- `get_record` — one engineering record, latest or a specified revision.
-- `list_records` — paginated browsing, optionally filtered by record kind.
-- `search_records` — case-insensitive substring search over current record content.
-- `get_record_history` — all recorded revisions of one record in revision order.
-- `get_relationships` — incoming and outgoing relationships, current or at a graph revision.
-- `get_story` — a user story with its behaviors, requirements, decisions and relationships.
-- `analyze_impact` — potentially affected records and relationship paths from one record.
+```mermaid
+flowchart LR
+    A["Agree on behavior"] --> B["Approve proposal"]
+    B --> C["Authorize one scope"]
+    C --> D["Test, implement, review"]
+    D --> E["Verify the commit"]
+```
 
-### Proposals (6 tools)
+### 1. Turn the idea into behavior you can test
 
-- `draft_change` — records revision 1 of a draft proposal and its intended operations.
-- `revise_proposal` — appends a new immutable revision to an existing draft.
-- `get_proposal` — retrieves one revision with its digest, base graph revision and any approval.
-- `list_proposals` — browses proposals, optionally filtered by status.
-- `get_proposal_history` — retrieves a proposal's revision history.
-- `validate_proposal` — checks technical applicability and approval eligibility for one revision.
+Start with the Product Orchestrator and describe the rule in plain language.
+
+> ODyseAI can suggest a new closing time. The business owner's confirmation
+> is required before saving it. Explore the cases we need to agree on before
+> preparing a proposal.
+
+The Product Analyst can clarify the cases. The Independent Reviewer can challenge
+assumptions, such as whether suggesting a new time should itself change the
+saved value. Given a saved closing time of **5 pm** and a suggestion of **6 pm**,
+the owner can agree on these outcomes:
+
+| When | Then |
+| --- | --- |
+| A correction is suggested | The saved time stays at 5 pm. |
+| The owner confirms it | The saved time becomes 6 pm. |
+| The owner declines it | The saved time stays at 5 pm. |
+
+### 2. Review the proposal and authorize the first checkpoint
+
+The Engineering Lead records the agreed rules and examples in a draft. It
+validates the revision and can compare it with a previous draft if you make
+changes during review. You [approve the exact proposal revision](#human-approval)
+that reflects your decision. Then you [authorize the implementation scope](#implementation-authorization)
+for the first checkpoint, such as suggestion and confirmation.
+
+The handoff to the Implementation Engineer includes the contract ID, the
+behavior to implement, the likely code paths, and the checks planned for that
+checkpoint.
+
+### 3. Build and review one change at a time
+
+For new behavior and fixes, the Implementation Engineer starts with a test
+that fails for the expected reason. It makes the smallest change that passes
+the test and reruns the related checks. The Quality Engineer independently
+checks the diff against the approved acceptance criteria and identifies any
+gaps.
+
+Review the diff and observed test results before accepting the checkpoint.
+Record verification against the accepted Git commit, including the behavior
+revision, checked criteria, method, outcome, and evidence reference. The
+[next reviewer](#example-scenarios) can retrieve that result even in a fresh
+session. [Prompts for each checkpoint](WORKING-WITH-ODY.md)
+
+## Story graph and completion
+
+![Rendered Ody story graph showing passing confirmation checks, missing evidence for declining a correction, and incomplete verification for the story.](docs/images/ody-story-graph.png)
+
+The disposable demo ran two passing tests, one for suggesting a correction
+and one for confirming it. The graph shows passing evidence for those checks
+and a gap for declining the correction. The story stays **Verification
+incomplete** on the selected commit.
+
+Find the story with `list_records(kind="story")` or `search_records` and call
+`get_story_graph(story_id, source_commit)`. The result includes the linked
+records, acceptance criteria, evidence statuses, and Mermaid source. To export
+the same diagram from a terminal, set `ody_story_id` and `ody_source_commit` to
+the story ID and full Git commit hash.
+
+```bash
+uv run ody-mcp story-graph --state "$ody_state" --story "$ody_story_id" \
+  --source-commit "$ody_source_commit" > story.mmd
+```
+
+For each current record revision, the graph derives its status from the latest
+recorded result for each verification method on the selected commit. Use the
+[implementation contract report](#implementation-contracts-2-tools) to check
+coverage by individual acceptance criterion. Read older revisions or commits
+to see the evidence behind earlier decisions.
+
+## Example scenarios
+
+### A developer picks up an existing requirement
+
+> Find the approved behavior for declining a correction. Show me the
+> current contract, the files where the rule belongs, and the first test
+> you would write. Wait for me to authorize the checkpoint.
+
+The engineer retrieves the exact records and scopes the next code change.
+A missing authorization or superseded requirement goes back to the owner
+before edits begin.
+
+### A customer reports a regression
+
+> The saved time changed before I confirmed the suggestion. Reproduce it
+> on the affected commit and show me which approved rule it violates.
+
+The reviewer checks the existing behavior, reproduces the failure, and
+links it to a criterion. The engineer can then propose a focused fix and
+rerun the regression test after authorization.
+
+### A policy change may affect other work
+
+> We are considering allowing a manager to confirm corrections. Which
+> stories, decisions, and tests depend on the current owner-only rule?
+
+The Lead follows the relationship graph, identifies affected work, and
+presents the decision to the owner. An approved revision updates the agreed
+rule and gives the team a new basis for scope and verification.
+
+### A teammate or another agent takes over
+
+> Resume from this story, contract, and full Git commit. Tell me what
+> passed, what still needs evidence, and which decision is waiting for me.
+
+The receiver retrieves the approved scope from Ody and compares the handoff
+with the actual checkout. The team can pick up from the last accepted checkpoint
+using Git and Ody as references. [Cross-client handoff roadmap](ODY-V2-ROADMAP.md)
+
+### A reviewer needs to decide if a checkpoint is ready
+
+> Show the acceptance criteria for this contract on the commit I’m
+> reviewing. For each one, show the check, result, and evidence.
+
+The Quality Engineer opens the report for that commit and explains failed
+checks and uncovered criteria. The owner can accept the checkpoint or ask
+for another focused change. [Verification guidance](.opencode/skills/verification/SKILL.md)
+
+## CLI reference
+
+| Command | Use it to |
+| --- | --- |
+| `init` | Initialize a database for one project. |
+| `status` | Inspect project identity, schema version, and graph revision. |
+| `migrate` | Upgrade an existing database explicitly. |
+| `serve` | Launch a local stdio MCP server from a configured client. |
+| `story-graph` | Export a story graph for a Git commit as Mermaid. |
+| `approve` | Preview and apply an exact proposal revision in the owner’s terminal. |
+| `authorize-implementation` | Authorize an exact implementation scope as the owner. |
+
+Run `uv run ody-mcp --help` for the command list or use `--help` on a subcommand.
 
 ## Proposals and validation
 
-Drafting and revising a proposal never mutate engineering knowledge and never advance
-the graph revision. A draft is not agreed knowledge.
+A proposal records intended changes and open questions against a base graph
+revision. Each revision has a digest and remains in history. Optional
+`provenance` carries the original owner intent, explicit owner decisions, and
+source references. The Lead can submit operations inline or use a JSON document
+under `.ody/proposals/`. [Proposal authoring skill](.opencode/skills/engineering-proposals/SKILL.md)
 
-Validation runs the proposed operations inside a `BEGIN IMMEDIATE` transaction and
-rolls the transaction back, so it changes nothing. It reports structural problems,
-stale revisions (the proposal's base graph revision no longer matches the graph),
-engineering-integrity issues and unresolved blocking questions.
-
-Validation establishes applicability and approval eligibility. It does not establish
-human agreement or authorization.
-
-Proposals are created as `draft` and become `applied` through approval. The domain and
-schema also define `withdrawn`, but there is currently no command or tool that reaches
-that state.
+Validation simulates the proposed operations in a rollback transaction. Use
+its result to see whether the revision is current, whether changes apply
+cleanly, and whether blocking questions need a decision. The owner decides
+whether the proposal describes the behavior the team should build.
 
 ## Human approval
 
-Approval is available only through the interactive CLI:
+Set `ody_proposal_id` and `ody_revision` to the exact values returned by the
+Lead. The owner runs the command in an interactive terminal and confirms
+after reading its preview.
 
 ```bash
 uv run ody-mcp approve \
-  --state <db> --proposal <uuid> --revision <n> [--approver <name>]
+  --state "$ody_state" --proposal "$ody_proposal_id" --revision "$ody_revision"
 ```
 
-The command previews the exact revision, its digest and its base/current graph
-revision, then asks for confirmation (default: cancel). On confirmation it re-reads,
-re-verifies and re-executes the proposal atomically in one `BEGIN IMMEDIATE`
-transaction, advances the graph revision by one and records the approval.
+The preview identifies the exact revision, digest, and proposed operations.
+On confirmation, Ody verifies the previewed state and applies the revision
+in one transaction. The result records the approval and advances the engineering
+graph revision. Approval applies once per proposal. [Approval implementation](src/ody_mcp/application/proposal_approval.py)
 
-Approval is at most once per proposal. If the proposal is already applied, the command
-reports the existing approval and changes nothing.
+## Implementation authorization
+
+After a proposal is applied, the owner selects which approved requirement
+and behavior revisions may be implemented. Set `ody_record_id` to an eligible
+record ID. Repeat `--record` for a subset of the proposal, or omit it to
+preview all eligible records.
+
+```bash
+uv run ody-mcp authorize-implementation \
+  --state "$ody_state" --proposal "$ody_proposal_id" --revision "$ody_revision" \
+  --record "$ody_record_id"
+```
+
+The owner reviews the scope and acceptance criteria before confirming.
+Share the resulting contract ID with the Implementation and Quality Engineers.
+They can confirm which revisions it covers and whether any have been superseded.
 
 ### Governance limitations
 
-This is cooperative governance, not an authenticated or isolated security boundary.
-The approver name is unverified local input; the confirmation prompt checks human
-intent, not identity. Approval of engineering knowledge does not by itself authorize
-source-code implementation — that remains a separate human decision.
+Ody records approvals and scope through the local owner workflow. Approver
+names are local input. The host and client determine which tools and files
+an agent can access, so use the [OpenCode role permissions](.opencode/README.md#authority-boundaries)
+alongside the Ody contract and review the scope for each checkpoint.
+
+## MCP server and tools
+
+Ody exposes **21 tools** over local stdio. The server uses the Python
+`mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
+
+### Knowledge and impact (10 tools)
+
+| Tool | Result |
+| --- | --- |
+| `get_project_summary` | Project identity, schema version, and graph revision. |
+| `get_record` | Latest or exact revision of an engineering record. |
+| `list_records` | Paginated records with an optional kind filter. |
+| `search_records` | Case-insensitive text search across current record content. |
+| `get_record_history` | Recorded revisions of one record in order. |
+| `get_record_provenance` | Applied proposal and recorded approval for a record revision, when available. |
+| `get_relationships` | Active links to a record, optionally at an earlier graph revision. |
+| `get_story` | A story with its requirements, behaviors, decisions, and relationships. |
+| `get_story_graph` | Story context, Mermaid source, and verification status for a selected commit. |
+| `analyze_impact` | Potentially affected records and the relationship paths to them. |
+
+### Proposals (7 tools)
+
+| Tool | Result |
+| --- | --- |
+| `draft_change` | Saves the first revision of a draft proposal. |
+| `revise_proposal` | Appends a revision to an existing draft. |
+| `get_proposal` | A requested revision with its digest, base graph revision, and any approval. |
+| `list_proposals` | Paginated proposals with an optional status filter. |
+| `get_proposal_history` | Metadata and digests for the saved revisions of a proposal. |
+| `compare_proposal_revisions` | Differences in metadata, operations, open questions, and ordering. |
+| `validate_proposal` | Applicability and approval eligibility for an exact revision. |
+
+### Implementation evidence (2 tools)
+
+| Tool | Result |
+| --- | --- |
+| `record_implementation_evidence` | Appends authorized source and verification references for an exact record revision and commit. |
+| `list_implementation_evidence` | Lists observations by record revision, optionally filtered to a full commit hash. |
+
+Supply `confirmed=true` after obtaining authorization to record evidence.
+Each entry can include the check, outcome, summary, test paths, and references.
+A retry with the same ID and content returns the original observation.
+
+### Implementation contracts (2 tools)
+
+| Tool | Result |
+| --- | --- |
+| `list_implementation_contracts` | Saved contracts for an applied proposal. |
+| `get_implementation_contract` | Authorized scope and freshness, with verification status when supplied a full commit hash. |
+
+For contract-based verification, record evidence with the `contract_id` and
+the behavior's checked `verification.acceptance_criterion_ids`. The report
+uses evidence scoped to that contract and commit. Passing coverage requires
+passing observations for the scoped records and criteria, with current failed
+or blocked checks reported.
 
 ## Development
+
+Run the checks from the repository root. [Engineering guidelines](AGENTS.md)
 
 ```bash
 uv run pytest
 uv run ruff check .
-uv run ruff format .
 ```
 
 ### Project layout
 
-```
-src/ody_mcp/
-├── domain/                       # framework-free domain models
-│   ├── knowledge.py              # requirement, story, behavior, decision records
-│   ├── proposals.py              # proposals, revisions, operations, approvals
-│   └── relationships.py          # typed, temporal relationship edges
-├── application/
-│   ├── queries.py                # record and story reads
-│   ├── impact.py                 # relationship-based impact analysis
-│   ├── proposal_drafting.py      # draft and revise proposals
-│   ├── proposal_queries.py       # proposal reads and listing
-│   ├── proposal_workflow.py      # operation validation/application and validator
-│   └── proposal_approval.py      # approval preview and atomic approve-and-apply
-├── store.py                      # SQLite project identity and schema validation
-├── migrations.py                 # sequential schema migrations
-├── knowledge_store.py            # revisioned record persistence
-├── relationship_store.py         # temporal relationship persistence
-├── proposal_store.py             # proposal, revision, digest and approval persistence
-├── server.py                     # MCP server factory (build_server) and tools
-├── cli.py                        # init / migrate / status / serve / approve
-├── models.py                     # storage-facing Pydantic models
-└── __main__.py                   # enables python -m ody_mcp
-tests/                            # pytest suite, one file per module
-```
+| Where | What lives there |
+| --- | --- |
+| [`src/ody_mcp/domain/`](src/ody_mcp/domain/) | Requirements, stories, behaviors, decisions, proposals, and contract types. |
+| [`src/ody_mcp/application/`](src/ody_mcp/application/) | Knowledge queries, proposals, impact analysis, and verification reports. |
+| [`store.py`](src/ody_mcp/store.py) and [`migrations.py`](src/ody_mcp/migrations.py) | SQLite project state and versioned schema upgrades. |
+| [`server.py`](src/ody_mcp/server.py) and [`cli.py`](src/ody_mcp/cli.py) | MCP registration and command-line entry points. |
+| [`.opencode/`](.opencode/) and [`tests/`](tests/) | Reusable workflow configuration and automated checks. |
 
 ## Adding tools
 
-Register tools on the server inside `build_server(store)` in `src/ody_mcp/server.py`.
-The docstring and type hints become the tool description and input schema. Return a
-Pydantic model for structured output.
-
-```python
-class EchoResult(BaseModel):
-    text: str
-
-
-def build_server(store: ProjectStore) -> MCPServer:
-    server = MCPServer("ody")
-
-    @server.tool()
-    def echo(text: str) -> EchoResult:
-        """Echo the given text back."""
-        return EchoResult(text=text)
-
-    return server
-```
-
-The MCP tool catalog is bound when the server process starts. After changing the
-server implementation, restart the MCP client or server; tools are not hot-reloaded.
+1. Implement the query or operation in the appropriate application or storage
+   module.
+2. Register it inside `build_server(store)` with type hints and a concise
+   docstring. Return a Pydantic model for structured results.
+3. Test the behavior on a temporary project database and check registration
+   with the MCP client's `list_tools()`. Restart the server to test the updated
+   tool catalog in the client.

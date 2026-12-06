@@ -112,6 +112,39 @@ def insert_record_revision(
     return record
 
 
+def load_record(
+    connection: sqlite3.Connection,
+    record_id: UUID,
+    revision: int | None = None,
+) -> KnowledgeRecord:
+    if revision is None:
+        row = connection.execute(
+            """
+            SELECT payload
+            FROM engineering_record_revisions
+            WHERE record_id = ?
+            ORDER BY revision DESC
+            LIMIT 1
+            """,
+            (str(record_id),),
+        ).fetchone()
+    else:
+        row = connection.execute(
+            """
+            SELECT payload
+            FROM engineering_record_revisions
+            WHERE record_id = ?
+            AND revision = ?
+            """,
+            (str(record_id), revision),
+        ).fetchone()
+
+    if row is None:
+        raise RecordNotFoundError(f"Engineering record not found: {record_id}")
+
+    return record_adapter.validate_json(row["payload"])
+
+
 class KnowledgeStore:
     def __init__(self, project_store: ProjectStore):
         self.project_store = project_store
@@ -122,33 +155,7 @@ class KnowledgeStore:
         revision: int | None = None,
     ) -> KnowledgeRecord:
         with self.project_store.connect() as connection:
-            if revision is None:
-                row = connection.execute(
-                    """
-                    SELECT payload
-                    FROM engineering_record_revisions
-                    WHERE record_id = ?
-                    ORDER BY revision DESC
-                    LIMIT 1
-                    """,
-                    (str(record_id),),
-                ).fetchone()
-
-            else:
-                row = connection.execute(
-                    """
-                    SELECT payload
-                    FROM engineering_record_revisions
-                    WHERE record_id = ?
-                    AND revision = ?
-                    """,
-                    (str(record_id), revision),
-                ).fetchone()
-
-            if row is None:
-                raise RecordNotFoundError(f"Engineering record not found: {record_id}")
-
-            return record_adapter.validate_json(row["payload"])
+            return load_record(connection, record_id, revision)
 
     def get_history(
         self,
