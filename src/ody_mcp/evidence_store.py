@@ -13,6 +13,7 @@ from .implementation_store import ImplementationContractError, load_contract
 from .integrity import decode_payload, require_matching
 from .knowledge_store import load_record
 from .migrations import get_schema_version
+from .request_receipt_store import RequestConflictError
 from .store import ProjectStore, require_schema_version
 
 
@@ -21,6 +22,10 @@ class EvidenceStoreError(Exception):
 
 
 class EvidenceIntegrityError(EvidenceStoreError):
+    pass
+
+
+class EvidenceConflictError(EvidenceStoreError, RequestConflictError):
     pass
 
 
@@ -130,7 +135,7 @@ class EvidenceStore:
                     recorded.model_dump(exclude={"recorded_at"})
                     != evidence.model_dump()
                 ):
-                    raise EvidenceStoreError(
+                    raise EvidenceConflictError(
                         "This evidence ID is already bound to different content."
                     )
                 return recorded

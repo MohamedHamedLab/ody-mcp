@@ -1,6 +1,6 @@
 import sqlite3
 
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -249,6 +249,18 @@ def migrate_v6_to_v7(connection: sqlite3.Connection) -> None:
     """)
 
 
+def migrate_v7_to_v8(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        CREATE TABLE request_receipts (
+            request_id TEXT PRIMARY KEY NOT NULL,
+            operation TEXT NOT NULL,
+            request_digest TEXT NOT NULL CHECK (length(request_digest) = 64),
+            result_payload TEXT NOT NULL CHECK (json_valid(result_payload)),
+            created_at TEXT NOT NULL
+        )
+    """)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -256,6 +268,7 @@ MIGRATIONS = {
     4: migrate_v4_to_v5,
     5: migrate_v5_to_v6,
     6: migrate_v6_to_v7,
+    7: migrate_v7_to_v8,
 }
 
 

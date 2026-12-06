@@ -121,6 +121,7 @@ async def test_v5_keeps_existing_tools_working_until_evidence_migration(store):
     with store.connect() as connection:
         connection.execute("DROP TABLE implementation_evidence")
         connection.execute("DROP TABLE implementation_contracts")
+        connection.execute("DROP TABLE request_receipts")
         connection.execute("UPDATE metadata SET value = 5 WHERE key = 'schema_version'")
 
     async with Client(build_server(store)) as client:

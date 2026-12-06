@@ -35,6 +35,7 @@ BACKED_CAPABILITIES = {
     "canonical_record_decoding",
     "impact_prioritisation",
     "public_error_vocabulary",
+    "request_receipts",
     "implementation_evidence",
     "implementation_contracts",
     "unicode_search",
@@ -173,7 +174,7 @@ def test_strict_summary_still_rejects_future_schema(store, database_path):
 def test_capabilities_are_conservative(store):
     capabilities = store.get_summary().capabilities
 
-    assert capabilities["request_receipts"] is False
+    assert capabilities["request_receipts"] is True
     assert capabilities["unicode_search"] is True
     assert capabilities["approval_preview"] is True
     assert capabilities["canonical_record_decoding"] is True
@@ -183,6 +184,14 @@ def test_capabilities_are_conservative(store):
     for key, supported in capabilities.items():
         if supported:
             assert key in BACKED_CAPABILITIES
+
+
+def test_request_receipts_capability_is_false_before_v8(store, database_path):
+    stamp_schema_version(database_path, 7)
+
+    capabilities = store.get_summary().capabilities
+
+    assert capabilities["request_receipts"] is False
 
 
 @pytest.mark.anyio
