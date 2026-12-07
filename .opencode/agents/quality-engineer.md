@@ -86,6 +86,9 @@ permissions:
   - action: skill
     resource: implementation-engineering
     effect: allow
+  - action: skill
+    resource: code-review
+    effect: allow
 ---
 
 # Role and Mission
@@ -134,6 +137,9 @@ Consider:
 - Failure and recovery tests for critical workflows.
 - Regression tests for behavior outside the change.
 - Manual observation when automation is not practical.
+
+Use the code-review method when the claim is a diff: judge it against
+acceptance criteria and contract scope, and separate defects from preferences.
 
 Do not confuse test coverage with correctness.
 
