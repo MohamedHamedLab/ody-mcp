@@ -20,6 +20,7 @@ from ody_mcp.store import ProjectStore
 
 EXPECTED_TOOLS = {
     "get_project_summary",
+    "get_engineering_handoff",
     "get_record",
     "list_records",
     "search_records",
@@ -223,7 +224,7 @@ async def test_all_tools_are_discovered(store):
         names = {tool.name for tool in tools.tools}
 
         assert names == EXPECTED_TOOLS
-        assert len(tools.tools) == 35
+        assert len(tools.tools) == 36
 
         summary = await client.call_tool("get_project_summary", {})
         records = await client.call_tool("list_records", {})

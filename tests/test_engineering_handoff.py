@@ -1,0 +1,477 @@
+"""One read-only call that recovers the engineering context a fresh session needs.
+
+Every test uses a temporary Git repository and a temporary database. The
+handoff is an index, not a transcript or a dump: it reports bounded lists,
+derived freshness and verification, named absences and the actions that are
+currently available. Reading it writes nothing.
+"""
+
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from mcp import Client
+from test_implementation_contracts import apply_fixture, evidence_for
+from test_scope_check import _commit, _git, _head, _write, scope_contract
+
+from ody_mcp.application.engineering_handoff import (
+    MAX_HANDOFF_EVENTS,
+    MAX_HANDOFF_RECORDS,
+    get_engineering_handoff,
+)
+from ody_mcp.application.implementation_candidates import (
+    register_implementation_candidate,
+)
+from ody_mcp.application.implementation_checkpoints import (
+    attach_implementation_candidate,
+    record_implementation_checkpoint_update,
+    start_implementation_checkpoint,
+)
+from ody_mcp.application.implementation_contracts import get_implementation_contract
+from ody_mcp.application.proposal_drafting import draft_proposal
+from ody_mcp.domain.knowledge import Behavior, Requirement, RequirementKind
+from ody_mcp.domain.proposals import ReviseRecord
+from ody_mcp.evidence_store import EvidenceStore
+from ody_mcp.knowledge_store import KnowledgeStore
+from ody_mcp.server import build_server
+from ody_mcp.store import ProjectStore
+
+
+@pytest.fixture
+def repository(tmp_path):
+    root = tmp_path / "repository"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "owner@example.com")
+    _git(root, "config", "user.name", "Fixture Owner")
+    _write(root, "tracked.txt", "original\n")
+    _write(root, "src/api/x.py", "X = 1\n")
+    _write(root, "src/api/deep/y.py", "Y = 1\n")
+    _write(root, "src/apis/sibling.py", "SIBLING = 1\n")
+    _write(root, "docs/readme.md", "docs\n")
+    _write(root, "scripts/tool.py", "TOOL = 1\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "initial")
+    return root
+
+
+@pytest.fixture
+def project_store(tmp_path, repository):
+    store = ProjectStore(tmp_path / "engineering.sqlite3")
+    store.initialize(repository, "Handoff Project")
+    return store
+
+
+@pytest.fixture
+def applied(project_store, graph):
+    requirement, _, behavior, _ = graph
+    operations = tuple(
+        ReviseRecord(
+            expected_revision=record.revision,
+            record=record.model_copy(update={"revision": 2}),
+        )
+        for record in (requirement, behavior)
+    )
+    proposal = draft_proposal(
+        project_store,
+        title="Improve information corrections",
+        summary="Refine the scoped requirement and behavior.",
+        rationale="Keep information corrections reviewable.",
+        expected_graph_revision=project_store.get_summary().graph_revision,
+        operations=operations,
+    )
+    assert apply_fixture(project_store, proposal) is not None
+    return proposal
+
+
+def _contract(store, proposal, repository):
+    return scope_contract(store, proposal, repository, allowed=("src/api/",))
+
+
+def _start(store, contract):
+    return start_implementation_checkpoint(
+        store,
+        contract.id,
+        1,
+        "Implement corrections",
+        "Ship one coherent unit.",
+        "Implementer",
+    )
+
+
+def _record_evidence(store, contract, commit):
+    evidence = EvidenceStore(store)
+    for record in contract.scope.records:
+        criteria = (
+            tuple(criterion.id for criterion in record.acceptance_criteria)
+            if isinstance(record, Behavior)
+            else ()
+        )
+        evidence.record(
+            evidence_for(
+                record,
+                contract_id=contract.id,
+                criteria=criteria,
+                commit=commit,
+            )
+        )
+
+
+@pytest.fixture
+def lifecycle(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "progress", "Started the unit.", "Implementer"
+    )
+    _write(repository, "src/api/x.py", "X = 2\n")
+    commit = _commit(repository, "implemented the unit")
+    candidate = register_implementation_candidate(
+        project_store, contract.id, 1, commit, "Implementer"
+    )
+    attach_implementation_candidate(project_store, checkpoint.id, candidate.id, "Implementer")
+    _record_evidence(project_store, contract, candidate.candidate_commit)
+    return SimpleNamespace(contract=contract, checkpoint=checkpoint, candidate=candidate)
+
+
+def _action(handoff, name):
+    return next(action for action in handoff.next_actions if action.action == name)
+
+
+# Full lifecycle ----------------------------------------------------------------
+
+
+def test_full_lifecycle_populates_every_section(project_store, lifecycle):
+    handoff = get_engineering_handoff(project_store, lifecycle.contract.id)
+
+    assert handoff.project.name == "Handoff Project"
+    assert handoff.project.graph_revision >= 1
+    assert handoff.project.schema_version == 17
+    assert handoff.project.schema_status == "current"
+    assert handoff.project.ody_version
+
+    assert handoff.no_contract_statement is None
+    assert handoff.approved_context.total_count == 2
+    assert handoff.approved_context.omitted_count == 0
+    assert handoff.approved_context.statement is None
+    assert [record.kind for record in handoff.approved_context.records] == [
+        "behavior",
+        "requirement",
+    ]
+    behaviour = handoff.approved_context.records[0]
+    assert behaviour.acceptance_criterion_ids == tuple(
+        criterion.id
+        for record in lifecycle.contract.scope.records
+        if isinstance(record, Behavior)
+        for criterion in record.acceptance_criteria
+    )
+
+    assert handoff.contract.exists is True
+    assert handoff.contract.contract_id == lifecycle.contract.id
+    assert handoff.contract.revision == 1
+    assert handoff.contract.revision_state == "authorized"
+    assert handoff.contract.authorized_by == "Owner"
+    assert handoff.contract.baseline_commit
+    assert handoff.contract.allowed_paths == ("src/api/",)
+    assert handoff.contract.work_type == "behavior_implementation"
+    assert handoff.contract.freshness_state == "fresh"
+    assert handoff.contract.validation_eligible is True
+
+    assert handoff.checkpoint.exists is True
+    assert handoff.checkpoint.checkpoint_id == lifecycle.checkpoint.id
+    assert handoff.checkpoint.status == "candidate_ready"
+    assert [event.sequence for event in handoff.checkpoint.events] == [1, 2]
+    assert [event.kind for event in handoff.checkpoint.events] == [
+        "progress",
+        "candidate_attached",
+    ]
+    assert handoff.checkpoint.earlier_event_count == 0
+
+    assert handoff.candidate.exists is True
+    assert handoff.candidate.candidate_id == lifecycle.candidate.id
+    assert handoff.candidate.commit == lifecycle.candidate.candidate_commit
+    assert handoff.candidate.scope_verdict == "clean"
+    assert handoff.candidate.is_attached_to_checkpoint is True
+
+    assert handoff.verification.status == "verified"
+    assert handoff.verification.source_commit == lifecycle.candidate.candidate_commit
+    assert [record.record_id for record in handoff.verification.records] == [
+        record.id for record in lifecycle.contract.scope.records if isinstance(record, Behavior)
+    ]
+    assert handoff.verification.records[0].status == "verified"
+    assert handoff.verification.records[0].uncovered_criterion_ids == ()
+
+    assert handoff.review.available is False
+    assert "Phase 6" in handoff.review.statement
+    assert handoff.acceptance.available is False
+    assert "Phase 7" in handoff.acceptance.statement
+
+    assert handoff.blockers.blockers == ()
+    assert handoff.blockers.statement
+
+    assert _action(handoff, "request_owner_acceptance").available is False
+
+
+def test_verification_matches_the_contract_report(project_store, lifecycle):
+    handoff = get_engineering_handoff(project_store, lifecycle.contract.id)
+    report = get_implementation_contract(
+        project_store,
+        lifecycle.contract.id,
+        source_commit=lifecycle.candidate.candidate_commit,
+    )
+
+    assert report.verification is not None
+    assert handoff.verification.status == report.verification.status
+    assert handoff.verification.source_commit == report.verification.source_commit
+
+    report_status = {
+        progress.record_id: progress.status for progress in report.verification.progress
+    }
+    for record in handoff.verification.records:
+        assert record.status == report_status[record.record_id]
+        expected_uncovered = next(
+            (
+                progress.uncovered_criteria
+                for progress in report.verification.progress
+                if progress.record_id == record.record_id
+            ),
+            [],
+        )
+        assert record.uncovered_criterion_ids == tuple(
+            criterion.id for criterion in expected_uncovered
+        )
+
+
+# Absent and partial context ----------------------------------------------------
+
+
+def test_no_contract_returns_project_and_named_empty_sections(project_store):
+    handoff = get_engineering_handoff(project_store)
+
+    assert handoff.project.name == "Handoff Project"
+    assert handoff.no_contract_statement is not None
+    assert "No implementation contract" in handoff.no_contract_statement
+
+    assert handoff.approved_context.records == ()
+    assert handoff.approved_context.statement is not None
+    assert handoff.contract.exists is False
+    assert handoff.contract.statement is not None
+    assert handoff.checkpoint.exists is False
+    assert handoff.checkpoint.statement is not None
+    assert handoff.candidate.exists is False
+    assert handoff.candidate.statement is not None
+    assert handoff.verification.status is None
+    assert handoff.verification.statement is not None
+    assert handoff.blockers.statement is not None
+
+    assert handoff.review.available is False
+    assert handoff.acceptance.available is False
+    assert _action(handoff, "draft_proposal").available is True
+    assert _action(handoff, "request_owner_acceptance").available is False
+
+
+def test_unknown_contract_id_names_the_id(project_store):
+    contract_id = uuid4()
+    handoff = get_engineering_handoff(project_store, contract_id)
+
+    assert handoff.contract.exists is False
+    assert handoff.no_contract_statement is not None
+    assert str(contract_id) in handoff.no_contract_statement
+    assert _action(handoff, "draft_proposal").available is True
+
+
+def test_contract_without_a_checkpoint_names_the_absence(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.contract.exists is True
+    assert handoff.checkpoint.exists is False
+    assert "checkpoint" in handoff.checkpoint.statement.lower()
+    assert handoff.candidate.exists is False
+    assert handoff.verification.status is None
+    assert _action(handoff, "start_checkpoint").available is True
+
+
+def test_in_progress_checkpoint_without_a_candidate_suggests_attaching_one(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "progress", "Started.", "Implementer"
+    )
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.checkpoint.exists is True
+    assert handoff.checkpoint.status == "in_progress"
+    assert handoff.candidate.exists is False
+    assert "candidate" in handoff.candidate.statement.lower()
+    assert _action(handoff, "attach_candidate").available is True
+
+
+def test_blocked_checkpoint_populates_blockers_and_suggests_a_contract_revision(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "progress", "Started.", "Implementer"
+    )
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "blocker", "Waiting on an owner decision.", "Implementer"
+    )
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.checkpoint.status == "blocked"
+    assert handoff.blockers.blockers
+    assert handoff.blockers.blockers[0].source == "checkpoint"
+    assert handoff.blockers.blockers[0].message == "Waiting on an owner decision."
+    assert handoff.blockers.blockers[0].sequence == 2
+    assert _action(handoff, "draft_contract_revision").available is True
+
+
+def test_stale_contract_names_freshness_reason_and_suggests_revocation(
+    project_store, applied, repository, graph
+):
+    contract = _contract(project_store, applied, repository)
+    requirement = next(
+        record for record in contract.scope.records if isinstance(record, Requirement)
+    )
+    KnowledgeStore(project_store).append_revision(
+        requirement.model_copy(update={"revision": 3}), expected_revision=2
+    )
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.contract.freshness_state == "stale"
+    assert any(
+        reason.code == "SCOPED_RECORD_SUPERSEDED" for reason in handoff.contract.freshness_reasons
+    )
+    assert any(blocker.code == "SCOPED_RECORD_SUPERSEDED" for blocker in handoff.blockers.blockers)
+    assert _action(handoff, "revoke_contract").available is True
+
+
+# Bounded output ----------------------------------------------------------------
+
+
+def test_approved_context_is_bounded_and_reports_omissions(project_store, repository):
+    knowledge = KnowledgeStore(project_store)
+    records = [
+        Requirement(
+            id=uuid4(),
+            revision=1,
+            title=f"Requirement {index}",
+            requirement_kind=RequirementKind.FUNCTIONAL,
+            statement=f"The system must support case {index}.",
+        )
+        for index in range(40)
+    ]
+    for record in records:
+        knowledge.append_revision(record, expected_revision=0)
+
+    proposal = draft_proposal(
+        project_store,
+        title="Forty scoped requirements",
+        summary="Exercise the bounded handoff context.",
+        rationale="A handoff is an index, not a dump.",
+        expected_graph_revision=project_store.get_summary().graph_revision,
+        operations=tuple(
+            ReviseRecord(
+                expected_revision=1,
+                record=record.model_copy(update={"revision": 2}),
+            )
+            for record in records
+        ),
+    )
+    apply_fixture(project_store, proposal)
+    contract = _contract(project_store, proposal, repository)
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.approved_context.total_count == 40
+    assert len(handoff.approved_context.records) == MAX_HANDOFF_RECORDS == 25
+    assert handoff.approved_context.omitted_count == 15
+
+
+def test_checkpoint_events_are_bounded_to_the_most_recent(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    for index in range(25):
+        record_implementation_checkpoint_update(
+            project_store,
+            checkpoint.id,
+            "progress",
+            f"Step {index + 1}.",
+            "Implementer",
+        )
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.checkpoint.earlier_event_count == 15
+    assert [event.sequence for event in handoff.checkpoint.events] == list(
+        range(25 - MAX_HANDOFF_EVENTS + 1, 26)
+    )
+    assert handoff.checkpoint.events[-1].body == "Step 25."
+
+
+# Determinism and read-only boundaries -----------------------------------------
+
+
+def test_two_calls_return_identical_json(project_store, lifecycle):
+    first = get_engineering_handoff(project_store, lifecycle.contract.id)
+    second = get_engineering_handoff(project_store, lifecycle.contract.id)
+
+    assert first.model_dump(mode="json") == second.model_dump(mode="json")
+
+
+def _snapshot(store, repository):
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        tables = [
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            )
+        ]
+        counts = {
+            table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in tables
+        }
+    return {
+        "counts": counts,
+        "graph_revision": store.get_summary().graph_revision,
+        "git_status": _git(repository, "status", "--porcelain"),
+        "head": _head(repository),
+    }
+
+
+def test_handoff_is_read_only(project_store, lifecycle, repository):
+    before = _snapshot(project_store, repository)
+
+    get_engineering_handoff(project_store, lifecycle.contract.id)
+
+    after = _snapshot(project_store, repository)
+
+    assert after == before
+
+
+# MCP registration --------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_handoff_tool_is_registered(project_store, lifecycle):
+    async with Client(build_server(project_store)) as client:
+        tools = await client.list_tools()
+        called = await client.call_tool(
+            "get_engineering_handoff",
+            {"contract_id": str(lifecycle.contract.id)},
+        )
+
+    names = {tool.name for tool in tools.tools}
+    assert "get_engineering_handoff" in names
+    assert len(tools.tools) == 36
+    assert not called.is_error
+    assert called.structured_content["contract"]["revision"] == 1

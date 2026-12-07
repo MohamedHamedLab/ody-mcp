@@ -352,6 +352,7 @@ for another focused change. [Verification guidance](.opencode/skills/verificatio
 | --- | --- |
 | `init` | Initialize a database for one project. |
 | `status` | Inspect project identity, schema version, and graph revision. |
+| `handoff` | Print the read-only engineering handoff bundle as JSON. |
 | `migrate` | Upgrade an existing database explicitly. |
 | `serve` | Launch a local stdio MCP server from a configured client. |
 | `story-graph` | Export a story graph for a Git commit as Mermaid. |
@@ -530,7 +531,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **35 tools** over local stdio. The server uses the Python
+Ody exposes **36 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -544,18 +545,19 @@ returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
 the `graph_revision`. The capability flags include `request_receipts`,
 `implementation_evidence`, `implementation_contracts`, `contract_revisions`,
 `contract_validation`, `contract_scope_check`, `implementation_candidates`,
-`implementation_checkpoints`, `proposal_withdrawal`, `unicode_search`,
+`implementation_checkpoints`, `engineering_handoff`, `proposal_withdrawal`, `unicode_search`,
 `approval_preview`, `canonical_record_decoding`, `impact_prioritisation` and
 `public_error_vocabulary`.
 
 A client can compare these values with what it expects to detect an outdated
 or incompatible server. Ody does not perform that comparison itself.
 
-### Knowledge and impact (11 tools)
+### Knowledge and impact (12 tools)
 
 | Tool | Result |
 | --- | --- |
 | `get_project_summary` | Project identity, version and schema details, capabilities, and graph revision. |
+| `get_engineering_handoff` | The bounded, read-only context a fresh session needs: project, approved context, contract freshness and validation, active checkpoint, candidate, derived verification, blockers, named absences and available next actions. |
 | `get_record` | Latest, exact, or as-of-graph-revision version of an engineering record. |
 | `list_records` | Paginated records with an optional kind filter. |
 | `search_records` | Unicode NFC, case-folded substring search across current record content; no tokenisation, stemming or ranking. |
@@ -566,6 +568,34 @@ or incompatible server. Ody does not perform that comparison itself.
 | `get_story_graph` | Story context, Mermaid source, and verification status for a selected commit. |
 | `analyze_impact` | Potentially affected records and the relationship paths to them. |
 | `get_traceability_report` | Project-wide structural graph errors separated from advisory completeness findings; deterministic, read-only, one snapshot, never a gate, and only recorded observations count. |
+
+### Engineering handoff
+
+`get_engineering_handoff` is the intended way for a new session to start. It
+returns nine sections in one read-only call: project identity and schema
+status; the contract's bounded approved context; the selected contract with
+derived freshness and validation; the active checkpoint with its most recent
+events; the attached or latest candidate; derived verification for the scoped
+behaviours; blockers; named absences for review and acceptance; and the next
+actions that are currently available.
+
+The handoff is an **index, not a dump**. It includes record titles, revisions
+and acceptance-criterion ids, never record bodies. Lists are bounded — 25
+scoped records, the last 10 checkpoint events, 25 paths and 8 next actions —
+and every truncation reports how many entries were omitted. Every empty section
+states why it is empty rather than disappearing.
+
+Review findings do not exist in this release (Phase 6), and owner acceptance is
+not recorded (Phase 7); both are reported with `available: false` and an
+explicit statement. Checkpoint completion is not acceptance.
+
+Without a contract id, the handoff selects the most recently authorized
+contract that has a non-terminal checkpoint, otherwise the most recently
+authorized contract. Authorization time sorts newest first with nulls last, and
+ties break on contract id ascending. An explicit contract id selects that
+contract's highest authorized revision, or its current revision when none is
+authorized. Everything is assembled inside one `BEGIN` snapshot, and the call
+writes nothing to the database or the repository.
 
 `search_records` normalises both stored text and the query to NFC and applies
 `casefold`, then performs a substring test. Composed and decomposed spellings
