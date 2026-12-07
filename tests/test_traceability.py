@@ -534,7 +534,7 @@ async def test_traceability_tool_is_registered_and_read_only(project_store):
         names = {tool.name for tool in tools.tools}
         result = await client.call_tool("get_traceability_report", {})
 
-    assert len(tools.tools) == 29
+    assert len(tools.tools) == 35
     assert "get_traceability_report" in names
     assert not result.is_error
     assert json.loads(json.dumps(result.structured_content)) == get_traceability_report(

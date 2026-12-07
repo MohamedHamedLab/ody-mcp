@@ -446,11 +446,11 @@ def test_fresh_database_is_schema_sixteen_with_the_candidate_table(tmp_path):
     store.initialize(repository, "Fresh Project")
 
     with sqlite3.connect(store.database_path) as connection:
-        assert CURRENT_SCHEMA_VERSION == 16
+        assert CURRENT_SCHEMA_VERSION == 17
         version = connection.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()[0]
-        assert version == 16
+        assert version == 17
         columns = {
             row[1]: row
             for row in connection.execute("PRAGMA table_info(implementation_candidates)")
@@ -497,14 +497,14 @@ def test_migration_from_simulated_fifteen_recreates_the_table_without_moving_the
         connection.execute("DROP TABLE implementation_candidates")
         connection.execute("UPDATE metadata SET value = 15 WHERE key = 'schema_version'")
 
-    assert store.migrate_schema() == 16
+    assert store.migrate_schema() == 17
 
     with sqlite3.connect(store.database_path) as connection:
         assert (
             connection.execute(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             ).fetchone()[0]
-            == 16
+            == 17
         )
         tables = {
             row[0]
@@ -547,7 +547,7 @@ async def test_candidate_tools_are_registered_and_read_only(project_store, appli
         )
 
     names = {tool.name for tool in tools.tools}
-    assert len(tools.tools) == 29
+    assert len(tools.tools) == 35
     assert {"register_implementation_candidate", "get_implementation_candidate"} <= names
     assert not fetched.is_error
     assert fetched.structured_content["candidate_commit"] == candidate_commit

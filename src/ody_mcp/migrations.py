@@ -3,7 +3,7 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 16
+CURRENT_SCHEMA_VERSION = 17
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -578,6 +578,67 @@ def migrate_v15_to_v16(connection: sqlite3.Connection) -> None:
     """)
 
 
+def migrate_v16_to_v17(connection: sqlite3.Connection) -> None:
+    # A checkpoint is one coherent unit of authorised work under one exact
+    # contract revision, not a log of every code edit. Completion is not
+    # acceptance: it records only that the implementer finished the unit. No
+    # owner acceptance record exists yet. Events are append-only and have no
+    # public edit or delete path. Nothing is backfilled, because no checkpoint
+    # existed before this schema existed.
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS implementation_checkpoints (
+            -- Completion is not acceptance and never implies owner approval.
+            id TEXT PRIMARY KEY NOT NULL,
+            contract_id TEXT NOT NULL,
+            contract_revision INTEGER NOT NULL CHECK (contract_revision >= 1),
+            title TEXT NOT NULL,
+            objective TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (
+                status IN ('open','in_progress','blocked','candidate_ready','completed')
+            ),
+            candidate_id TEXT,
+            created_at TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+
+            FOREIGN KEY (contract_id)
+                REFERENCES implementation_contracts(id)
+                ON DELETE RESTRICT,
+
+            FOREIGN KEY (candidate_id)
+                REFERENCES implementation_candidates(id)
+                ON DELETE RESTRICT
+        )
+    """)
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS implementation_checkpoint_events (
+            id TEXT PRIMARY KEY NOT NULL,
+            checkpoint_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK (sequence >= 1),
+            kind TEXT NOT NULL CHECK (
+                kind IN (
+                    'progress',
+                    'blocker',
+                    'blocker_resolved',
+                    'candidate_attached',
+                    'verification_recorded',
+                    'note'
+                )
+            ),
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+
+            UNIQUE (checkpoint_id, sequence),
+
+            FOREIGN KEY (checkpoint_id)
+                REFERENCES implementation_checkpoints(id)
+                ON DELETE RESTRICT
+        )
+    """)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -594,6 +655,7 @@ MIGRATIONS = {
     13: migrate_v13_to_v14,
     14: migrate_v14_to_v15,
     15: migrate_v15_to_v16,
+    16: migrate_v16_to_v17,
 }
 
 

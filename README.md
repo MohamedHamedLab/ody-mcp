@@ -48,7 +48,7 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v16** with an empty engineering graph.
+`init` creates a new database at **schema v17** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Recording an
 implementation contract's execution scope requires v11; reading existing
@@ -88,7 +88,12 @@ authorization captured them before this schema existed. The v15 to v16 upgrade
 adds the `implementation_candidates` table, which records one immutable commit
 under one exact contract revision together with the scope verdict computed at
 registration. Nothing is backfilled, because no candidate existed before this
-schema existed.
+schema existed. The v16 to v17 upgrade adds the `implementation_checkpoints`
+and `implementation_checkpoint_events` tables. A checkpoint records one
+coherent unit of authorised work under an exact contract revision, with
+append-only events and at most one non-terminal checkpoint per revision.
+Nothing is backfilled, because no checkpoint existed before this schema
+existed. Completion is not acceptance.
 Run an explicit migration when upgrading an existing database:
 
 ```bash
@@ -525,7 +530,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **29 tools** over local stdio. The server uses the Python
+Ody exposes **35 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -539,8 +544,8 @@ returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
 the `graph_revision`. The capability flags include `request_receipts`,
 `implementation_evidence`, `implementation_contracts`, `contract_revisions`,
 `contract_validation`, `contract_scope_check`, `implementation_candidates`,
-`proposal_withdrawal`, `unicode_search`, `approval_preview`,
-`canonical_record_decoding`, `impact_prioritisation` and
+`implementation_checkpoints`, `proposal_withdrawal`, `unicode_search`,
+`approval_preview`, `canonical_record_decoding`, `impact_prioritisation` and
 `public_error_vocabulary`.
 
 A client can compare these values with what it expects to detect an outdated
@@ -894,6 +899,43 @@ makes earlier candidate-scoped evidence inapplicable. Verification and review
 must bind to the specific candidate; candidate-scoped verification and review
 are Phase 5 work and are not implemented yet.
 
+### Implementation checkpoints (6 tools)
+
+| Tool | Result |
+| --- | --- |
+| `start_implementation_checkpoint` | Start one coherent unit of authorised work under an exact contract revision. |
+| `record_implementation_checkpoint_update` | Append one lifecycle event and perform its status transition atomically. |
+| `attach_implementation_candidate` | Attach a candidate that belongs to the same contract and revision, moving the checkpoint to `candidate_ready`. |
+| `complete_implementation_checkpoint` | Record that the implementer finished, with a required summary appended as a final note event. |
+| `get_implementation_checkpoint` | Read one checkpoint with its ordered, append-only events. |
+| `list_implementation_checkpoints` | List checkpoints for a contract, optionally filtered by status. |
+
+A checkpoint is **one coherent unit of authorised work**, not a log of every
+code edit. It records an objective, one exact contract revision, a lifecycle
+status, appended events and an attached candidate. At most one checkpoint per
+contract revision may be non-terminal (`open`, `in_progress`, `blocked` or
+`candidate_ready`); starting a second is refused and names the active
+checkpoint.
+
+Starting requires an authorized, non-revoked, non-superseded contract revision
+with a captured baseline. A candidate can be attached only when it belongs to
+the same contract and contract revision; a mismatch is refused. Permitted
+transitions are `open → in_progress`, `in_progress → blocked`,
+`blocked → in_progress`, `in_progress → candidate_ready` (only by attaching a
+candidate), `candidate_ready → in_progress`, `candidate_ready → completed` and
+`in_progress → completed`. Every other transition is refused and names the
+current and attempted status.
+
+The event kinds are `progress`, `blocker`, `blocker_resolved`,
+`candidate_attached`, `verification_recorded` and `note`. Events are
+append-only: no public operation edits or deletes an event, sequence numbers
+are assigned by the server contiguously from 1, and no operation deletes a
+checkpoint. A completed checkpoint accepts no further events.
+
+**Completion is not acceptance.** `completed` means the implementer finished
+the unit of work. It does not mean the owner accepted it, and no acceptance
+record exists yet (Phase 7).
+
 ## Not yet implemented
 
 The following capabilities are not implemented, and nothing in this README
@@ -906,7 +948,9 @@ should be read as claiming they are:
   supported. Detection is not prevention.
 - Review findings and acceptance records. Candidate-scoped verification and
   review are not implemented yet: a candidate records the scope verdict at its
-  commit, but evidence is not yet bound to a candidate.
+  commit, but evidence is not yet bound to a candidate. Checkpoint completion
+  is also not acceptance: a completed checkpoint records that the implementer
+  finished the unit, and no owner acceptance record exists yet.
 - Drift detection.
 - Record retirement. The `retire_record` change operation is not implemented;
   no supported path retires an engineering record today.
