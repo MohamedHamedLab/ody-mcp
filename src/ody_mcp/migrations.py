@@ -1,6 +1,9 @@
+import json
 import sqlite3
 
-CURRENT_SCHEMA_VERSION = 11
+from .contract_digest import contract_payload_digest
+
+CURRENT_SCHEMA_VERSION = 12
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -300,6 +303,76 @@ def migrate_v10_to_v11(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE implementation_contracts ADD COLUMN allowed_paths TEXT")
 
 
+def migrate_v11_to_v12(connection: sqlite3.Connection) -> None:
+    # Contracts gain a revision sequence. Every existing contract becomes
+    # revision 1 of its own history. The digest is derived from the stored
+    # payload with the same canonical function used when loading contracts, so
+    # a pre-existing payload keeps its exact bytes and a stable digest. If any
+    # row cannot be digested, the whole migration fails rather than writing a
+    # placeholder.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(implementation_contracts)")}
+
+    if "current_revision" not in columns:
+        connection.execute(
+            "ALTER TABLE implementation_contracts "
+            "ADD COLUMN current_revision INTEGER NOT NULL DEFAULT 1"
+        )
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS implementation_contract_revisions (
+            contract_id TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision >= 1),
+            payload TEXT NOT NULL CHECK (json_valid(payload)),
+            digest TEXT NOT NULL CHECK (length(digest) = 64),
+            state TEXT NOT NULL CHECK (state IN ('draft', 'authorized')),
+            rationale TEXT,
+            created_at TEXT NOT NULL,
+
+            PRIMARY KEY (contract_id, revision),
+
+            FOREIGN KEY (contract_id)
+                REFERENCES implementation_contracts(id)
+                ON DELETE RESTRICT
+        )
+    """)
+
+    rows = connection.execute(
+        "SELECT id, payload FROM implementation_contracts ORDER BY id"
+    ).fetchall()
+
+    for contract_id, payload in rows:
+        already = connection.execute(
+            """
+            SELECT 1
+            FROM implementation_contract_revisions
+            WHERE contract_id = ? AND revision = 1
+            """,
+            (contract_id,),
+        ).fetchone()
+        if already is not None:
+            continue
+
+        try:
+            authorized_at = json.loads(payload)["authorized_at"]
+            if not isinstance(authorized_at, str):
+                raise ValueError("authorized_at is not a timestamp string")
+            digest = contract_payload_digest(payload)
+        except (KeyError, TypeError, ValueError) as error:
+            raise MigrationError(
+                f"Cannot backfill implementation contract {contract_id}: {error}"
+            ) from error
+
+        connection.execute(
+            """
+            INSERT INTO implementation_contract_revisions (
+                contract_id, revision, payload, digest, state, rationale, created_at
+            )
+            VALUES (?, 1, ?, ?, 'authorized', NULL, ?)
+            """,
+            (contract_id, payload, digest, authorized_at),
+        )
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -311,6 +384,7 @@ MIGRATIONS = {
     8: migrate_v8_to_v9,
     9: migrate_v9_to_v10,
     10: migrate_v10_to_v11,
+    11: migrate_v11_to_v12,
 }
 
 

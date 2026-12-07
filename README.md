@@ -48,11 +48,12 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v11** with an empty engineering graph.
+`init` creates a new database at **schema v12** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Recording an
 implementation contract's execution scope requires v11; reading existing
-contracts remains available from v7. Request ids require v8:
+contracts remains available from v7. Contract revision history requires v12.
+Request ids require v8:
 on a v5-v7 database, `draft_change` and `revise_proposal` still work without a
 `request_id`. Record revision graph attribution requires v9: on a v5-v8
 database, `get_record` still returns the latest or exact revision, but an
@@ -64,7 +65,10 @@ to v9 upgrade adds a nullable graph revision to every record revision and an
 index for as-of lookup. The v9 to v10 upgrade adds nullable withdrawal
 attribution columns to proposals. The v10 to v11 upgrade adds nullable
 `baseline_commit` and `allowed_paths` columns to implementation contracts for
-queryability; the stored contract payload remains the source of truth. Run an
+queryability; the stored contract payload remains the source of truth. The
+v11 to v12 upgrade gives contracts a revision history: every existing contract
+is backfilled as authorized revision 1 with a digest over its stored payload,
+and contracts gain a `current_revision` marker. Run an
 explicit migration when upgrading an existing database:
 
 ```bash
@@ -441,7 +445,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **23 tools** over local stdio. The server uses the Python
+Ody exposes **25 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -453,9 +457,10 @@ returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
 `schema_status` (`current`, `upgrade_available`, `unsupported_older` or
 `unsupported_newer`), `supported_schema_versions` (`minimum` and `current`) and
 the `graph_revision`. The capability flags include `request_receipts`,
-`implementation_evidence`, `implementation_contracts`, `proposal_withdrawal`,
-`unicode_search`, `approval_preview`, `canonical_record_decoding`,
-`impact_prioritisation` and `public_error_vocabulary`.
+`implementation_evidence`, `implementation_contracts`, `contract_revisions`,
+`proposal_withdrawal`, `unicode_search`, `approval_preview`,
+`canonical_record_decoding`, `impact_prioritisation` and
+`public_error_vocabulary`.
 
 A client can compare these values with what it expects to detect an outdated
 or incompatible server. Ody does not perform that comparison itself.
@@ -515,12 +520,25 @@ Supply `confirmed=true` after obtaining authorization to record evidence.
 Each entry can include the check, outcome, summary, test paths, and references.
 A retry with the same ID and content returns the original observation.
 
-### Implementation contracts (2 tools)
+### Implementation contracts (4 tools)
 
 | Tool | Result |
 | --- | --- |
 | `list_implementation_contracts` | Saved contracts for an applied proposal. |
-| `get_implementation_contract` | Authorized scope and freshness, with verification status when supplied a full commit hash. |
+| `get_implementation_contract` | An authorized revision's scope and freshness, with verification status when supplied a full commit hash. |
+| `get_implementation_contract_history` | Every revision of a contract with its number, state, digest, creation time, rationale and whether it is current. |
+| `revise_implementation_contract` | Stage the next contract revision as a draft. It never authorizes work. |
+
+A contract keeps every revision. Revision 1 is the originally authorized
+contract; an owner-created revision starts as `draft` and is not authorized
+scope. A draft revision cannot authorize work: scope loading, evidence
+recording and `get_implementation_contract` keep using the latest
+`authorized` revision until the owner authorizes the draft. Revising is
+refused while a previous draft is still awaiting authorization, and the
+expected revision must be current. `get_implementation_contract` returns the
+highest authorized revision when no revision is requested, or one exact
+authorized revision when addressed by number, and reports whether it is
+current. A revised revision's own authorisation arrives in item 14.
 
 For contract-based verification, record evidence with the `contract_id` and
 the behavior's checked `verification.acceptance_criterion_ids`. The report
@@ -543,6 +561,9 @@ should be read as claiming they are:
   execution scope is not enforcement.
 - Review findings and acceptance records.
 - Drift detection.
+- Owner authorization of a revised implementation contract revision. A
+  revised contract stays a `draft` and cannot authorize work until that
+  authorization workflow is implemented in item 14.
 - Record retirement. The `retire_record` change operation is not implemented;
   no supported path retires an engineering record today.
 - Role and profile management.

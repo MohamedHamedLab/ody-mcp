@@ -6,9 +6,13 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel
+
 from .application.proposal_workflow import current_graph_revision
+from .contract_digest import contract_payload_digest
 from .domain.implementation import (
     DEFAULT_WORK_TYPE,
+    ContractRevisionState,
     ImplementationContract,
     ImplementationRecord,
     ImplementationScope,
@@ -29,6 +33,22 @@ class ImplementationContractError(Exception):
     pass
 
 
+class ImplementationContractRevisionError(
+    ImplementationScopeArgumentError,
+    ImplementationContractError,
+):
+    """A contract revision cannot be created or used as requested."""
+
+
+class ContractRevisionSummary(BaseModel):
+    revision: int
+    state: ContractRevisionState
+    digest: str
+    created_at: datetime
+    rationale: str | None
+    is_current: bool
+
+
 class ImplementationScopeConflictError(ImplementationScopeArgumentError):
     """An existing contract was authorized with different execution details."""
 
@@ -40,8 +60,8 @@ class ImplementationAuthorizationRequiredError(
     pass
 
 
-def _require_contract_schema(connection: sqlite3.Connection) -> None:
-    require_schema_version(
+def _require_contract_schema(connection: sqlite3.Connection) -> int:
+    return require_schema_version(
         connection,
         feature="Implementation contracts",
         minimum=7,
@@ -198,7 +218,7 @@ def authorize_implementation(
 
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        require_schema_version(
+        schema_version = require_schema_version(
             connection,
             feature="Implementation execution scope",
             minimum=11,
@@ -238,6 +258,7 @@ def authorize_implementation(
             authorized_at=datetime.now(UTC),
             authorized_graph_revision=current_graph_revision(connection),
         )
+        payload = contract.model_dump_json()
         connection.execute(
             """
             INSERT INTO implementation_contracts (
@@ -249,28 +270,108 @@ def authorize_implementation(
                 str(contract.id),
                 str(current.approval.proposal_id),
                 current.digest,
-                contract.model_dump_json(),
+                payload,
                 current.baseline_commit,
                 json.dumps(list(current.allowed_paths)),
             ),
         )
+
+        if schema_version >= 12:
+            connection.execute(
+                """
+                INSERT INTO implementation_contract_revisions (
+                    contract_id, revision, payload, digest, state, rationale, created_at
+                )
+                VALUES (?, 1, ?, ?, 'authorized', NULL, ?)
+                """,
+                (
+                    str(contract.id),
+                    payload,
+                    contract_payload_digest(payload),
+                    contract.authorized_at.isoformat(),
+                ),
+            )
+
         return contract
 
 
-def load_contract(connection: sqlite3.Connection, contract_id: UUID) -> ImplementationContract:
-    _require_contract_schema(connection)
+def _select_contract_revision(
+    connection: sqlite3.Connection,
+    contract_id: UUID,
+    revision: int | None,
+) -> sqlite3.Row:
+    if revision is None:
+        row = connection.execute(
+            """
+            SELECT revision, payload, digest, state
+            FROM implementation_contract_revisions
+            WHERE contract_id = ? AND state = 'authorized'
+            ORDER BY revision DESC
+            LIMIT 1
+            """,
+            (str(contract_id),),
+        ).fetchone()
+        if row is None:
+            raise ImplementationContractError(
+                f"Implementation contract has no authorized revision: {contract_id}"
+            )
+        return row
+
+    row = connection.execute(
+        """
+        SELECT revision, payload, digest, state
+        FROM implementation_contract_revisions
+        WHERE contract_id = ? AND revision = ?
+        """,
+        (str(contract_id), revision),
+    ).fetchone()
+    if row is None:
+        raise ImplementationContractError(
+            f"Implementation contract revision {revision} not found: {contract_id}"
+        )
+    if row["state"] == "draft":
+        raise ImplementationContractError(
+            f"Implementation contract revision {revision} is a draft and does not "
+            "authorize work; it must be authorized by the owner first."
+        )
+    return row
+
+
+def load_contract(
+    connection: sqlite3.Connection,
+    contract_id: UUID,
+    revision: int | None = None,
+) -> ImplementationContract:
+    schema_version = _require_contract_schema(connection)
     row = connection.execute(
         "SELECT proposal_id, scope_digest, payload FROM implementation_contracts WHERE id = ?",
         (str(contract_id),),
     ).fetchone()
     if row is None:
         raise ImplementationContractError(f"Implementation contract not found: {contract_id}")
-    contract = ImplementationContract.model_validate_json(row["payload"])
+
+    if schema_version < 12:
+        if revision is not None and revision != 1:
+            raise ImplementationContractError(
+                f"Implementation contract revision {revision} does not exist: {contract_id}"
+            )
+        payload = row["payload"]
+        selected_revision = 1
+    else:
+        selected = _select_contract_revision(connection, contract_id, revision)
+        payload = selected["payload"]
+        selected_revision = selected["revision"]
+        if contract_payload_digest(payload) != selected["digest"]:
+            raise ImplementationContractError(
+                "Stored contract revision does not match its recorded digest."
+            )
+
+    contract = ImplementationContract.model_validate_json(payload)
     scope = contract.scope
     if (
         contract.id != contract_id
         or str(scope.approval.proposal_id) != row["proposal_id"]
-        or scope.digest != row["scope_digest"]
+        or (selected_revision == 1 and scope.digest != row["scope_digest"])
         or scope
         != _load_scope(
             connection,
@@ -300,3 +401,169 @@ def list_implementation_contracts(
             (str(proposal_id), limit, offset),
         )
         return [load_contract(connection, UUID(row["id"])) for row in rows]
+
+
+def load_contract_revision(
+    connection: sqlite3.Connection,
+    contract_id: UUID,
+    revision: int | None = None,
+) -> tuple[ImplementationContract, int, bool]:
+    schema_version = _require_contract_schema(connection)
+    contract = load_contract(connection, contract_id, revision)
+
+    if schema_version < 12:
+        return contract, 1, True
+
+    row = connection.execute(
+        "SELECT current_revision FROM implementation_contracts WHERE id = ?",
+        (str(contract_id),),
+    ).fetchone()
+    if row is None:
+        raise ImplementationContractError(f"Implementation contract not found: {contract_id}")
+
+    current_revision = row["current_revision"]
+    if revision is None:
+        selected_revision = connection.execute(
+            """
+            SELECT MAX(revision)
+            FROM implementation_contract_revisions
+            WHERE contract_id = ? AND state = 'authorized'
+            """,
+            (str(contract_id),),
+        ).fetchone()[0]
+    else:
+        selected_revision = revision
+
+    return contract, selected_revision, selected_revision == current_revision
+
+
+def revise_implementation_contract(
+    store: ProjectStore,
+    contract_id: UUID,
+    expected_revision: int,
+    rationale: str,
+    record_ids: tuple[UUID, ...] = (),
+    *,
+    baseline_commit: str | None = None,
+    allowed_paths: tuple[str, ...] = (),
+    prohibited_paths: tuple[str, ...] = (),
+    exclusions: tuple[str, ...] = (),
+    assumptions: tuple[str, ...] = (),
+    open_questions: tuple[str, ...] = (),
+    work_type: WorkType = DEFAULT_WORK_TYPE,
+) -> ContractRevisionSummary:
+    """Stage a draft revision of an authorized execution contract.
+
+    A draft revision is never authorized scope. It cannot be loaded for scope
+    enforcement, evidence recording or retrieval until the owner authorizes it
+    through the CLI.
+    """
+    if not rationale.strip():
+        raise ImplementationScopeArgumentError("A revision rationale is required.")
+
+    execution_scope = {
+        "baseline_commit": baseline_commit,
+        "allowed_paths": allowed_paths,
+        "prohibited_paths": prohibited_paths,
+        "exclusions": exclusions,
+        "assumptions": assumptions,
+        "open_questions": open_questions,
+        "work_type": work_type,
+    }
+
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        require_schema_version(
+            connection,
+            feature="Implementation contract revisions",
+            minimum=12,
+        )
+        row = connection.execute(
+            """
+            SELECT proposal_id, current_revision
+            FROM implementation_contracts
+            WHERE id = ?
+            """,
+            (str(contract_id),),
+        ).fetchone()
+        if row is None:
+            raise ImplementationContractError(f"Implementation contract not found: {contract_id}")
+
+        pending = connection.execute(
+            """
+            SELECT revision
+            FROM implementation_contract_revisions
+            WHERE contract_id = ? AND state = 'draft'
+            ORDER BY revision
+            LIMIT 1
+            """,
+            (str(contract_id),),
+        ).fetchone()
+        if pending is not None:
+            raise ImplementationContractRevisionError(
+                f"Implementation contract revision {pending['revision']} is a draft awaiting "
+                "owner authorization; authorize it before revising."
+            )
+
+        current_revision = row["current_revision"]
+        if expected_revision != current_revision:
+            raise ImplementationContractRevisionError(
+                f"Implementation contract revision {expected_revision} is not current; "
+                f"the current revision is {current_revision}."
+            )
+
+        proposal_id = UUID(row["proposal_id"])
+        approval = get_approval(connection, proposal_id)
+        if approval is None:
+            raise ImplementationContractError("The proposal has no recorded approval.")
+
+        scope = _current_scope(
+            connection,
+            proposal_id,
+            approval.proposal_revision,
+            record_ids,
+            execution_scope,
+        )
+
+        new_revision = current_revision + 1
+        payload = scope.model_dump_json()
+        digest = contract_payload_digest(payload)
+        created_at = datetime.now(UTC)
+
+        connection.execute(
+            """
+            INSERT INTO implementation_contract_revisions (
+                contract_id, revision, payload, digest, state, rationale, created_at
+            )
+            VALUES (?, ?, ?, ?, 'draft', ?, ?)
+            """,
+            (
+                str(contract_id),
+                new_revision,
+                payload,
+                digest,
+                rationale,
+                created_at.isoformat(),
+            ),
+        )
+        updated = connection.execute(
+            """
+            UPDATE implementation_contracts
+            SET current_revision = ?
+            WHERE id = ? AND current_revision = ?
+            """,
+            (new_revision, str(contract_id), current_revision),
+        )
+        if updated.rowcount != 1:
+            raise ImplementationContractRevisionError(
+                "The implementation contract revision changed concurrently."
+            )
+
+        return ContractRevisionSummary(
+            revision=new_revision,
+            state="draft",
+            digest=digest,
+            created_at=created_at,
+            rationale=rationale,
+            is_current=True,
+        )

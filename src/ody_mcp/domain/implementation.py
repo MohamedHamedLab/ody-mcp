@@ -17,6 +17,7 @@ from .proposals import Approval
 
 ImplementationRecord = Annotated[Requirement | Behavior, Field(discriminator="kind")]
 ContractState = Literal["authorized", "stale"]
+ContractRevisionState = Literal["draft", "authorized"]
 WorkType = Literal[
     "behavior_implementation",
     "refactor",

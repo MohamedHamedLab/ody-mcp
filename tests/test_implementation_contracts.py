@@ -183,7 +183,7 @@ def test_contract_verification_scopes_commit_revision_and_criteria(
     evidence.record(evidence_for(requirement))
     evidence.record(evidence_for(requirement, contract_id=authorized.id, commit=OTHER_COMMIT))
     evidence.record(evidence_for(behavior, contract_id=authorized.id))
-    report = get_implementation_contract(project_store, authorized.id, COMMIT)
+    report = get_implementation_contract(project_store, authorized.id, source_commit=COMMIT)
     assert report.verification.status == "stale"
     assert report.verification.uncovered_criteria == {
         behavior.id: list(behavior.acceptance_criteria)
@@ -199,14 +199,16 @@ def test_contract_verification_scopes_commit_revision_and_criteria(
         )
     )
     assert (
-        get_implementation_contract(project_store, authorized.id, COMMIT).verification.status
+        get_implementation_contract(
+            project_store, authorized.id, source_commit=COMMIT
+        ).verification.status
         == "failed"
     )
 
     saved = evidence.record(
         evidence_for(behavior, contract_id=authorized.id, criteria=(criterion_id,))
     )
-    report = get_implementation_contract(project_store, authorized.id, COMMIT)
+    report = get_implementation_contract(project_store, authorized.id, source_commit=COMMIT)
     assert report.verification.status == "failed"
     assert report.verification.uncovered_criteria == {}
     assert saved in [item.latest_evidence for item in report.verification.progress]
@@ -224,7 +226,7 @@ def test_contract_verification_uses_shared_vocabulary_and_coverage(
     evidence.record(evidence_for(requirement, contract_id=authorized.id))
     evidence.record(evidence_for(behavior, contract_id=authorized.id, criteria=criterion_ids))
 
-    report = get_implementation_contract(project_store, authorized.id, COMMIT)
+    report = get_implementation_contract(project_store, authorized.id, source_commit=COMMIT)
 
     assert report.verification.status == "verified"
     assert report.verification.uncovered_criteria == {}
