@@ -179,6 +179,9 @@ class ChangeProposal(BaseModel):
     status: ProposalStatus
     current_revision: int = Field(ge=1)
     created_at: datetime
+    withdrawn_at: datetime | None = None
+    withdrawn_by: NonEmptyText | None = None
+    withdrawn_reason: NonEmptyText | None = None
 
 
 class Approval(BaseModel):

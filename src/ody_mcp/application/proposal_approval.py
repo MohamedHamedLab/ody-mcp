@@ -191,6 +191,9 @@ class ProposalPreview(BaseModel):
     digest: str
     base_graph_revision: int
     current_graph_revision: int
+    withdrawn_at: datetime | None = None
+    withdrawn_by: str | None = None
+    withdrawn_reason: str | None = None
     record_creations: tuple[PreviewRecordCreation, ...]
     record_revisions: tuple[PreviewRecordRevision, ...]
     relationship_additions: tuple[PreviewRelationshipAddition, ...]
@@ -561,6 +564,9 @@ def _build_preview(
         digest=proposal_digest(stored),
         base_graph_revision=stored.base_graph_revision,
         current_graph_revision=current_revision,
+        withdrawn_at=proposal.withdrawn_at,
+        withdrawn_by=proposal.withdrawn_by,
+        withdrawn_reason=proposal.withdrawn_reason,
         record_creations=record_creations,
         record_revisions=tuple(record_revisions),
         relationship_additions=tuple(relationship_additions),

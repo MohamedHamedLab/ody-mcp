@@ -215,7 +215,10 @@ def _render_reference(
 
 
 def _render_preview(preview: ProposalPreview) -> None:
-    if preview.status is ProposalStatus.APPLIED:
+    if preview.status is ProposalStatus.WITHDRAWN:
+        eligibility = "WITHDRAWN - NOT ELIGIBLE FOR APPROVAL"
+
+    elif preview.status is ProposalStatus.APPLIED:
         eligibility = "ALREADY APPLIED"
 
     elif preview.eligible_for_approval:
@@ -231,6 +234,14 @@ def _render_preview(preview: ProposalPreview) -> None:
     print(f"Revision: {preview.revision}")
     print(f"Status: {preview.status.value}")
     print(f"Eligibility: {eligibility}")
+
+    if preview.status is ProposalStatus.WITHDRAWN:
+        withdrawn_at = preview.withdrawn_at.isoformat() if preview.withdrawn_at else "unknown"
+        print(f"Withdrawn at: {withdrawn_at}")
+        print(f"Withdrawn by: {preview.withdrawn_by or 'unknown'}")
+        if preview.withdrawn_reason is not None:
+            print(f"Withdrawn reason: {preview.withdrawn_reason}")
+
     print(f"Digest: {preview.digest}")
     print(
         f"Graph revision: {preview.base_graph_revision} (current {preview.current_graph_revision})"

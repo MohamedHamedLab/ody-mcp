@@ -48,16 +48,20 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v9** with an empty engineering graph.
+`init` creates a new database at **schema v10** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Request ids require v8:
 on a v5-v7 database, `draft_change` and `revise_proposal` still work without a
 `request_id`. Record revision graph attribution requires v9: on a v5-v8
 database, `get_record` still returns the latest or exact revision, but an
-as-of graph revision query needs the v9 column. The v7 to v8 upgrade adds the
-`request_receipts` table used for replay. The v8 to v9 upgrade adds a nullable
-graph revision to every record revision and an index for as-of lookup. Run an
-explicit migration when upgrading an existing database:
+as-of graph revision query needs the v9 column. Proposal withdrawal requires
+v10: on a v5-v9 database, approval, revision and query still work, but
+withdrawal reports `SCHEMA_UPGRADE_REQUIRED` until the database is migrated.
+The v7 to v8 upgrade adds the `request_receipts` table used for replay. The v8
+to v9 upgrade adds a nullable graph revision to every record revision and an
+index for as-of lookup. The v9 to v10 upgrade adds nullable withdrawal
+attribution columns to proposals. Run an explicit migration when upgrading an
+existing database:
 
 ```bash
 uv run ody-mcp migrate --state "$ody_state"
@@ -408,7 +412,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **22 tools** over local stdio. The server uses the Python
+Ody exposes **23 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -420,9 +424,9 @@ returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
 `schema_status` (`current`, `upgrade_available`, `unsupported_older` or
 `unsupported_newer`), `supported_schema_versions` (`minimum` and `current`) and
 the `graph_revision`. The capability flags include `request_receipts`,
-`implementation_evidence`, `implementation_contracts`, `unicode_search`,
-`approval_preview`, `canonical_record_decoding`, `impact_prioritisation` and
-`public_error_vocabulary`.
+`implementation_evidence`, `implementation_contracts`, `proposal_withdrawal`,
+`unicode_search`, `approval_preview`, `canonical_record_decoding`,
+`impact_prioritisation` and `public_error_vocabulary`.
 
 A client can compare these values with what it expects to detect an outdated
 or incompatible server. Ody does not perform that comparison itself.
@@ -450,17 +454,26 @@ of the same text match. It does not tokenise, stem, rank or strip diacritics.
 `get_record` accepts either `revision` or `at_graph_revision`, not both;
 supplying both is rejected as an invalid argument.
 
-### Proposals (7 tools)
+### Proposals (8 tools)
 
 | Tool | Result |
 | --- | --- |
 | `draft_change` | Saves the first revision of a draft proposal. |
 | `revise_proposal` | Appends a revision to an existing draft. |
+| `withdraw_proposal` | Abandons a draft proposal with attribution and time; not record retirement. |
 | `get_proposal` | A requested revision with its digest, base graph revision, and any approval. |
 | `list_proposals` | Paginated proposals with an optional status filter. |
-| `get_proposal_history` | Metadata and digests for the saved revisions of a proposal. |
+| `get_proposal_history` | Metadata, status and digests for the saved revisions of a proposal. |
 | `compare_proposal_revisions` | Differences in metadata, operations, open questions, and ordering. |
 | `validate_proposal` | Applicability and approval eligibility for an exact revision. |
+
+Withdrawal is ordinary draft management, not an owner-authority operation. It
+changes only a draft proposal's lifecycle state, records who withdrew it and
+when (with an optional reason), and leaves every revision, digest, engineering
+record and the graph revision untouched. Withdrawn proposals cannot be revised
+or approved, and repeating the call returns the existing withdrawal. Withdrawing
+a draft is **not** record retirement: no engineering knowledge is retired or
+deleted.
 
 ### Implementation evidence (2 tools)
 
@@ -498,6 +511,8 @@ should be read as claiming they are:
   scope. Ody records contracts, but does not enforce them.
 - Review findings and acceptance records.
 - Drift detection.
+- Record retirement. The `retire_record` change operation is not implemented;
+  no supported path retires an engineering record today.
 - Role and profile management.
 
 ## Development

@@ -41,6 +41,7 @@ EXPECTED_TOOLS = {
     "get_proposal_history",
     "compare_proposal_revisions",
     "validate_proposal",
+    "withdraw_proposal",
 }
 
 
@@ -210,7 +211,7 @@ async def test_all_tools_are_discovered(store):
         names = {tool.name for tool in tools.tools}
 
         assert names == EXPECTED_TOOLS
-        assert len(tools.tools) == 22
+        assert len(tools.tools) == 23
 
         summary = await client.call_tool("get_project_summary", {})
         records = await client.call_tool("list_records", {})
