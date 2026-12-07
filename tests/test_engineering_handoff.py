@@ -6,11 +6,14 @@ derived freshness and verification, named absences and the actions that are
 currently available. Reading it writes nothing.
 """
 
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from mcp import Client
+from test_implementation_acceptance import _clean, _preview, _record
 from test_implementation_contracts import apply_fixture, evidence_for
 from test_scope_check import _commit, _git, _head, _write, scope_contract
 
@@ -59,6 +62,16 @@ from ody_mcp.implementation_store import revise_implementation_contract
 from ody_mcp.knowledge_store import KnowledgeStore
 from ody_mcp.server import build_server
 from ody_mcp.store import ProjectStore
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+
+FORBIDDEN_ACCEPTANCE_ABSENCE_FRAGMENTS = (
+    "not recorded in this release",
+    "no acceptance record exists",
+    "no owner acceptance record exists",
+    "acceptance (phase 7) does not exist",
+    "phase 7",
+)
 
 
 @pytest.fixture
@@ -307,13 +320,15 @@ def test_full_lifecycle_populates_every_section(project_store, lifecycle):
     assert handoff.review.required is True
     assert handoff.review.available is False
     assert "no review is recorded" in handoff.review.statement.lower()
-    assert handoff.acceptance.available is False
-    assert "Phase 7" in handoff.acceptance.statement
+    assert handoff.acceptance.present is False
+    assert handoff.acceptance.available is True
+    assert "has not been accepted" in handoff.acceptance.statement
+    assert "Phase 7" not in handoff.acceptance.statement
 
     assert handoff.blockers.blockers == ()
     assert handoff.blockers.statement
 
-    assert _action(handoff, "request_owner_acceptance").available is False
+    assert _action(handoff, "request_owner_acceptance").available is True
 
 
 def test_verification_matches_the_contract_report(project_store, lifecycle):
@@ -371,7 +386,9 @@ def test_no_contract_returns_project_and_named_empty_sections(project_store):
     assert handoff.review.required is False
     assert handoff.review.available is False
     assert "no candidate" in handoff.review.statement.lower()
-    assert handoff.acceptance.available is False
+    assert handoff.acceptance.present is False
+    assert handoff.acceptance.available is True
+    assert "nothing to accept" in handoff.acceptance.statement
     assert _action(handoff, "draft_proposal").available is True
     assert _action(handoff, "request_owner_acceptance").available is False
 
@@ -794,3 +811,103 @@ async def test_handoff_tool_is_registered(project_store, lifecycle):
     assert len(tools.tools) == 42
     assert not called.is_error
     assert called.structured_content["contract"]["revision"] == 1
+
+
+# Acceptance ------------------------------------------------------------------
+
+
+def test_recorded_acceptance_is_reported_with_owner_and_drift(project_store, applied, repository):
+    contract, candidate, _ = _clean(project_store, applied, repository)
+    acceptance = _record(project_store, _preview(project_store, candidate)).acceptance
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.acceptance.present is True
+    assert handoff.acceptance.available is True
+    assert handoff.acceptance.acceptance_id == acceptance.id
+    assert handoff.acceptance.accepted_by == "Owner"
+    assert handoff.acceptance.accepted_at == acceptance.accepted_at
+    assert handoff.acceptance.candidate_commit == candidate.candidate_commit
+    assert handoff.acceptance.drift_state == "current"
+    assert handoff.acceptance.drift_reasons == ()
+    assert "accepted" in handoff.acceptance.statement
+    assert _action(handoff, "request_owner_acceptance").available is False
+
+
+def test_candidate_without_acceptance_reports_absence_not_missing_capability(
+    project_store, applied, repository
+):
+    contract, _candidate_value, _ = _clean(project_store, applied, repository)
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.acceptance.present is False
+    assert handoff.acceptance.available is True
+    assert "has not been accepted" in handoff.acceptance.statement
+    assert "schema 20" not in handoff.acceptance.statement
+    assert "not implemented" not in handoff.acceptance.statement
+    assert _action(handoff, "request_owner_acceptance").available is True
+
+
+def test_no_candidate_reports_there_is_nothing_to_accept(project_store):
+    handoff = get_engineering_handoff(project_store)
+
+    assert handoff.acceptance.present is False
+    assert handoff.acceptance.available is True
+    assert "nothing to accept" in handoff.acceptance.statement
+    assert _action(handoff, "request_owner_acceptance").available is False
+
+
+def test_schema_below_20_reports_the_schema_limitation(project_store, applied, repository):
+    contract, _candidate_value, _ = _clean(project_store, applied, repository)
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DROP TABLE implementation_acceptances")
+        connection.execute("UPDATE metadata SET value = 19 WHERE key = 'schema_version'")
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.acceptance.present is False
+    assert handoff.acceptance.available is False
+    assert "schema 20" in handoff.acceptance.statement
+    assert "not recorded in this release" not in handoff.acceptance.statement.lower()
+    assert "not implemented" not in handoff.acceptance.statement.lower()
+    assert _action(handoff, "request_owner_acceptance").available is False
+
+
+def test_source_no_longer_claims_acceptance_is_absent():
+    for path in REPOSITORY_ROOT.joinpath("src").rglob("*.py"):
+        text = path.read_text(encoding="utf-8").lower()
+        for fragment in FORBIDDEN_ACCEPTANCE_ABSENCE_FRAGMENTS:
+            assert fragment not in text, f"{path} still contains {fragment!r}"
+
+
+@pytest.mark.anyio
+async def test_checkpoint_completion_docstring_does_not_claim_acceptance_is_absent(project_store):
+    async with Client(build_server(project_store)) as client:
+        tools = await client.list_tools()
+
+    tool = next(tool for tool in tools.tools if tool.name == "complete_implementation_checkpoint")
+    description = (tool.description or "").lower()
+    assert "completion is not acceptance" in description
+    assert "recorded separately" in description
+    assert "no acceptance record" not in description
+
+
+def test_generated_acceptance_briefs_are_gitignored():
+    """A generated brief at the default path does not appear as an untracked file.
+
+    ``acceptance-brief`` writes ``.ody/acceptances/acceptance-<id>.md`` under the
+    project root by default. Git must ignore that directory so rendering a brief
+    does not dirty ``git status``. ``git check-ignore`` confirms the pattern
+    without creating the file.
+    """
+    ignore_text = REPOSITORY_ROOT.joinpath(".gitignore").read_text(encoding="utf-8")
+    assert ".ody/acceptances/" in ignore_text
+
+    result = subprocess.run(
+        ["git", "check-ignore", "-q", ".ody/acceptances/acceptance-example.md"],
+        cwd=REPOSITORY_ROOT,
+        check=False,
+    )
+    assert result.returncode == 0

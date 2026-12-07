@@ -592,8 +592,9 @@ def migrate_v15_to_v16(connection: sqlite3.Connection) -> None:
 def migrate_v16_to_v17(connection: sqlite3.Connection) -> None:
     # A checkpoint is one coherent unit of authorised work under one exact
     # contract revision, not a log of every code edit. Completion is not
-    # acceptance: it records only that the implementer finished the unit. No
-    # owner acceptance record exists yet. Events are append-only and have no
+    # acceptance: it records only that the implementer finished the unit.
+    # Before schema 20 no owner acceptance was recorded; completion is not
+    # acceptance. Events are append-only and have no
     # public edit or delete path. Nothing is backfilled, because no checkpoint
     # existed before this schema existed.
     connection.execute("""

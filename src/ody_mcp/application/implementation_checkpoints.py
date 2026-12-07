@@ -9,8 +9,9 @@ or change its status until the interactive owner CLI approves the plan and moves
 it to ``open``.
 
 Completion records that the implementer finished the unit. It is not owner
-acceptance, and no acceptance record exists. Events are append-only: no public
-operation edits or deletes one, and no operation deletes a checkpoint.
+acceptance; acceptance is recorded separately through the owner CLI. Events are
+append-only: no public operation edits or deletes one, and no operation deletes
+a checkpoint.
 
 Every checkpoint exception subclasses ``ImplementationScopeArgumentError`` so it
 maps to the existing INVALID_ARGUMENT vocabulary without widening the error

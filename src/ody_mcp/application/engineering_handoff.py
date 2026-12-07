@@ -5,9 +5,11 @@ and reports what it omitted. Freshness, validation and verification are derived
 with the same helpers the individual read tools use; nothing is recomputed here
 in a second, divergent way and nothing is written.
 
-Review findings and their resolution lifecycle are recorded in this release
-(Phase 6); no owner acceptance record exists yet (Phase 7). Acceptance is named
-as absent instead of being omitted.
+Review findings and their resolution lifecycle are recorded, and an owner
+acceptance of one exact candidate is recorded separately through the owner CLI.
+The handoff reports the acceptance when one exists and names the accurate
+limitation or absence otherwise, rather than claiming acceptance is missing from
+Ody.
 """
 
 import sqlite3
@@ -35,6 +37,10 @@ from ..store import (
     schema_status_for,
 )
 from ..version import application_version
+from .implementation_acceptance import (
+    acceptance_drift_for_connection,
+    acceptance_for_candidate_connection,
+)
 from .implementation_contract_freshness import (
     FreshnessSeverity,
     FreshnessState,
@@ -186,6 +192,25 @@ class HandoffAbsentSection(BaseModel):
     statement: str
 
 
+class HandoffAcceptanceReason(BaseModel):
+    code: str
+    severity: str
+    subject_id: UUID | None = None
+    message: str
+
+
+class HandoffAcceptance(BaseModel):
+    present: bool = False
+    available: bool = False
+    statement: str
+    acceptance_id: UUID | None = None
+    accepted_by: str | None = None
+    accepted_at: datetime | None = None
+    candidate_commit: str | None = None
+    drift_state: str | None = None
+    drift_reasons: tuple[HandoffAcceptanceReason, ...] = ()
+
+
 class HandoffReviewEntry(BaseModel):
     review_id: UUID
     review_type: str
@@ -246,7 +271,7 @@ class EngineeringHandoff(BaseModel):
     candidate: HandoffCandidate
     verification: HandoffVerification
     review: HandoffReview
-    acceptance: HandoffAbsentSection
+    acceptance: HandoffAcceptance
     blockers: HandoffBlockers
     next_actions: tuple[HandoffNextAction, ...] = ()
     no_contract_statement: str | None = None
@@ -257,18 +282,98 @@ REVIEW_NO_CANDIDATE = HandoffReview(
     available=False,
     statement="No candidate exists, so no review can be recorded.",
 )
-ACCEPTANCE_ABSENT = HandoffAbsentSection(
-    available=False,
-    statement=(
-        "Owner acceptance is not recorded in this release (Phase 7). "
-        "Checkpoint completion is not acceptance."
-    ),
+ACCEPTANCE_SCHEMA_STATEMENT = (
+    "Acceptance records require schema 20; run ody-mcp migrate to record or read an acceptance."
 )
-ACCEPTANCE_ACTION = HandoffNextAction(
-    action="request_owner_acceptance",
-    reason="No acceptance record exists in this release (Phase 7).",
-    available=False,
-)
+ACCEPTANCE_NOTHING_TO_ACCEPT = "No candidate exists yet, so there is nothing to accept."
+
+
+def _acceptance_section(
+    connection: sqlite3.Connection,
+    schema_version: int,
+    candidate_row: sqlite3.Row | None,
+) -> HandoffAcceptance:
+    if schema_version < 20:
+        return HandoffAcceptance(
+            present=False,
+            available=False,
+            statement=ACCEPTANCE_SCHEMA_STATEMENT,
+        )
+
+    if candidate_row is None:
+        return HandoffAcceptance(
+            present=False,
+            available=True,
+            statement=ACCEPTANCE_NOTHING_TO_ACCEPT,
+        )
+
+    commit = candidate_row["candidate_commit"]
+    acceptance = acceptance_for_candidate_connection(
+        connection,
+        UUID(candidate_row["id"]),
+    )
+    if acceptance is None:
+        return HandoffAcceptance(
+            present=False,
+            available=True,
+            statement=(
+                f"Candidate {commit} has not been accepted by the owner. Acceptance is "
+                "recorded separately through ody-mcp accept-implementation."
+            ),
+        )
+
+    drift = acceptance_drift_for_connection(connection, acceptance)
+    return HandoffAcceptance(
+        present=True,
+        available=True,
+        statement=f"The owner accepted candidate {commit}.",
+        acceptance_id=acceptance.id,
+        accepted_by=acceptance.accepted_by,
+        accepted_at=acceptance.accepted_at,
+        candidate_commit=acceptance.pinned.candidate_commit,
+        drift_state=drift.state.value,
+        drift_reasons=tuple(
+            HandoffAcceptanceReason(
+                code=reason.code.value,
+                severity=reason.severity.value,
+                subject_id=reason.subject_id,
+                message=reason.message,
+            )
+            for reason in drift.reasons
+        ),
+    )
+
+
+def _acceptance_action(
+    acceptance: HandoffAcceptance,
+    has_candidate: bool,
+) -> HandoffNextAction:
+    if not acceptance.available:
+        return HandoffNextAction(
+            action="request_owner_acceptance",
+            reason="Acceptance records require schema 20; run ody-mcp migrate.",
+            available=False,
+        )
+    if not has_candidate:
+        return HandoffNextAction(
+            action="request_owner_acceptance",
+            reason="No candidate exists, so there is nothing to accept yet.",
+            available=False,
+        )
+    if acceptance.present:
+        return HandoffNextAction(
+            action="request_owner_acceptance",
+            reason=(
+                f"The candidate is already accepted by {acceptance.accepted_by}; "
+                f"acceptance drift is {acceptance.drift_state}."
+            ),
+            available=False,
+        )
+    return HandoffNextAction(
+        action="request_owner_acceptance",
+        reason="The owner has not accepted this candidate.",
+        available=True,
+    )
 
 
 def _project_section(connection: sqlite3.Connection, schema_version: int) -> HandoffProject:
@@ -848,6 +953,7 @@ def _next_actions(
     checkpoint: HandoffCheckpoint,
     checkpoint_row: sqlite3.Row | None,
     has_candidate: bool,
+    acceptance: HandoffAcceptance,
     stale_revision_checkpoints: tuple[sqlite3.Row, ...] = (),
 ) -> tuple[HandoffNextAction, ...]:
     checkpoint_status = checkpoint_row["status"] if checkpoint_row is not None else None
@@ -917,7 +1023,7 @@ def _next_actions(
             ),
             available=stale,
         ),
-        ACCEPTANCE_ACTION,
+        _acceptance_action(acceptance, has_candidate),
     )
     if stale_revision_checkpoints:
         stale = stale_revision_checkpoints[0]
@@ -940,15 +1046,19 @@ def _next_actions(
 
 
 def _no_contract_bundle(
+    connection: sqlite3.Connection,
     project: HandoffProject,
     statement: str,
+    schema_version: int,
 ) -> EngineeringHandoff:
+    acceptance = _acceptance_section(connection, schema_version, None)
     actions = _next_actions(
         has_contract=False,
         contract_section=HandoffContract(exists=False, statement=statement),
         checkpoint=HandoffCheckpoint(exists=False, statement=statement),
         checkpoint_row=None,
         has_candidate=False,
+        acceptance=acceptance,
     )
     return EngineeringHandoff(
         project=project,
@@ -958,7 +1068,7 @@ def _no_contract_bundle(
         candidate=HandoffCandidate(exists=False, statement=statement),
         verification=HandoffVerification(statement=statement),
         review=REVIEW_NO_CANDIDATE,
-        acceptance=ACCEPTANCE_ABSENT,
+        acceptance=acceptance,
         blockers=HandoffBlockers(statement=statement),
         next_actions=actions,
         no_contract_statement=statement,
@@ -982,8 +1092,10 @@ def get_engineering_handoff(
     The result is an index: record bodies are never included, record and event
     lists are bounded with explicit omitted counts, and every empty section
     states why it is empty. Reviews are reported for the selected candidate with
-    their active blocking findings; owner acceptance (Phase 7) does not exist in
-    this release and is reported as a named absence.
+    their active blocking findings. When the schema supports acceptance records,
+    the report says whether the current candidate is accepted, with the accepting
+    owner, time, pinned commit and acceptance drift; below schema 20 it names the
+    schema limitation.
     """
 
     with store.connect(require_schema=True) as connection:
@@ -1004,7 +1116,7 @@ def get_engineering_handoff(
                     "No implementation contract has an authorized revision; "
                     "draft a proposal to describe the intended change."
                 )
-            return _no_contract_bundle(project, statement)
+            return _no_contract_bundle(connection, project, statement, schema_version)
 
         selected_contract_id, selected_revision = selected
         contract = load_contract_document(
@@ -1038,6 +1150,7 @@ def get_engineering_handoff(
         )
         verification = _verification_section(connection, contract, candidate_row)
         review = _review_section(connection, schema_version, candidate_row)
+        acceptance = _acceptance_section(connection, schema_version, candidate_row)
         blockers = _blockers_section(
             connection,
             contract,
@@ -1052,6 +1165,7 @@ def get_engineering_handoff(
             checkpoint=checkpoint_section,
             checkpoint_row=checkpoint_row,
             has_candidate=candidate_row is not None,
+            acceptance=acceptance,
             stale_revision_checkpoints=other_revision_checkpoints,
         )
 
@@ -1063,7 +1177,7 @@ def get_engineering_handoff(
         candidate=candidate_section,
         verification=verification,
         review=review,
-        acceptance=ACCEPTANCE_ABSENT,
+        acceptance=acceptance,
         blockers=blockers,
         next_actions=next_actions,
         no_contract_statement=None,
