@@ -99,6 +99,22 @@ class ChangedPath:
     target_path: str
 
 
+@dataclass(frozen=True)
+class ChangedEntry:
+    """One raw diff entry, including the Git file modes on each side.
+
+    ``old_mode`` and ``new_mode`` are the modes recorded in the diff header.
+    Untracked paths have no diff entry and therefore report ``None`` for both,
+    which a scope check treats as an ordinary, judgeable file.
+    """
+
+    status: ChangedPathStatus
+    source_path: str | None
+    target_path: str
+    old_mode: str | None
+    new_mode: str | None
+
+
 class GitError(Exception):
     """Base class for Git adapter failures."""
 
@@ -366,6 +382,127 @@ def working_tree_status(root: str | Path) -> WorkingTreeStatus:
     )
 
 
+def _parse_raw_diff_entries(
+    records: list[bytes],
+    *,
+    exit_code: int,
+) -> list[ChangedEntry]:
+    entries: list[ChangedEntry] = []
+    index = 0
+
+    while index < len(records):
+        header = _decode(records[index])
+        index += 1
+
+        if not header.startswith(":"):
+            raise GitCommandError("diff", exit_code)
+
+        fields = header[1:].split(" ")
+        if len(fields) != 5:
+            raise GitCommandError("diff", exit_code)
+
+        old_mode, new_mode, _old_object, _new_object, status_token = fields
+        status = _changed_path_status(status_token[:1], exit_code=exit_code)
+
+        if status in ("renamed", "copied"):
+            if index + 1 >= len(records):
+                raise GitCommandError("diff", exit_code)
+            source_path = _decode(records[index])
+            target_path = _decode(records[index + 1])
+            index += 2
+            entries.append(
+                ChangedEntry(
+                    status=status,
+                    source_path=source_path,
+                    target_path=target_path,
+                    old_mode=old_mode,
+                    new_mode=new_mode,
+                )
+            )
+            continue
+
+        if index >= len(records):
+            raise GitCommandError("diff", exit_code)
+        target_path = _decode(records[index])
+        index += 1
+        entries.append(
+            ChangedEntry(
+                status=status,
+                source_path=None,
+                target_path=target_path,
+                old_mode=old_mode,
+                new_mode=new_mode,
+            )
+        )
+
+    return entries
+
+
+def changed_entries(
+    root: str | Path,
+    base: str,
+    target: str | None = None,
+    include_untracked: bool = True,
+) -> tuple[ChangedEntry, ...]:
+    """Return raw diff entries from ``base`` to ``target`` or the worktree.
+
+    This is the mode-aware sibling of :func:`changed_paths`. It uses
+    ``git diff --raw -z`` so each entry carries both Git file modes, letting a
+    caller detect submodule pointers and unusual modes. Renames and copies keep
+    both sides. When comparing to the working tree and ``include_untracked`` is
+    true, untracked paths are appended as ``added`` entries with no modes.
+
+    Ordering is deterministic: tracked changes keep Git's diff order, followed
+    by untracked paths sorted lexically.
+    """
+    _require_revision(base)
+    if target is not None:
+        _require_revision(target)
+
+    base_commit = resolve_commit(root, base)
+    target_commit = None if target is None else resolve_commit(root, target)
+
+    arguments = [
+        "diff",
+        "--raw",
+        "-z",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "-C",
+        "--find-copies-harder",
+        base_commit,
+    ]
+    if target_commit is not None:
+        arguments.append(target_commit)
+    arguments.append("--")
+
+    completed = _run(root, arguments, subcommand="diff")
+    _require_success(completed, "diff")
+
+    entries = _parse_raw_diff_entries(
+        _split_nul(completed.stdout),
+        exit_code=completed.returncode,
+    )
+
+    if target_commit is None and include_untracked:
+        reported = {entry.target_path for entry in entries}
+        for path in sorted(working_tree_status(root).untracked):
+            if path in reported:
+                continue
+            entries.append(
+                ChangedEntry(
+                    status="added",
+                    source_path=None,
+                    target_path=path,
+                    old_mode=None,
+                    new_mode=None,
+                )
+            )
+
+    return tuple(entries)
+
+
 def changed_paths(
     root: str | Path,
     base: str,
@@ -384,82 +521,14 @@ def changed_paths(
     Ordering is deterministic: tracked changes keep Git's diff order, followed
     by untracked paths sorted lexically.
     """
-    _require_revision(base)
-    if target is not None:
-        _require_revision(target)
-
-    base_commit = resolve_commit(root, base)
-    target_commit = None if target is None else resolve_commit(root, target)
-
-    arguments = [
-        "diff",
-        "--name-status",
-        "-z",
-        "--no-ext-diff",
-        "--no-textconv",
-        "-M",
-        "-C",
-        "--find-copies-harder",
-        base_commit,
-    ]
-    if target_commit is not None:
-        arguments.append(target_commit)
-    arguments.append("--")
-
-    # When target is None, Git compares base to the working tree (including
-    # staged and unstaged changes). Mode-only changes surface as modified and
-    # a regular-file/symlink swap surfaces as type_changed.
-    completed = _run(root, arguments, subcommand="diff")
-    _require_success(completed, "diff")
-
-    records = _split_nul(completed.stdout)
-    changes: list[ChangedPath] = []
-    index = 0
-
-    while index < len(records):
-        status_code = _decode(records[index])[:1]
-        index += 1
-        status = _changed_path_status(status_code, exit_code=completed.returncode)
-
-        if status in ("renamed", "copied"):
-            if index + 1 >= len(records):
-                raise GitCommandError("diff", completed.returncode)
-            source_path = _decode(records[index])
-            target_path = _decode(records[index + 1])
-            index += 2
-            changes.append(
-                ChangedPath(
-                    status=status,
-                    source_path=source_path,
-                    target_path=target_path,
-                )
-            )
-            continue
-
-        if index >= len(records):
-            raise GitCommandError("diff", completed.returncode)
-        target_path = _decode(records[index])
-        index += 1
-        changes.append(
-            ChangedPath(
-                status=status,
-                source_path=None,
-                target_path=target_path,
-            )
+    return tuple(
+        ChangedPath(
+            status=entry.status,
+            source_path=entry.source_path,
+            target_path=entry.target_path,
         )
-
-    if target_commit is None and include_untracked:
-        # Reuse working_tree_status semantics (--untracked-files=all) so a new
-        # nested directory reports its files, not the directory. The set guard
-        # keeps the merge idempotent even though an untracked path cannot also
-        # appear in a commit-to-worktree diff.
-        reported = {change.target_path for change in changes}
-        for path in sorted(working_tree_status(root).untracked):
-            if path in reported:
-                continue
-            changes.append(ChangedPath(status="added", source_path=None, target_path=path))
-
-    return tuple(changes)
+        for entry in changed_entries(root, base, target, include_untracked)
+    )
 
 
 def diff_text(

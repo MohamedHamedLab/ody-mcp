@@ -122,16 +122,20 @@ _UNCHECKED_ISSUES = (
         code=ContractIssueCode.BASELINE_COMMIT_UNVERIFIED,
         severity=ContractIssueSeverity.NOT_CHECKED,
         message=(
-            "Baseline commit existence and repository identity were not checked by this "
-            "validation; the authorization snapshot records them, but scope-time checks "
-            "are not implemented."
+            "Baseline commit existence and repository identity are not re-checked by "
+            "this validation. Use check_implementation_scope for the real evaluation "
+            "path against the working tree or a candidate commit."
         ),
     ),
     ContractIssue(
         category=ContractIssueCategory.UNCHECKED,
         code=ContractIssueCode.DIFF_SCOPE_UNVERIFIED,
         severity=ContractIssueSeverity.NOT_CHECKED,
-        message=("Diff scope and allowed/prohibited path enforcement were not checked."),
+        message=(
+            "Diff scope and allowed/prohibited path enforcement are not checked by "
+            "this validation. Use check_implementation_scope to evaluate changed "
+            "paths against the authorised scope."
+        ),
     ),
     ContractIssue(
         category=ContractIssueCategory.UNCHECKED,

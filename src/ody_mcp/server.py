@@ -66,6 +66,8 @@ from .application.record_provenance import (
 from .application.record_provenance import (
     get_record_provenance as read_record_provenance,
 )
+from .application.scope_check import ScopeCheck
+from .application.scope_check import check_scope as check_implementation_scope_paths
 from .application.story_graph import StoryGraph
 from .application.story_graph import get_story_graph as read_story_graph
 from .application.traceability import (
@@ -427,9 +429,10 @@ def build_server(store: ProjectStore) -> MCPServer:
         decisions and incident relationships affect freshness; unrelated
         graph activity is ignored. A revoked authorization is reported as
         AUTHORIZATION_REVOKED and a superseded one as AUTHORIZATION_SUPERSEDED,
-        both at stale severity. Checks that need the Git adapter or
-        verification coverage are reported as not_checked and never change
-        the state.
+        both at stale severity. The recorded repository baseline is re-checked:
+        an unknown repository or missing baseline commit requires review and is
+        never treated as clean. Verification coverage is still reported as
+        not_checked and never changes the state.
 
         Verification status is derived using the same vocabulary and
         arithmetic as the story graph: not_verified, partially_verified,
@@ -490,8 +493,9 @@ def build_server(store: ProjectStore) -> MCPServer:
         lineage, scoped revisions, behavior presence, constraining decisions,
         criterion membership and scope completeness. Baseline commit existence
         and repository identity, diff scope and path enforcement, verification
-        specification coverage, and symbol-level restrictions are not checked.
-        eligible means no known blocker, not verified safety.
+        specification coverage, and symbol-level restrictions are not checked
+        here; use check_implementation_scope to evaluate changed paths against
+        the scope. eligible means no known blocker, not verified safety.
 
         The result also carries the same derived freshness object reported by
         get_implementation_contract for the same revision, so review-level
@@ -539,6 +543,35 @@ def build_server(store: ProjectStore) -> MCPServer:
             assumptions=assumptions,
             open_questions=open_questions,
             work_type=work_type,
+        )
+
+    @_register_tool()
+    def check_implementation_scope(
+        contract_id: UUID,
+        revision: Annotated[int, Field(ge=1)],
+        candidate_commit: str | None = None,
+        include_untracked: bool = True,
+    ) -> ScopeCheck:
+        """
+        Compare changed paths with an authorized contract's path scope.
+
+        This detects out-of-scope change; it does not prevent an edit. It is
+        read-only and never writes a row, advances the graph revision or
+        mutates the repository. Prohibited paths take precedence over allowed
+        paths, renamed and copied files report both sides, and untracked files
+        are included unless include_untracked is false. Comparing to the
+        working tree subtracts paths that were already dirty at authorization;
+        a candidate commit compares baseline to candidate only. Symbol-level
+        restrictions are not supported. An unknown repository or baseline, or
+        an unresolvable candidate, returns checked=false with an honest reason
+        rather than a clean result.
+        """
+        return check_implementation_scope_paths(
+            store,
+            contract_id,
+            revision,
+            candidate_commit,
+            include_untracked,
         )
 
     @_register_tool()

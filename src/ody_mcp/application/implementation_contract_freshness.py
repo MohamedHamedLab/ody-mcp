@@ -6,9 +6,10 @@ stored. Only changes that are actually connected to the contract's scoped
 records, constraining decisions or incident relationships affect the result;
 unrelated graph activity is ignored.
 
-Only checks that are possible today are performed. Capabilities that need the
-Git adapter or verification coverage are reported as ``not_checked`` and never
-change the state.
+Only checks that are possible today are performed. Repository baseline
+evaluation uses the Git adapter. Verification coverage still needs a
+capability that does not exist yet and is reported as ``not_checked``; it never
+changes the state.
 """
 
 import sqlite3
@@ -19,7 +20,13 @@ from pydantic import BaseModel, ConfigDict
 
 from ..domain.implementation import ContractRevisionStatus, ImplementationContract
 from ..domain.knowledge import Behavior, classify_criterion_changes
+from ..integrations.git import (
+    GitNotARepositoryError,
+    commit_exists,
+    resolve_repository_root,
+)
 from ..knowledge_store import KnowledgeStoreError, load_record
+from .implementation_baseline import load_contract_baseline
 
 
 class FreshnessState(StrEnum):
@@ -71,21 +78,6 @@ _SEVERITY_RANK = {
 }
 
 _NOT_CHECKED_REASONS = (
-    FreshnessReason(
-        code=FreshnessReasonCode.REPOSITORY_BASELINE_UNCHECKED,
-        severity=FreshnessSeverity.NOT_CHECKED,
-        subject_id=None,
-        message=(
-            "Repository baseline compatibility was not checked while evaluating "
-            "freshness; the authorization snapshot is not re-inspected here."
-        ),
-    ),
-    FreshnessReason(
-        code=FreshnessReasonCode.BASELINE_COMMIT_EXISTENCE_UNCHECKED,
-        severity=FreshnessSeverity.NOT_CHECKED,
-        subject_id=None,
-        message=("Whether the recorded baseline commit still exists was not checked."),
-    ),
     FreshnessReason(
         code=FreshnessReasonCode.VERIFICATION_COVERAGE_UNCHECKED,
         severity=FreshnessSeverity.NOT_CHECKED,
@@ -415,6 +407,79 @@ def _authorization_reasons(status: ContractRevisionStatus) -> list[FreshnessReas
     return []
 
 
+def _repository_baseline_reasons(
+    connection: sqlite3.Connection,
+    contract: ImplementationContract,
+    status: ContractRevisionStatus | None,
+    reasons: list[FreshnessReason],
+) -> None:
+    """Evaluate the recorded repository baseline on every read.
+
+    A contract whose baseline is unknown is never treated as clean. The
+    baseline facts were captured when the revision was authorized; this check
+    only observes whether they still describe a resolvable repository and
+    commit. It writes nothing.
+    """
+
+    baseline = status.baseline if status is not None else None
+    if status is not None and baseline is None:
+        baseline = load_contract_baseline(connection, contract.id, status.revision)
+
+    if (
+        baseline is None
+        or not baseline.captured
+        or baseline.repository_root is None
+        or baseline.dirty is None
+    ):
+        reasons.append(
+            _reason(
+                FreshnessReasonCode.REPOSITORY_BASELINE_UNCHECKED,
+                FreshnessSeverity.REVIEW_REQUIRED,
+                None,
+                (
+                    "The contract revision has no known repository baseline, so whether "
+                    "the recorded scope still describes the repository cannot be "
+                    "established. An unknown baseline is never clean."
+                ),
+            )
+        )
+        return
+
+    try:
+        repository_root = resolve_repository_root(baseline.repository_root)
+    except GitNotARepositoryError:
+        reasons.append(
+            _reason(
+                FreshnessReasonCode.REPOSITORY_BASELINE_UNCHECKED,
+                FreshnessSeverity.REVIEW_REQUIRED,
+                None,
+                (
+                    f"The recorded repository root {baseline.repository_root!r} no longer "
+                    "resolves to a Git worktree, so the recorded scope cannot be checked "
+                    "against it. An unresolvable repository is never clean."
+                ),
+            )
+        )
+        return
+
+    if baseline.baseline_commit is None or not commit_exists(
+        repository_root, baseline.baseline_commit
+    ):
+        reasons.append(
+            _reason(
+                FreshnessReasonCode.BASELINE_COMMIT_EXISTENCE_UNCHECKED,
+                FreshnessSeverity.REVIEW_REQUIRED,
+                None,
+                (
+                    "The recorded baseline commit "
+                    f"{baseline.baseline_commit!r} no longer exists in "
+                    f"{baseline.repository_root!r}, so the recorded scope cannot be "
+                    "checked against it. A missing baseline is never clean."
+                ),
+            )
+        )
+
+
 def evaluate_contract_freshness(
     connection: sqlite3.Connection,
     contract: ImplementationContract,
@@ -437,6 +502,7 @@ def evaluate_contract_freshness(
     if status is not None:
         reasons.extend(_authorization_reasons(status))
 
+    _repository_baseline_reasons(connection, contract, status, reasons)
     _check_scoped_records(connection, contract, reasons)
     _check_constraining_decisions(connection, contract, reasons)
     _check_incident_relationships(connection, contract, reasons)

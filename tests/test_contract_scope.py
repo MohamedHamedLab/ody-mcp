@@ -150,6 +150,17 @@ def test_paths_are_normalised(project_store, applied):
     assert scope.allowed_paths == ("src/a.py", "tests/scope_test.py")
 
 
+def test_trailing_slash_directory_pattern_round_trips(project_store, applied):
+    scope = scope_for(
+        project_store,
+        applied,
+        baseline_commit=BASELINE,
+        allowed_paths=("src/api/",),
+    )
+
+    assert scope.allowed_paths == ("src/api/",)
+
+
 def test_exclusions_accept_prose_verbatim_and_round_trip(project_store, applied):
     statement = "Does not cover /the MCP transport, ../docs, or src\\generated."
     scope = scope_for(

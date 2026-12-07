@@ -34,7 +34,14 @@ class ImplementationScopeArgumentError(ValueError):
     """An invalid execution scope supplied by the owner."""
 
 
-def _normalise_relative_path(value: str) -> str:
+def normalise_repository_path(value: str) -> str:
+    """Normalise one repository-relative path without losing directory meaning.
+
+    A single trailing ``/`` is preserved so a directory pattern such as
+    ``src/api/`` keeps its "this directory and everything beneath it" meaning.
+    Every other rule is unchanged: paths are relative, use forward slashes and
+    contain no empty, ``.`` or ``..`` segments after normalisation.
+    """
     if not isinstance(value, str) or not value.strip():
         raise ImplementationScopeArgumentError("Repository paths must be non-empty relative paths.")
     if "\\" in value:
@@ -59,11 +66,12 @@ def _normalise_relative_path(value: str) -> str:
     if not segments:
         raise ImplementationScopeArgumentError("Repository paths must name a file or directory.")
 
-    return "/".join(segments)
+    normalised = "/".join(segments)
+    return f"{normalised}/" if value.endswith("/") else normalised
 
 
 def _normalise_paths(value: tuple[str, ...]) -> tuple[str, ...]:
-    normalised = tuple(_normalise_relative_path(path) for path in value)
+    normalised = tuple(normalise_repository_path(path) for path in value)
     duplicates = sorted({path for path in normalised if normalised.count(path) > 1})
 
     if duplicates:

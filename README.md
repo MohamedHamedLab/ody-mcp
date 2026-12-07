@@ -517,7 +517,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **26 tools** over local stdio. The server uses the Python
+Ody exposes **27 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -530,9 +530,9 @@ returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
 `unsupported_newer`), `supported_schema_versions` (`minimum` and `current`) and
 the `graph_revision`. The capability flags include `request_receipts`,
 `implementation_evidence`, `implementation_contracts`, `contract_revisions`,
-`contract_validation`, `proposal_withdrawal`, `unicode_search`,
-`approval_preview`, `canonical_record_decoding`, `impact_prioritisation` and
-`public_error_vocabulary`.
+`contract_validation`, `contract_scope_check`, `proposal_withdrawal`,
+`unicode_search`, `approval_preview`, `canonical_record_decoding`,
+`impact_prioritisation` and `public_error_vocabulary`.
 
 A client can compare these values with what it expects to detect an outdated
 or incompatible server. Ody does not perform that comparison itself.
@@ -592,7 +592,7 @@ Supply `confirmed=true` after obtaining authorization to record evidence.
 Each entry can include the check, outcome, summary, test paths, and references.
 A retry with the same ID and content returns the original observation.
 
-### Implementation contracts (5 tools)
+### Implementation contracts (6 tools)
 
 | Tool | Result |
 | --- | --- |
@@ -601,6 +601,7 @@ A retry with the same ID and content returns the original observation.
 | `get_implementation_contract_history` | Every revision of a contract with its number, state, digest, creation time, rationale and whether it is current. |
 | `validate_implementation_contract` | Read-only check of one revision's structural integrity, engineering binding, scope completeness and derived freshness, with explicit not-checked boundaries. |
 | `revise_implementation_contract` | Stage the next contract revision as a draft. It never authorizes work. |
+| `check_implementation_scope` | Compare changed paths with the authorized path scope and report authorized, unauthorized and unsupported changes with a verdict. Read-only detection, not prevention. |
 
 A contract keeps every revision. Revision 1 is the originally authorized
 contract; an owner-created revision starts as `draft` and is not authorized
@@ -696,15 +697,82 @@ that the scope records allowed paths, a valid baseline commit and no
 unresolved open questions. Open questions carry no blocking flag, so every
 entry is treated as blocking.
 
-Every result also lists what was not checked: baseline commit existence and
-repository identity at validation time, diff scope and allowed/prohibited path
-enforcement, required verification specifications and per-criterion coverage
-by checks, and symbol-level restrictions, which are not supported. These
-`not_checked` findings never make a contract ineligible. `eligible` means that
-no known blocker was found, not that the contract has been verified as safe to
-proceed. The structural baseline checks read the captured column first and
-fall back to the payload only where no captured baseline exists, such as rows
-written before schema 15.
+Every result also lists what was not checked by this validation: baseline commit
+existence and repository identity at validation time, diff scope and
+allowed/prohibited path enforcement, required verification specifications and
+per-criterion coverage by checks, and symbol-level restrictions, which are not
+supported. Diff scope and path evaluation has a separate real evaluation path:
+call `check_implementation_scope` to compare the authorized contract with the
+working tree or a candidate commit. These `not_checked` findings never make a
+contract ineligible. `eligible` means that no known blocker was found, not that
+the contract has been verified as safe to proceed. The structural baseline
+checks read the captured column first and fall back to the payload only where
+no captured baseline exists, such as rows written before schema 15.
+
+#### Scope checking
+
+`check_implementation_scope(contract_id, revision, candidate_commit=None,
+include_untracked=True)` compares observed changed paths with the allowed and
+prohibited paths recorded in one authorized contract revision. It is read-only:
+it writes no row, does not advance the graph revision and does not modify the
+repository. It **detects** out-of-scope change; it does **not** prevent it. Ody
+has no host hook or edit-time blocker, so an agent can still make an
+out-of-scope edit. What the check does is report that the edit happened.
+
+Repository-relative paths and patterns are normalised to forward-slash form.
+Absolute paths and `..` segments are rejected. The match rules are:
+
+- A pattern ending in `/` matches that directory and everything beneath it:
+  `src/api/` matches `src/api/x.py` and `src/api/deep/y.py`, but not
+  `src/apis/x.py`.
+- A pattern containing `*`, `?` or `[` is matched with `fnmatch` against the
+  full relative path.
+- Any other pattern is an exact path match.
+
+Prohibited paths take precedence over allowed paths. A path that matches both
+is unauthorized and the reason is `prohibited`. An empty allowed-path set
+allows nothing; it is never treated as "everything is allowed".
+
+Every changed path is classified, including both sides of a rename and both
+paths of a copy. A rename from an allowed path into a prohibited path reports
+the source as authorized and the target as unauthorized with reason
+`prohibited`, and each unauthorized entry names the failing `side` (`source` or
+`target`). When comparing with the working tree, untracked files are included
+by default, so a new file outside the allowed paths is unauthorized; pass
+`include_untracked=false` to compare only tracked paths. A new directory is not
+reported itself; its files are.
+
+Paths that were already dirty when the revision was authorized are subtracted
+only when comparing with the working tree, because the recorded dirty facts
+describe the working tree. A path is ignored only when its current dirty
+categories are a non-empty subset of the categories recorded for it at
+authorization. If it gains a category that was not recorded — an untracked file
+becomes staged, or an unstaged modification also becomes staged — it is
+reported normally. The baseline records paths and categories, not blob content,
+so a further content-only edit inside the same dirty category cannot be
+distinguished from the authorized dirty state and remains excluded. That is a
+known limitation. In candidate-commit mode the pre-existing working-tree dirt
+is not subtracted: a commit is the candidate artifact, and committing a path
+that was dirty at authorization is a change relative to the baseline.
+
+A `candidate_commit` compares the baseline commit to that commit only and
+ignores the working tree. Ody verifies that the candidate resolves and that the
+baseline is its ancestor. Without a candidate commit the comparison is against
+the working tree, including untracked paths by default.
+
+An unchecked result is never presented as clean. The result is
+`checked=false`, `verdict=unchecked`, with a structured reason when the
+repository root is absent or no longer resolves (`REPOSITORY_UNKNOWN`), the
+revision records no baseline commit (`BASELINE_UNKNOWN`), the baseline commit no
+longer exists (`BASELINE_COMMIT_MISSING`), a supplied candidate does not resolve
+(`CANDIDATE_COMMIT_MISSING`), or the baseline is not an ancestor of the
+candidate (`BASELINE_NOT_ANCESTOR`).
+
+Changes involving a submodule pointer or an unusual Git mode are listed under
+`unsupported` and are never counted as authorized; any unsupported path makes
+the verdict `violations` rather than `clean`. A path that cannot be normalised
+is treated the same way. Symbol-level restrictions are not supported: the check
+judges paths, not the symbols inside a file.
 
 #### Contract freshness
 
@@ -734,8 +802,8 @@ reported per reason. The reason codes are:
 | `INCIDENT_RELATIONSHIP_RETIRED` | `review_required` |
 | `SCOPE_ACCEPTANCE_CRITERIA_CHANGED` | `review_required` |
 | `LEGACY_GRAPH_ATTRIBUTION` | `review_required` |
-| `REPOSITORY_BASELINE_UNCHECKED` | `not_checked` |
-| `BASELINE_COMMIT_EXISTENCE_UNCHECKED` | `not_checked` |
+| `REPOSITORY_BASELINE_UNCHECKED` | `review_required` |
+| `BASELINE_COMMIT_EXISTENCE_UNCHECKED` | `review_required` |
 | `VERIFICATION_COVERAGE_UNCHECKED` | `not_checked` |
 
 Freshness is **derived on every read and never stored**. Evaluating it does
@@ -753,14 +821,17 @@ it advances the graph revision. Attention is scoped the same way as proposal
 staleness: it follows the records, decisions and relationships the contract
 actually references.
 
-Three boundaries cannot be checked yet and are always reported as
-`not_checked`:
+The recorded repository baseline is re-checked on every read. Two reasons
+report when that baseline cannot be established, and both require review:
 
-- `REPOSITORY_BASELINE_UNCHECKED`: repository baseline compatibility is not
-  re-inspected while evaluating freshness.
-- `BASELINE_COMMIT_EXISTENCE_UNCHECKED`: whether the recorded baseline commit
-  still exists is not re-checked after authorization.
-- `VERIFICATION_COVERAGE_UNCHECKED`: verification coverage is not yet checked.
+- `REPOSITORY_BASELINE_UNCHECKED` (`review_required`): the revision has no
+  captured baseline, no repository root, an unknown dirty state, or a recorded
+  repository root that no longer resolves to a Git worktree. An unknown
+  baseline is **never** clean.
+- `BASELINE_COMMIT_EXISTENCE_UNCHECKED` (`review_required`): the repository
+  resolves but the recorded baseline commit is absent or no longer exists.
+- `VERIFICATION_COVERAGE_UNCHECKED` (`not_checked`): verification coverage is
+  not yet checked (Phase 5). This reason never changes the state.
 
 `get_implementation_contract` keeps the legacy `state` field (`stale` or
 `authorized`) and `superseded_record_ids`, both derived from the same
@@ -778,11 +849,11 @@ records and a changed constraining decision remain blocking `error` issues.
 The following capabilities are not implemented, and nothing in this README
 should be read as claiming they are:
 
-- Mechanical enforcement that edits stay inside an implementation contract
-  scope. Authorization verifies that a supplied baseline commit exists and
-  captures the working tree, but Ody does not enforce scope: it does not verify
-  a diff against the recorded paths and does not support symbol-level
-  restrictions. Recording execution scope and its baseline is not enforcement.
+- Mechanical prevention of edits outside an implementation contract scope.
+  `check_implementation_scope` **detects** out-of-scope change against the
+  working tree or a candidate commit; it does not **prevent** an edit. There is
+  no host hook and no edit-time blocking, and symbol-level restrictions are not
+  supported. Detection is not prevention.
 - Review findings and acceptance records.
 - Drift detection.
 - Record retirement. The `retire_record` change operation is not implemented;
