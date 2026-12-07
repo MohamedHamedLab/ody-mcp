@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID
 
@@ -14,6 +15,7 @@ from ..domain.proposals import (
     RetireRelationship,
     ReviseRecord,
 )
+from ..domain.relationships import Relationship
 from ..knowledge_store import (
     DuplicateRecordError,
     RecordKindChangeError,
@@ -54,6 +56,7 @@ class IssueCode(StrEnum):
     PROPOSAL_MISSING = "proposal_missing"
     PROPOSAL_NOT_DRAFT = "proposal_not_draft"
     REVISION_NOT_CURRENT = "revision_not_current"
+    # Retained for compatibility; scoped staleness no longer emits it.
     GRAPH_REVISION_STALE = "graph_revision_stale"
     PAYLOAD_INTEGRITY = "payload_integrity"
     DUPLICATE_RECORD_IDENTITY = "duplicate_record_identity"
@@ -65,6 +68,11 @@ class IssueCode(StrEnum):
     DEPENDENCY_CYCLE = "dependency_cycle"
     RETIREMENT_MISSING = "retirement_missing"
     RETIREMENT_INACTIVE = "retirement_inactive"
+    CREATED_RECORD_EXISTS = "created_record_exists"
+    TOUCHED_RECORD_MOVED = "touched_record_moved"
+    RELATIONSHIP_STATE_CHANGED = "relationship_state_changed"
+    CONSTRAINING_DECISION_CHANGED = "constraining_decision_changed"
+    INCIDENT_RELATIONSHIP_RETIRED = "incident_relationship_retired"
 
 
 class ProposalIssue(BaseModel):
@@ -76,6 +84,13 @@ class ProposalIssue(BaseModel):
     category: IssueCategory
     code: IssueCode
     message: str
+    record_id: UUID | None = None
+    relationship_id: UUID | None = None
+    decision_id: UUID | None = None
+
+
+class StalenessIssue(ProposalIssue):
+    """A stale issue that names the affected record, relationship or decision."""
 
 
 class ProposalValidation(BaseModel):
@@ -229,6 +244,340 @@ def _issue(
         code=code,
         message=message,
     )
+
+
+def _stale_issue(
+    code: IssueCode,
+    message: str,
+    *,
+    record_id: UUID | None = None,
+    relationship_id: UUID | None = None,
+    decision_id: UUID | None = None,
+) -> StalenessIssue:
+    return StalenessIssue(
+        category=IssueCategory.STALE,
+        code=code,
+        message=message,
+        record_id=record_id,
+        relationship_id=relationship_id,
+        decision_id=decision_id,
+    )
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+
+    return value.astimezone(UTC)
+
+
+def _decision_revision_at_draft(
+    connection: sqlite3.Connection,
+    decision_id: UUID,
+    drafted_at: datetime,
+) -> int | None:
+    """
+    Return the decision revision that existed when the proposal was drafted.
+
+    Record revisions carry no graph revision, so the proposal revision's
+    ``created_at`` timestamp selects the latest decision revision recorded at
+    or before it. When no revision predates the proposal (synthetic or
+    clock-skewed timestamps), the earliest recorded revision is used.
+    """
+
+    rows = connection.execute(
+        """
+        SELECT revision, created_at
+        FROM engineering_record_revisions
+        WHERE record_id = ?
+        ORDER BY revision ASC
+        """,
+        (str(decision_id),),
+    ).fetchall()
+
+    if not rows:
+        return None
+
+    drafted = _as_utc(drafted_at)
+
+    eligible = [
+        row for row in rows if _as_utc(datetime.fromisoformat(row["created_at"])) <= drafted
+    ]
+
+    if eligible:
+        latest = max(
+            eligible,
+            key=lambda row: _as_utc(datetime.fromisoformat(row["created_at"])),
+        )
+        return latest["revision"]
+
+    return rows[0]["revision"]
+
+
+def evaluate_staleness(
+    connection: sqlite3.Connection,
+    proposal_id: UUID,
+    revision: int,
+) -> tuple[StalenessIssue, ...]:
+    """
+    Report why one proposal revision is stale under scoped staleness.
+
+    A revision is stale only when it creates a record that now exists,
+    revises a record that has moved, argues about a relationship whose
+    existence or active state changed, is constrained by a decision that
+    changed, or has an incident relationship that was retired elsewhere.
+    Unrelated graph activity is deliberately ignored.
+    """
+
+    stored = load_revision(connection, proposal_id, revision)
+
+    issues: list[StalenessIssue] = []
+
+    created_ids: set[UUID] = set()
+    revised_expected: dict[UUID, int] = {}
+    added_relationships: list[Relationship] = []
+    retired_ids: set[UUID] = set()
+    touched: set[UUID] = set()
+
+    for operation in stored.operations:
+        if isinstance(operation, CreateRecord):
+            created_ids.add(operation.record.id)
+            touched.add(operation.record.id)
+
+        elif isinstance(operation, ReviseRecord):
+            revised_expected[operation.record.id] = operation.expected_revision
+            touched.add(operation.record.id)
+
+        elif isinstance(operation, AddRelationship):
+            relationship = operation.relationship
+            added_relationships.append(relationship)
+            touched.add(relationship.source.id)
+            touched.add(relationship.target.id)
+
+        elif isinstance(operation, RetireRelationship):
+            retired_ids.add(operation.relationship_id)
+
+            row = connection.execute(
+                """
+                SELECT source_id, target_id
+                FROM engineering_relationships
+                WHERE id = ?
+                """,
+                (str(operation.relationship_id),),
+            ).fetchone()
+
+            if row is not None:
+                touched.add(UUID(row["source_id"]))
+                touched.add(UUID(row["target_id"]))
+
+    # 1. A record the proposal creates already exists.
+    for record_id in sorted(created_ids):
+        exists = connection.execute(
+            """
+            SELECT 1
+            FROM engineering_records
+            WHERE id = ?
+            """,
+            (str(record_id),),
+        ).fetchone()
+
+        if exists is not None:
+            issues.append(
+                _stale_issue(
+                    IssueCode.CREATED_RECORD_EXISTS,
+                    f"Record {record_id} already exists.",
+                    record_id=record_id,
+                )
+            )
+
+    # 2. A record the proposal revises has moved.
+    for record_id, expected_revision in sorted(revised_expected.items()):
+        row = connection.execute(
+            """
+            SELECT MAX(revision) AS revision
+            FROM engineering_record_revisions
+            WHERE record_id = ?
+            """,
+            (str(record_id),),
+        ).fetchone()
+
+        current_revision = row["revision"] if row is not None else None
+
+        if current_revision is None:
+            # A missing record is a structural problem, not a moved record.
+            continue
+
+        if current_revision != expected_revision:
+            issues.append(
+                _stale_issue(
+                    IssueCode.TOUCHED_RECORD_MOVED,
+                    f"Record {record_id} is at revision {current_revision}, "
+                    f"but the proposal expected revision {expected_revision}.",
+                    record_id=record_id,
+                )
+            )
+
+    # 3. A relationship the proposal argues about has changed.
+    for relationship in added_relationships:
+        rows = connection.execute(
+            """
+            SELECT id
+            FROM engineering_relationships
+            WHERE source_id = ?
+              AND target_id = ?
+              AND kind = ?
+              AND retired_at_revision IS NULL
+            """,
+            (
+                str(relationship.source.id),
+                str(relationship.target.id),
+                relationship.kind.value,
+            ),
+        ).fetchall()
+
+        equivalent = [UUID(row["id"]) for row in rows if UUID(row["id"]) not in retired_ids]
+
+        if equivalent:
+            issues.append(
+                _stale_issue(
+                    IssueCode.RELATIONSHIP_STATE_CHANGED,
+                    f"An equivalent active relationship already exists: {equivalent[0]}.",
+                    relationship_id=relationship.id,
+                )
+            )
+
+    for relationship_id in sorted(retired_ids):
+        row = connection.execute(
+            """
+            SELECT retired_at_revision
+            FROM engineering_relationships
+            WHERE id = ?
+            """,
+            (str(relationship_id),),
+        ).fetchone()
+
+        if row is None:
+            state = "missing"
+        elif row["retired_at_revision"] is not None:
+            state = "already retired"
+        else:
+            continue
+
+        issues.append(
+            _stale_issue(
+                IssueCode.RELATIONSHIP_STATE_CHANGED,
+                f"Relationship {relationship_id} is {state}.",
+                relationship_id=relationship_id,
+            )
+        )
+
+    # 4. A constraining decision changed.
+    seen_decisions: set[tuple[UUID, UUID]] = set()
+
+    for record_id in sorted(touched):
+        rows = connection.execute(
+            """
+            SELECT source_id
+            FROM engineering_relationships
+            WHERE target_id = ?
+              AND kind = 'constrains'
+              AND retired_at_revision IS NULL
+            """,
+            (str(record_id),),
+        ).fetchall()
+
+        for row in rows:
+            decision_id = UUID(row["source_id"])
+
+            if decision_id in revised_expected or decision_id in created_ids:
+                # The proposal revises this decision; rule 2 already covers
+                # a moved decision.
+                continue
+
+            key = (decision_id, record_id)
+
+            if key in seen_decisions:
+                continue
+
+            seen_decisions.add(key)
+
+            baseline = _decision_revision_at_draft(
+                connection,
+                decision_id,
+                stored.created_at,
+            )
+
+            if baseline is None:
+                continue
+
+            current_row = connection.execute(
+                """
+                SELECT MAX(revision) AS revision
+                FROM engineering_record_revisions
+                WHERE record_id = ?
+                """,
+                (str(decision_id),),
+            ).fetchone()
+
+            current_revision = current_row["revision"] if current_row is not None else None
+
+            if current_revision != baseline:
+                issues.append(
+                    _stale_issue(
+                        IssueCode.CONSTRAINING_DECISION_CHANGED,
+                        f"Decision {decision_id} constraining record {record_id} "
+                        f"moved from revision {baseline} to {current_revision}.",
+                        decision_id=decision_id,
+                        record_id=record_id,
+                    )
+                )
+
+    # 5. A relevant relationship was retired elsewhere.
+    proposal_relationship_ids = retired_ids | {
+        relationship.id for relationship in added_relationships
+    }
+    seen_relationships: set[UUID] = set()
+
+    for record_id in sorted(touched):
+        rows = connection.execute(
+            """
+            SELECT id
+            FROM engineering_relationships
+            WHERE (source_id = ? OR target_id = ?)
+              AND introduced_at_revision <= ?
+              AND retired_at_revision IS NOT NULL
+              AND retired_at_revision > ?
+            """,
+            (
+                str(record_id),
+                str(record_id),
+                stored.base_graph_revision,
+                stored.base_graph_revision,
+            ),
+        ).fetchall()
+
+        for row in rows:
+            relationship_id = UUID(row["id"])
+
+            if relationship_id in proposal_relationship_ids:
+                continue
+
+            if relationship_id in seen_relationships:
+                continue
+
+            seen_relationships.add(relationship_id)
+
+            issues.append(
+                _stale_issue(
+                    IssueCode.INCIDENT_RELATIONSHIP_RETIRED,
+                    f"Relationship {relationship_id} incident to record "
+                    f"{record_id} was retired after drafting.",
+                    relationship_id=relationship_id,
+                    record_id=record_id,
+                )
+            )
+
+    return tuple(issues)
 
 
 class ProposalValidator:
@@ -387,6 +736,15 @@ class ProposalValidator:
             question for question in stored.open_questions if question.blocking
         )
 
+        # Staleness must be evaluated against the untouched graph, before the
+        # rollback-only operation simulation writes anything.
+        stale_issues = evaluate_staleness(connection, proposal_id, revision)
+
+        if stale_issues:
+            stale = True
+
+        issues.extend(stale_issues)
+
         simulation_issues = self._simulate_in_connection(connection, stored)
 
         issues.extend(simulation_issues)
@@ -420,19 +778,6 @@ class ProposalValidator:
         """
 
         issues: list[ProposalIssue] = []
-
-        graph_revision = current_graph_revision(connection)
-
-        if revision.base_graph_revision != graph_revision:
-            issues.append(
-                _issue(
-                    IssueCategory.STALE,
-                    IssueCode.GRAPH_REVISION_STALE,
-                    f"Proposal base graph revision "
-                    f"{revision.base_graph_revision}, but the graph "
-                    f"is at revision {graph_revision}.",
-                )
-            )
 
         try:
             apply_change_operations(
