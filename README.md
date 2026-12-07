@@ -394,7 +394,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **21 tools** over local stdio. The server uses the Python
+Ody exposes **22 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -413,7 +413,7 @@ the `graph_revision`. The capability flags include `request_receipts`,
 A client can compare these values with what it expects to detect an outdated
 or incompatible server. Ody does not perform that comparison itself.
 
-### Knowledge and impact (10 tools)
+### Knowledge and impact (11 tools)
 
 | Tool | Result |
 | --- | --- |
@@ -427,6 +427,7 @@ or incompatible server. Ody does not perform that comparison itself.
 | `get_story` | A story with its requirements, behaviors, decisions, and relationships. |
 | `get_story_graph` | Story context, Mermaid source, and verification status for a selected commit. |
 | `analyze_impact` | Potentially affected records and the relationship paths to them. |
+| `get_traceability_report` | Project-wide structural graph errors separated from advisory completeness findings; deterministic, read-only, one snapshot, never a gate, and only recorded observations count. |
 
 `search_records` normalises both stored text and the query to NFC and applies
 `casefold`, then performs a substring test. Composed and decomposed spellings

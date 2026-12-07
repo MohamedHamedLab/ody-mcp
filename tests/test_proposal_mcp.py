@@ -29,6 +29,7 @@ EXPECTED_TOOLS = {
     "get_story",
     "get_story_graph",
     "analyze_impact",
+    "get_traceability_report",
     "record_implementation_evidence",
     "list_implementation_evidence",
     "get_implementation_contract",
@@ -209,7 +210,7 @@ async def test_all_tools_are_discovered(store):
         names = {tool.name for tool in tools.tools}
 
         assert names == EXPECTED_TOOLS
-        assert len(tools.tools) == 21
+        assert len(tools.tools) == 22
 
         summary = await client.call_tool("get_project_summary", {})
         records = await client.call_tool("list_records", {})
