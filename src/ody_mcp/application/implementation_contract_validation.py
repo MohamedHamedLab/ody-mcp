@@ -23,7 +23,7 @@ from ..implementation_store import (
     ImplementationContractError,
     decode_contract_revision,
 )
-from ..knowledge_store import KnowledgeStoreError, RecordNotFoundError, load_record
+from ..knowledge_store import RecordNotFoundError, load_record
 from ..proposal_store import (
     ProposalStoreError,
     get_approval,
@@ -31,6 +31,11 @@ from ..proposal_store import (
     proposal_digest,
 )
 from ..store import ProjectStore, require_schema_version
+from .implementation_contract_freshness import (
+    ContractFreshness,
+    FreshnessReasonCode,
+    evaluate_contract_freshness,
+)
 from .proposal_workflow import current_graph_revision
 
 
@@ -97,6 +102,7 @@ class ImplementationContractValidation(BaseModel):
     eligible: bool
     issues: tuple[ContractIssue, ...]
     checked_at_graph_revision: int
+    freshness: ContractFreshness | None = None
 
 
 _CATEGORY_RANK = {
@@ -211,53 +217,11 @@ def _check_proposal_lineage(
         )
 
 
-def _check_scoped_records(
-    connection,
+def _check_implementable_behavior(
     contract: ImplementationContract,
     issues: list[ContractIssue],
 ) -> None:
     records = sorted(contract.scope.records, key=lambda record: str(record.id))
-
-    for record in records:
-        try:
-            load_record(connection, record.id, record.revision)
-        except RecordNotFoundError:
-            issues.append(
-                _issue(
-                    ContractIssueCategory.ENGINEERING_BINDING,
-                    ContractIssueCode.SCOPED_RECORD_MISSING,
-                    (f"Scoped revision {record.revision} of record {record.id} does not exist."),
-                    subject_id=record.id,
-                )
-            )
-            continue
-
-        try:
-            latest = load_record(connection, record.id)
-        except RecordNotFoundError:
-            issues.append(
-                _issue(
-                    ContractIssueCategory.ENGINEERING_BINDING,
-                    ContractIssueCode.SCOPED_RECORD_MISSING,
-                    f"Scoped record {record.id} does not exist.",
-                    subject_id=record.id,
-                )
-            )
-            continue
-
-        if latest.revision != record.revision:
-            issues.append(
-                _issue(
-                    ContractIssueCategory.ENGINEERING_BINDING,
-                    ContractIssueCode.SCOPED_RECORD_SUPERSEDED,
-                    (
-                        f"Scoped record {record.id} has a newer revision "
-                        f"({latest.revision}) than the contracted revision "
-                        f"({record.revision})."
-                    ),
-                    subject_id=record.id,
-                )
-            )
 
     if contract.scope.work_type == "behavior_implementation" and not any(
         isinstance(record, Behavior) for record in records
@@ -271,71 +235,42 @@ def _check_scoped_records(
         )
 
 
-def _check_constraining_decisions(
-    connection,
-    contract: ImplementationContract,
-    issues: list[ContractIssue],
-) -> None:
-    scoped = {record.id: record for record in contract.scope.records}
-    if not scoped:
-        return
+_FRESHNESS_ISSUE_CODES = {
+    FreshnessReasonCode.SCOPED_RECORD_MISSING: ContractIssueCode.SCOPED_RECORD_MISSING,
+    FreshnessReasonCode.SCOPED_RECORD_SUPERSEDED: ContractIssueCode.SCOPED_RECORD_SUPERSEDED,
+    FreshnessReasonCode.CONSTRAINING_DECISION_CHANGED: (
+        ContractIssueCode.CONSTRAINING_DECISION_CHANGED
+    ),
+}
 
-    placeholders = ", ".join("?" for _ in scoped)
-    rows = connection.execute(
-        f"""
-        SELECT source_id, target_id
-        FROM engineering_relationships
-        WHERE kind = 'constrains'
-          AND retired_at_revision IS NULL
-          AND target_id IN ({placeholders})
-        ORDER BY source_id, target_id
-        """,
-        tuple(str(record_id) for record_id in scoped),
-    ).fetchall()
 
-    seen: set[UUID] = set()
-    for row in rows:
-        decision_id = UUID(row["source_id"])
-        if decision_id in seen:
-            continue
-        seen.add(decision_id)
-        target = scoped[UUID(row["target_id"])]
+def _freshness_issues(freshness: ContractFreshness) -> list[ContractIssue]:
+    """Project blocking freshness reasons into contract issues.
 
-        try:
-            baseline = load_record(
-                connection,
-                decision_id,
-                at_graph_revision=contract.authorized_graph_revision,
-            )
-            latest = load_record(connection, decision_id)
-        except (KnowledgeStoreError, RecordNotFoundError):
-            issues.append(
-                _issue(
-                    ContractIssueCategory.ENGINEERING_BINDING,
-                    ContractIssueCode.CONSTRAINING_DECISION_CHANGED,
-                    (
-                        f"Constraining decision {decision_id} cannot be established "
-                        f"at the contract's baseline graph revision for scoped record "
-                        f"'{target.title}' ({target.id})."
-                    ),
-                    subject_id=decision_id,
-                )
-            )
+    Only the reasons that have always blocked eligibility become issues.
+    Review-level findings (changed criteria, retired incident relationships and
+    legacy graph attribution) remain visible through ``freshness`` and do not
+    block eligibility.
+    """
+
+    issues: list[ContractIssue] = []
+
+    for reason in freshness.reasons:
+        code = _FRESHNESS_ISSUE_CODES.get(reason.code)
+
+        if code is None:
             continue
 
-        if baseline.revision != latest.revision:
-            issues.append(
-                _issue(
-                    ContractIssueCategory.ENGINEERING_BINDING,
-                    ContractIssueCode.CONSTRAINING_DECISION_CHANGED,
-                    (
-                        f"Constraining decision {decision_id} was revised after the "
-                        f"contract was authorized; it constrains scoped record "
-                        f"'{target.title}' ({target.id})."
-                    ),
-                    subject_id=decision_id,
-                )
+        issues.append(
+            _issue(
+                ContractIssueCategory.ENGINEERING_BINDING,
+                code,
+                reason.message,
+                subject_id=reason.subject_id,
             )
+        )
+
+    return issues
 
 
 def _check_criteria(
@@ -456,8 +391,9 @@ def validate_implementation_contract_at_connection(
     current_revision: int | None = None
     state: ContractRevisionState | None = None
     contract: ImplementationContract | None = None
+    freshness: ContractFreshness | None = None
 
-    require_schema_version(
+    schema_version = require_schema_version(
         connection,
         feature="Implementation contract validation",
         minimum=12,
@@ -498,9 +434,13 @@ def validate_implementation_contract_at_connection(
                 )
             )
 
+        revision_columns = "revision, payload, digest, state"
+        if schema_version >= 13:
+            revision_columns += ", authorized_graph_revision"
+
         revision_row = connection.execute(
-            """
-            SELECT revision, payload, digest, state
+            f"""
+            SELECT {revision_columns}
             FROM implementation_contract_revisions
             WHERE contract_id = ? AND revision = ?
             """,
@@ -545,6 +485,13 @@ def validate_implementation_contract_at_connection(
                     )
                 )
             else:
+                if schema_version >= 13 and revision_row["authorized_graph_revision"] is not None:
+                    contract = contract.model_copy(
+                        update={
+                            "authorized_graph_revision": (revision_row["authorized_graph_revision"])
+                        }
+                    )
+
                 if (
                     contract.id != contract_id
                     or str(contract.scope.approval.proposal_id) != row["proposal_id"]
@@ -562,9 +509,10 @@ def validate_implementation_contract_at_connection(
                     contract = None
 
     if contract is not None:
+        freshness = evaluate_contract_freshness(connection, contract)
         _check_proposal_lineage(connection, contract, proposal_id, issues)
-        _check_scoped_records(connection, contract, issues)
-        _check_constraining_decisions(connection, contract, issues)
+        _check_implementable_behavior(contract, issues)
+        issues.extend(_freshness_issues(freshness))
         _check_criteria(connection, contract, issues)
         _check_scope_completeness(contract, issues)
 
@@ -579,4 +527,5 @@ def validate_implementation_contract_at_connection(
         eligible=not any(issue.severity == ContractIssueSeverity.ERROR for issue in issues),
         issues=tuple(issues),
         checked_at_graph_revision=checked_at_graph_revision,
+        freshness=freshness,
     )

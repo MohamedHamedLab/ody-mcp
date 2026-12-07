@@ -43,6 +43,7 @@ from .application.story_graph import get_story_graph
 from .domain.evidence import SourceCommit
 from .domain.implementation import (
     DEFAULT_WORK_TYPE,
+    ImplementationScopeArgumentError,
     WorkType,
     require_owner_execution_scope,
 )
@@ -172,7 +173,7 @@ def _build_parser() -> argparse.ArgumentParser:
     contract_parser.add_argument(
         "--work-type",
         choices=get_args(WorkType),
-        default=DEFAULT_WORK_TYPE,
+        default=None,
         help="Kind of work this implementation authorization covers.",
     )
 
@@ -686,19 +687,22 @@ def _validate_implementation_authorization_arguments(
         "--allow": args.allow,
         "--prohibit": args.prohibit,
         "--exclude": args.exclude,
+        "--work-type": args.work_type,
     }
     supplied = [name for name, value in proposal_only.items() if value]
     if supplied:
-        parser.error(
-            f"{', '.join(supplied)} apply only to proposal mode (--proposal), not --contract"
+        raise ImplementationScopeArgumentError(
+            f"{', '.join(supplied)} apply only to proposal mode (--proposal), not --contract."
         )
 
 
 def _run_implementation_authorization(store: ProjectStore, args: argparse.Namespace) -> None:
     _require_interactive_terminal()
 
+    work_type = args.work_type or DEFAULT_WORK_TYPE
+
     require_owner_execution_scope(
-        work_type=args.work_type,
+        work_type=work_type,
         baseline_commit=args.baseline_commit,
         allowed_paths=args.allow,
     )
@@ -712,7 +716,7 @@ def _run_implementation_authorization(store: ProjectStore, args: argparse.Namesp
         allowed_paths=tuple(args.allow),
         prohibited_paths=tuple(args.prohibit),
         exclusions=tuple(args.exclude),
-        work_type=args.work_type,
+        work_type=work_type,
     )
     print(f"Implementation scope for {scope.title}")
     print(
@@ -751,12 +755,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "authorize-implementation":
-        _validate_implementation_authorization_arguments(parser, args)
-
     store = ProjectStore(args.state)
 
     try:
+        if args.command == "authorize-implementation":
+            _validate_implementation_authorization_arguments(parser, args)
+
         if args.command == "init":
             project_root = args.project.expanduser().resolve()
 

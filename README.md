@@ -568,9 +568,9 @@ A retry with the same ID and content returns the original observation.
 | Tool | Result |
 | --- | --- |
 | `list_implementation_contracts` | Saved contracts for an applied proposal. |
-| `get_implementation_contract` | An authorized revision's scope and freshness, with verification status when supplied a full commit hash. |
+| `get_implementation_contract` | An authorized revision's scope and derived freshness, with verification status when supplied a full commit hash. |
 | `get_implementation_contract_history` | Every revision of a contract with its number, state, digest, creation time, rationale and whether it is current. |
-| `validate_implementation_contract` | Read-only check of one revision's structural integrity, engineering binding and scope completeness, with explicit not-checked boundaries. |
+| `validate_implementation_contract` | Read-only check of one revision's structural integrity, engineering binding, scope completeness and derived freshness, with explicit not-checked boundaries. |
 | `revise_implementation_contract` | Stage the next contract revision as a draft. It never authorizes work. |
 
 A contract keeps every revision. Revision 1 is the originally authorized
@@ -628,6 +628,69 @@ per-criterion coverage by checks (Phase 5), and symbol-level restrictions,
 which are not supported. These `not_checked` findings never make a contract
 ineligible. `eligible` means that no known blocker was found, not that the
 contract has been verified as safe to proceed.
+
+#### Contract freshness
+
+`get_implementation_contract` and `validate_implementation_contract` report a
+derived `freshness` object with a `state` and an ordered tuple of structured
+`reasons`. It answers whether the recorded contract still describes the
+engineering knowledge it was authorized against.
+
+The states and their precedence are:
+
+| State | Meaning |
+| --- | --- |
+| `stale` | At least one `stale` reason exists. The contract no longer matches the knowledge it was authorized against. |
+| `review_required` | No `stale` reason exists, but at least one `review_required` reason needs human review. |
+| `fresh` | Neither `stale` nor `review_required` reasons exist. |
+
+`not_checked` reasons never affect the state. Each state and severity is
+reported per reason. The reason codes are:
+
+| Reason code | Severity |
+| --- | --- |
+| `SCOPED_RECORD_MISSING` | `stale` |
+| `SCOPED_RECORD_SUPERSEDED` | `stale` |
+| `CONSTRAINING_DECISION_CHANGED` | `review_required` |
+| `INCIDENT_RELATIONSHIP_RETIRED` | `review_required` |
+| `SCOPE_ACCEPTANCE_CRITERIA_CHANGED` | `review_required` |
+| `LEGACY_GRAPH_ATTRIBUTION` | `review_required` |
+| `REPOSITORY_BASELINE_UNCHECKED` | `not_checked` |
+| `BASELINE_COMMIT_EXISTENCE_UNCHECKED` | `not_checked` |
+| `VERIFICATION_COVERAGE_UNCHECKED` | `not_checked` |
+
+Freshness is **derived on every read and never stored**. Evaluating it does
+not change the graph revision, does not write any row, and cannot make a
+contract stale by itself. The baseline is the contract's
+`authorized_graph_revision`, not a proposal's base graph revision.
+
+Only change connected to the contract affects freshness. A scoped record that
+was revised after authorization is `stale`, and a scoped record that no longer
+exists or decodes is `stale`. A constraining decision that changed, a
+relationship incident to the scope that was retired after authorization, or
+changed acceptance criteria on a scoped behavior requires review. An unrelated
+record, decision or relationship change does not affect freshness, even though
+it advances the graph revision. Attention is scoped the same way as proposal
+staleness: it follows the records, decisions and relationships the contract
+actually references.
+
+Three boundaries cannot be checked yet and are always reported as
+`not_checked`:
+
+- `REPOSITORY_BASELINE_UNCHECKED`: repository baseline compatibility requires
+  the Git adapter (Phase 4).
+- `BASELINE_COMMIT_EXISTENCE_UNCHECKED`: whether the recorded baseline commit
+  still exists requires Git (Phase 4).
+- `VERIFICATION_COVERAGE_UNCHECKED`: verification coverage is checked in
+  Phase 5.
+
+`get_implementation_contract` keeps the legacy `state` field (`stale` or
+`authorized`) and `superseded_record_ids`, both derived from the same
+freshness result. `validate_implementation_contract` returns the same
+`freshness` object for the same revision. Changed acceptance criteria, retired
+incident relationships and legacy graph attribution are visible through
+`freshness` but do not block eligibility; superseded or missing scoped records
+and a changed constraining decision remain blocking `error` issues.
 
 ## Not yet implemented
 
