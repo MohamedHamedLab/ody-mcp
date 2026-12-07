@@ -28,12 +28,35 @@ uv run ody-mcp approve --state <db> --proposal <uuid> --revision <n> [--approver
                                                     # interactive; human-only
 uv run ody-mcp authorize-implementation --state <db> --proposal <uuid> --revision <n>
                                                     # interactive; human-only
+uv run ody-mcp revoke-implementation --state <db> --contract <uuid> --revision <n> --reason <text>
+                                                    # interactive; human-only
+uv run ody-mcp approve-checkpoint --state <db> --checkpoint <uuid>
+                                                    # interactive; human-only
+uv run ody-mcp accept-implementation --state <db> --candidate <uuid>
+                                                    # interactive; human-only
+uv run ody-mcp handoff --state <db> [--contract <uuid>]        # read-only; prints JSON
+uv run ody-mcp story-graph --state <db> --story <uuid> [--source-commit <sha>]
+                                                    # read-only; prints Mermaid
+uv run ody-mcp brief --state <db> --checkpoint <uuid> [--out <path>]
+uv run ody-mcp report --state <db> --checkpoint <uuid> [--out <path>]
+uv run ody-mcp status-report --state <db> [--out <path>]
+uv run ody-mcp traceability-report --state <db> [--out <path>]
+uv run ody-mcp proposal-brief --state <db> --proposal <uuid> --revision <n> [--out <path>]
+uv run ody-mcp contract-brief --state <db> --contract <uuid> --revision <n> [--out <path>]
+uv run ody-mcp acceptance-brief --state <db> --candidate <uuid> [--out <path>]
 ```
 
 `approve` previews one exact proposal revision, requires interactive
 confirmation and then approves and applies it atomically. It is CLI-only and
 must be run by the human — it is not exposed as an MCP tool, and agents must
 not execute it on the human's behalf.
+
+`approve`, `authorize-implementation`, `revoke-implementation`, `approve-checkpoint` and `accept-implementation` all preview an exact record, require interactive confirmation and are human-only: CLI only, never exposed as MCP tools.
+
+`handoff` and `story-graph` print to stdout. The seven renderers — `brief`,
+`report`, `status-report`, `traceability-report`, `proposal-brief`,
+`contract-brief` and `acceptance-brief` — write generated Markdown under
+`.ody/` unless `--out` is given. None of them prompt or write to the database.
 
 Always use `uv run` rather than activating a virtualenv. After changing dependencies in
 `pyproject.toml`, run `uv lock` (or `uv sync`) and commit the updated `uv.lock`.
@@ -48,7 +71,11 @@ Always use `uv run` rather than activating a virtualenv. After changing dependen
 - `src/ody_mcp/domain/relationships.py` — `Relationship` / `RelationshipKind` edges with
   allowed source/target type rules.
 - `src/ody_mcp/cli.py` — argparse entrypoint, including the separate human-only
-  `approve` and `authorize-implementation` commands.
+  `approve`, `authorize-implementation`, `revoke-implementation`,
+  `approve-checkpoint` and `accept-implementation` commands.
+- `src/ody_mcp/profiles.py` — operating-profile tool manifest (`reader`, `drafter`,
+  `implementer`, `reviewer`, `full`) and the startup gate rejecting an unknown profile,
+  a profile/store mismatch or manifest drift.
 - `src/ody_mcp/server.py` — `build_server(store)` factory and `@server.tool()` definitions.
 - `src/ody_mcp/store.py` — SQLite persistence (`ProjectStore`) and schema validation.
 - `src/ody_mcp/migrations.py` — sequential schema migrations (`CURRENT_SCHEMA_VERSION`).
@@ -66,6 +93,10 @@ Always use `uv run` rather than activating a virtualenv. After changing dependen
   and revision history.
 - `src/ody_mcp/application/proposal_approval.py` — approval preview and atomic
   approve-and-apply used by the CLI `approve` command.
+- `src/ody_mcp/application/` — use cases and document builders: queries, impact
+  analysis, traceability, story graphs, proposal drafting/workflow/withdrawal/approval,
+  implementation contracts and scope checks, verification status, candidates,
+  checkpoints, reviews, acceptance and the generated-document renderers.
 - `src/ody_mcp/models.py` — Pydantic models (`ProjectIdentity`, `ProjectSummary`).
 - `src/ody_mcp/__main__.py` — enables `python -m ody_mcp`.
 - `tests/` — pytest suite; one file per module (`test_<module>.py`).
@@ -132,10 +163,13 @@ the project has no requirements or implementation.
 
 ### Engineering Change Proposals
 
-Ody currently exposes 21 MCP tools: 10 knowledge and impact read tools
-(project summary, record retrieval/listing/search/history, relationships,
-story retrieval and visualization, record provenance and impact analysis),
-7 proposal tools, 2 implementation evidence tools and 2 contract read tools.
+Ody currently exposes 42 MCP tools across the `reader`, `drafter`,
+`implementer`, `reviewer` and `full` profiles: 12 knowledge and impact read
+tools (project summary, engineering handoff, record
+retrieval/listing/search/history, relationships, story retrieval and
+visualization, record provenance, impact analysis and traceability),
+8 proposal tools and 22 implementation contract, evidence, candidate,
+checkpoint and review tools.
 Evidence is linked to an exact record revision and Git commit,
 and recording it leaves the engineering graph and proposal approvals unchanged.
 
@@ -153,6 +187,7 @@ The proposal tools:
 - `list_proposals` — browses proposals, optionally filtered by status.
 - `get_proposal_history` — retrieves a proposal's revision history.
 - `compare_proposal_revisions` — compares two saved revisions of a proposal.
+- `withdraw_proposal` — withdraws a draft proposal, leaving prior revisions intact.
 - `validate_proposal` — establishes technical applicability and approval
   eligibility for one exact revision.
 
