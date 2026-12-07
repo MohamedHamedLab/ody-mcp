@@ -56,10 +56,7 @@ def _load_scope(
         )
 
     saved = load_revision(connection, proposal_id, revision)
-    if (
-        approval.proposal_digest != proposal_digest(saved)
-        or approval.base_graph_revision != saved.base_graph_revision
-    ):
+    if approval.proposal_digest != proposal_digest(saved):
         raise ImplementationContractError("The proposal revision does not match its approval.")
 
     candidates: dict[UUID, ImplementationRecord] = {
