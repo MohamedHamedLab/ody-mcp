@@ -128,6 +128,33 @@ and their agent a project record they can retrieve before making changes.
   Git commit. A reviewer can see the test evidence and identify what still
   needs checking before accepting the work.
 
+## Record types
+
+Ody stores four kinds of engineering knowledge: requirements, user stories,
+behaviors and decisions. Each record has a stable id and a revision that
+increases whenever the record is revised.
+
+Acceptance criteria belong to a behavior and have their own stable id and
+statement. Criterion identity is the **id within the behavior's lineage**, not
+the statement text:
+
+- Two criteria are the same criterion iff they share an id in the same
+  behavior lineage.
+- The same id with the same statement is unchanged and may keep prior passing
+  evidence.
+- The same id with a changed statement is a **meaning change**. Prior evidence
+  for that criterion does not apply to the new meaning. Evidence is bound to
+  an exact behavior revision, and every revision increases the record
+  revision, so the new meaning cannot inherit the old result.
+- A new id is a new criterion and never inherits evidence.
+- A removed id is a removed criterion. Historical evidence remains readable
+  against the revision it was recorded for.
+- Duplicate criterion ids within one behavior revision are rejected.
+
+Stable ids are a human responsibility preserved by the drafting tools. When
+you revise a behavior, reuse an id only when the criterion still means the same
+thing; give a new id to a genuinely new criterion.
+
 ## How a feature goes from idea to verified code
 
 Consider a business owner who wants ODyseAI to suggest corrections to business

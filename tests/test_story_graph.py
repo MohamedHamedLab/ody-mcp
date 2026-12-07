@@ -229,6 +229,42 @@ def test_evidence_for_another_revision_is_stale(project_store, graph):
     assert result.status == "stale"
 
 
+def test_changed_criterion_statement_does_not_inherit_prior_evidence(project_store, graph):
+    _, story, behavior, _ = graph
+    existing = behavior.acceptance_criteria[0]
+    recorded = record_evidence(project_store, behavior, "passed", criteria=(existing.id,))
+
+    changed_existing = AcceptanceCriterion(
+        id=existing.id,
+        statement="A changed meaning for the same criterion id.",
+    )
+    added = AcceptanceCriterion(id=uuid4(), statement="New criterion.")
+    revised = revise_behavior(project_store, behavior, (changed_existing, added))
+
+    result = get_story_graph(project_store, story.id, COMMIT)
+    progress = progress_for(result, revised)
+
+    assert progress.status == "stale"
+    assert progress.status != "verified"
+    assert progress.covered_criterion_ids == []
+    assert existing.id not in progress.covered_criterion_ids
+    assert recorded in progress.stale_evidence
+    assert [criterion.id for criterion in progress.uncovered_criteria] == [
+        existing.id,
+        added.id,
+    ]
+
+    record_evidence(project_store, revised, "passed", criteria=(added.id,))
+    result = get_story_graph(project_store, story.id, COMMIT)
+    progress = progress_for(result, revised)
+
+    assert progress.status == "partially_verified"
+    assert progress.status != "verified"
+    assert progress.covered_criterion_ids == [added.id]
+    assert existing.id not in progress.covered_criterion_ids
+    assert [criterion.id for criterion in progress.uncovered_criteria] == [existing.id]
+
+
 def test_all_criteria_covered_on_exact_commit_is_verified(project_store, graph):
     requirement, story, behavior, _ = graph
     first = AcceptanceCriterion(id=uuid4(), statement="First criterion.")

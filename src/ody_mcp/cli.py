@@ -297,7 +297,7 @@ def _render_preview(preview: ProposalPreview) -> None:
                 print(f"    {change.criterion_id}: {change.before}")
 
         if changes.changed:
-            print("  Changed criteria:")
+            print("  Changed criteria (previous evidence does not apply):")
 
             for change in changes.changed:
                 print(f"    {change.criterion_id}: {change.before!r} -> {change.after!r}")
