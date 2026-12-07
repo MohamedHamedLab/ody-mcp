@@ -278,9 +278,9 @@ def build_server(store: ProjectStore) -> MCPServer:
         contract with derived freshness and validation, the active checkpoint
         with recent events, the attached or latest candidate, derived
         verification, the candidate's reviews and active blocking findings,
-        blockers, the named absence of owner acceptance, and the actions
-        currently available. Lists are bounded and report what they omitted.
-        Nothing is written.
+        whether the current candidate is accepted with its drift, blockers, and
+        the actions currently available. Lists are bounded and report what they
+        omitted. Nothing is written.
         """
         return read_engineering_handoff(store, contract_id)
 
@@ -870,8 +870,8 @@ def build_server(store: ProjectStore) -> MCPServer:
 
         Completion requires a non-empty summary, sets the status to completed
         and appends the summary as a final note event. A second completion is
-        refused. Completion is not owner acceptance: no acceptance record
-        exists, and the owner has not approved the work by this act.
+        refused. Completion is not acceptance: this act does not approve the
+        work, and acceptance is recorded separately through the owner CLI.
         """
         return finish_checkpoint(store, checkpoint_id, created_by, summary)
 

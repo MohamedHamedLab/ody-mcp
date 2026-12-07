@@ -3,7 +3,8 @@
 A checkpoint records one coherent unit of authorised work under one exact
 contract revision: its objective, lifecycle status, planned work, appended
 events and the candidate attached to it. Completion means the implementer
-finished the unit; it is not owner acceptance, and no acceptance record exists.
+finished the unit; completion is not owner acceptance, which is recorded
+separately through the owner CLI.
 
 A checkpoint starts ``proposed`` with a structured plan. Only the interactive
 owner CLI can approve the plan and move it to ``open``; agent tools cannot.

@@ -588,7 +588,7 @@ or incompatible server. Ody does not perform that comparison itself.
 | Tool | Result |
 | --- | --- |
 | `get_project_summary` | Project identity, version and schema details, capabilities, and graph revision. |
-| `get_engineering_handoff` | The bounded, read-only context a fresh session needs: project, approved context, contract freshness and validation, active checkpoint, candidate, derived verification, reviews for the candidate, blockers, named acceptance absence and available next actions. |
+| `get_engineering_handoff` | The bounded, read-only context a fresh session needs: project, approved context, contract freshness and validation, active checkpoint, candidate, derived verification, reviews for the candidate, recorded acceptance and its drift, blockers and available next actions. |
 | `get_record` | Latest, exact, or as-of-graph-revision version of an engineering record. |
 | `list_records` | Paginated records with an optional kind filter. |
 | `search_records` | Unicode NFC, case-folded substring search across current record content; no tokenisation, stemming or ranking. |
@@ -607,8 +607,9 @@ returns ten sections in one read-only call: project identity and schema
 status; the contract's bounded approved context; the selected contract with
 derived freshness and validation; the active checkpoint with its most recent
 events; the attached or latest candidate; derived verification for the scoped
-behaviours; blockers; reviews recorded for the selected candidate; the named
-absence of owner acceptance; and the next actions that are currently available.
+behaviours; reviews recorded for the selected candidate; recorded owner
+acceptance and its drift; blockers; and the next actions that are currently
+available.
 
 The handoff is an **index, not a dump**. It includes record titles, revisions
 and acceptance-criterion ids, never record bodies. Lists are bounded — 25
@@ -622,9 +623,16 @@ blocking findings that are still open or have a proposed resolution, and up to
 10 open findings with an omitted count. Non-blocking open findings are listed
 but never counted as blocking. When a candidate exists but no review is
 recorded, the section says so; when no candidate exists, no review can be
-recorded. The handoff does not read acceptance records; acceptance is recorded
-only through the interactive `accept-implementation` command, and checkpoint
-completion is not acceptance.
+recorded.
+
+On schema 20 the acceptance section reports whether the current candidate is
+accepted, with the acceptance id, accepting owner, acceptance time, pinned
+candidate commit, and the acceptance drift state and reasons. When a candidate
+exists but has not been accepted, it says the candidate has not been accepted
+and that acceptance is recorded separately through the interactive
+`accept-implementation` command. When no candidate exists, it says there is
+nothing to accept yet; below schema 20 it names the schema limitation. Checkpoint
+completion is never reported as acceptance.
 
 Without a contract id, the handoff selects the most recently authorized
 contract that has a non-terminal checkpoint, otherwise the most recently
