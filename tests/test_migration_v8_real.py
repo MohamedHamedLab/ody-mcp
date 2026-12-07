@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from ody_mcp.contract_digest import contract_payload_digest
 from ody_mcp.domain.proposals import ProposalRevision
 from ody_mcp.evidence_store import EvidenceStore
 from ody_mcp.implementation_store import load_contract
@@ -410,12 +411,12 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
 
     store = ProjectStore(database)
 
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 11
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 12
 
     after = _snapshot(database)
 
     with sqlite3.connect(database) as connection:
-        assert get_schema_version(connection) == 11
+        assert get_schema_version(connection) == 12
 
         revision_columns = {
             row[1]: row
@@ -428,7 +429,12 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
     appended_columns = {
         "engineering_record_revisions": ("graph_revision",),
         "change_proposals": ("withdrawn_at", "withdrawn_by", "withdrawn_reason"),
-        "implementation_contracts": ("baseline_commit", "allowed_paths"),
+        "implementation_contracts": ("baseline_commit", "allowed_paths", "current_revision"),
+    }
+    appended_values = {
+        "engineering_record_revisions": (None,),
+        "change_proposals": (None, None, None),
+        "implementation_contracts": (None, None, 1),
     }
 
     for table in GOVERNED_TABLES:
@@ -448,7 +454,7 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
 
             for old_row, new_row in zip(before_rows, after_rows, strict=True):
                 assert new_row[: len(old_row)] == old_row
-                assert new_row[-len(names) :] == (None,) * len(names)
+                assert new_row[-len(names) :] == appended_values[table]
         else:
             assert after[table]["columns"] == before[table]["columns"], table
             assert after[table]["rows"] == before[table]["rows"], table
@@ -522,6 +528,27 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
         contract = load_contract(connection, UUID(manifest["contract_id"]))
 
     assert str(contract.scope.approval.proposal_id) == manifest["applied_proposal_id"]
+
+    with sqlite3.connect(database) as connection:
+        connection.row_factory = sqlite3.Row
+        revisions = connection.execute(
+            """
+            SELECT revision.revision, revision.payload, revision.digest, revision.state,
+                   revision.rationale,
+                   contract.payload AS contract_payload
+            FROM implementation_contract_revisions AS revision
+            JOIN implementation_contracts AS contract ON contract.id = revision.contract_id
+            WHERE revision.contract_id = ?
+            """,
+            (manifest["contract_id"],),
+        ).fetchall()
+
+    assert len(revisions) == 1
+    assert revisions[0]["revision"] == 1
+    assert revisions[0]["state"] == "authorized"
+    assert revisions[0]["rationale"] is None
+    assert revisions[0]["payload"] == revisions[0]["contract_payload"]
+    assert revisions[0]["digest"] == contract_payload_digest(revisions[0]["payload"])
 
     page = EvidenceStore(store).list(
         UUID(manifest["applied_record_id"]),

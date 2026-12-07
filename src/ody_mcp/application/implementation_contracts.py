@@ -1,3 +1,4 @@
+import datetime
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -5,8 +6,13 @@ from pydantic import BaseModel
 from ..domain.evidence import SourceCommit
 from ..domain.implementation import ContractState, ImplementationContract
 from ..domain.knowledge import AcceptanceCriterion
-from ..implementation_store import load_contract, superseded_records
-from ..store import ProjectStore
+from ..implementation_store import (
+    ContractRevisionSummary,
+    ImplementationContractError,
+    load_contract_revision,
+    superseded_records,
+)
+from ..store import ProjectStore, require_schema_version
 from .proposal_workflow import current_graph_revision
 from .verification_status import (
     RecordProgress,
@@ -28,8 +34,16 @@ class ImplementationContractReport(BaseModel):
     state: ContractState
     scope_recorded: bool
     graph_revision: int
+    revision: int
+    is_current: bool
     superseded_record_ids: list[UUID]
     verification: ContractVerification | None = None
+
+
+class ContractRevisionHistory(BaseModel):
+    contract_id: UUID
+    current_revision: int
+    revisions: list[ContractRevisionSummary]
 
 
 def _verification_report(
@@ -49,11 +63,16 @@ def _verification_report(
 
 
 def get_implementation_contract(
-    store: ProjectStore, contract_id: UUID, source_commit: SourceCommit | None = None
+    store: ProjectStore,
+    contract_id: UUID,
+    revision: int | None = None,
+    source_commit: SourceCommit | None = None,
 ) -> ImplementationContractReport:
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
-        contract = load_contract(connection, contract_id)
+        contract, selected_revision, is_current = load_contract_revision(
+            connection, contract_id, revision
+        )
         superseded = superseded_records(connection, contract.scope)
         graph_revision = current_graph_revision(connection)
         verification = None
@@ -69,6 +88,55 @@ def get_implementation_contract(
         state="stale" if superseded else "authorized",
         scope_recorded=contract.scope.scope_recorded,
         graph_revision=graph_revision,
+        revision=selected_revision,
+        is_current=is_current,
         superseded_record_ids=[record.id for record in superseded],
         verification=verification,
+    )
+
+
+def get_implementation_contract_history(
+    store: ProjectStore, contract_id: UUID
+) -> ContractRevisionHistory:
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        require_schema_version(
+            connection,
+            feature="Implementation contract revisions",
+            minimum=12,
+        )
+        row = connection.execute(
+            "SELECT current_revision FROM implementation_contracts WHERE id = ?",
+            (str(contract_id),),
+        ).fetchone()
+        if row is None:
+            raise ImplementationContractError(f"Implementation contract not found: {contract_id}")
+
+        current_revision = row["current_revision"]
+        rows = connection.execute(
+            """
+            SELECT revision, state, digest, created_at, rationale
+            FROM implementation_contract_revisions
+            WHERE contract_id = ?
+            ORDER BY revision
+            """,
+            (str(contract_id),),
+        ).fetchall()
+
+        revisions = [
+            ContractRevisionSummary(
+                revision=revision["revision"],
+                state=revision["state"],
+                digest=revision["digest"],
+                created_at=datetime.datetime.fromisoformat(revision["created_at"]),
+                rationale=revision["rationale"],
+                is_current=revision["revision"] == current_revision,
+            )
+            for revision in rows
+        ]
+
+    return ContractRevisionHistory(
+        contract_id=contract_id,
+        current_revision=current_revision,
+        revisions=revisions,
     )

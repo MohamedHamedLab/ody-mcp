@@ -14,10 +14,14 @@ from .application.impact import (
     ImpactAnalyzer,
 )
 from .application.implementation_contracts import (
+    ContractRevisionHistory,
     ImplementationContractReport,
 )
 from .application.implementation_contracts import (
     get_implementation_contract as read_implementation_contract,
+)
+from .application.implementation_contracts import (
+    get_implementation_contract_history as read_implementation_contract_history,
 )
 from .application.proposal_drafting import (
     draft_proposal,
@@ -70,7 +74,11 @@ from .domain.evidence import (
     RecordedEvidence,
     SourceCommit,
 )
-from .domain.implementation import ImplementationContract
+from .domain.implementation import (
+    DEFAULT_WORK_TYPE,
+    ImplementationContract,
+    WorkType,
+)
 from .domain.knowledge import KnowledgeRecord, RecordKind
 from .domain.proposals import (
     ChangeOperation,
@@ -83,7 +91,13 @@ from .domain.relationships import StoredRelationship
 from .error_mapping import public_failure
 from .evidence_store import EvidenceStore
 from .implementation_store import (
+    ContractRevisionSummary,
+)
+from .implementation_store import (
     list_implementation_contracts as read_implementation_contracts,
+)
+from .implementation_store import (
+    revise_implementation_contract as revise_contract,
 )
 from .models import ProjectSummary
 from .store import ProjectStore
@@ -381,11 +395,18 @@ def build_server(store: ProjectStore) -> MCPServer:
 
     @_register_tool()
     def get_implementation_contract(
-        contract_id: UUID, source_commit: SourceCommit | None = None
+        contract_id: UUID,
+        revision: Annotated[int, Field(ge=1)] | None = None,
+        source_commit: SourceCommit | None = None,
     ) -> ImplementationContractReport:
         """
         Read an owner-authorized scope, its freshness and linked
         verification for a commit.
+
+        Omit revision to receive the highest authorized revision. Supply
+        revision to address one exact revision; a draft revision does not
+        authorize work and is refused. is_current reports whether the
+        returned revision is the contract's latest revision.
 
         Verification status is derived using the same vocabulary and
         arithmetic as the story graph: not_verified, partially_verified,
@@ -399,7 +420,18 @@ def build_server(store: ProjectStore) -> MCPServer:
         verify a behaviour. Without a requested commit, no verification
         report is produced.
         """
-        return read_implementation_contract(store, contract_id, source_commit)
+        return read_implementation_contract(store, contract_id, revision, source_commit)
+
+    @_register_tool()
+    def get_implementation_contract_history(contract_id: UUID) -> ContractRevisionHistory:
+        """
+        List every revision of an implementation contract in order.
+
+        Each entry reports the revision number, state (draft or authorized),
+        digest, creation time, rationale and whether it is current. A draft
+        revision is not authorized scope and cannot authorize work.
+        """
+        return read_implementation_contract_history(store, contract_id)
 
     @_register_tool()
     def list_implementation_contracts(
@@ -409,6 +441,45 @@ def build_server(store: ProjectStore) -> MCPServer:
     ) -> list[ImplementationContract]:
         """List owner-authorized implementation contracts saved for an applied proposal."""
         return read_implementation_contracts(store, proposal_id, limit, offset)
+
+    @_register_tool()
+    def revise_implementation_contract(
+        contract_id: UUID,
+        expected_revision: Annotated[int, Field(ge=1)],
+        rationale: str,
+        record_ids: tuple[UUID, ...] = (),
+        baseline_commit: str | None = None,
+        allowed_paths: tuple[str, ...] = (),
+        prohibited_paths: tuple[str, ...] = (),
+        exclusions: tuple[str, ...] = (),
+        assumptions: tuple[str, ...] = (),
+        open_questions: tuple[str, ...] = (),
+        work_type: WorkType = DEFAULT_WORK_TYPE,
+    ) -> ContractRevisionSummary:
+        """
+        Create the next revision of an implementation contract as a draft.
+
+        This only stages a proposed scope change. A draft revision does not
+        authorize work: scope loading, evidence recording and contract
+        retrieval keep using the latest authorized revision until the owner
+        authorizes the draft through the CLI. Revision refuses while a
+        previous draft is still awaiting authorization, and expected_revision
+        must be the contract's current revision.
+        """
+        return revise_contract(
+            store,
+            contract_id,
+            expected_revision,
+            rationale,
+            record_ids,
+            baseline_commit=baseline_commit,
+            allowed_paths=allowed_paths,
+            prohibited_paths=prohibited_paths,
+            exclusions=exclusions,
+            assumptions=assumptions,
+            open_questions=open_questions,
+            work_type=work_type,
+        )
 
     @_register_tool()
     def draft_change(
