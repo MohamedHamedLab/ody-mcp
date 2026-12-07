@@ -48,19 +48,31 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v8** with an empty engineering graph.
+`init` creates a new database at **schema v9** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Request ids require v8:
 on a v5-v7 database, `draft_change` and `revise_proposal` still work without a
-`request_id`. The v7 to v8 upgrade adds the `request_receipts` table used for
-replay. Run an explicit migration when upgrading an existing database:
+`request_id`. Record revision graph attribution requires v9: on a v5-v8
+database, `get_record` still returns the latest or exact revision, but an
+as-of graph revision query needs the v9 column. The v7 to v8 upgrade adds the
+`request_receipts` table used for replay. The v8 to v9 upgrade adds a nullable
+graph revision to every record revision and an index for as-of lookup. Run an
+explicit migration when upgrading an existing database:
 
 ```bash
 uv run ody-mcp migrate --state "$ody_state"
 ```
 
-The migration advances only `schema_version`; it does not change
-`graph_revision` or proposal digests.
+A migration advances only `schema_version` and its documented tables; it does
+not change `graph_revision` or proposal digests. The v8 to v9 upgrade leaves
+every existing record revision attribution as NULL. It never guesses or
+interpolates a historical graph revision.
+
+Revisions written from schema 9 record the graph revision that produced them,
+so `get_record(at_graph_revision=...)` can return what a record said at or
+before that graph revision. Revisions written earlier are marked unknown, not
+reconstructable, and are not returned by as-of queries. Ody does not claim
+complete historical replay.
 
 Keep experiments in a separate initialized database. Use owner approval to
 bring agreed product knowledge into the real project.
@@ -420,7 +432,7 @@ or incompatible server. Ody does not perform that comparison itself.
 | Tool | Result |
 | --- | --- |
 | `get_project_summary` | Project identity, version and schema details, capabilities, and graph revision. |
-| `get_record` | Latest or exact revision of an engineering record. |
+| `get_record` | Latest, exact, or as-of-graph-revision version of an engineering record. |
 | `list_records` | Paginated records with an optional kind filter. |
 | `search_records` | Unicode NFC, case-folded substring search across current record content; no tokenisation, stemming or ranking. |
 | `get_record_history` | Recorded revisions of one record in order. |
@@ -434,6 +446,9 @@ or incompatible server. Ody does not perform that comparison itself.
 `search_records` normalises both stored text and the query to NFC and applies
 `casefold`, then performs a substring test. Composed and decomposed spellings
 of the same text match. It does not tokenise, stem, rank or strip diacritics.
+
+`get_record` accepts either `revision` or `at_graph_revision`, not both;
+supplying both is rejected as an invalid argument.
 
 ### Proposals (7 tools)
 

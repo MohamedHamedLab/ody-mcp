@@ -499,7 +499,7 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
 
     store = ProjectStore(database)
 
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 8
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 9
 
     after = _snapshot(database)
 
@@ -508,7 +508,7 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
             connection.execute(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             ).fetchone()[0]
-            == 8
+            == 9
         )
 
         columns = {row[1]: row for row in connection.execute("PRAGMA table_info(request_receipts)")}
@@ -516,8 +516,25 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
     assert columns["request_id"][3] == 1
 
     for table in GOVERNED_TABLES:
-        assert after[table]["columns"] == before[table]["columns"], table
-        assert after[table]["rows"] == before[table]["rows"], table
+        if table == "engineering_record_revisions":
+            before_columns = before[table]["columns"]
+            after_columns = after[table]["columns"]
+
+            assert after_columns[: len(before_columns)] == before_columns
+            assert len(after_columns) == len(before_columns) + 1
+            assert after_columns[-1][1] == "graph_revision"
+
+            before_rows = before[table]["rows"]
+            after_rows = after[table]["rows"]
+
+            assert len(after_rows) == len(before_rows)
+
+            for old_row, new_row in zip(before_rows, after_rows, strict=True):
+                assert new_row[: len(old_row)] == old_row
+                assert new_row[-1] is None
+        else:
+            assert after[table]["columns"] == before[table]["columns"], table
+            assert after[table]["rows"] == before[table]["rows"], table
 
     assert after["graph_revision"] == before["graph_revision"]
 

@@ -1,19 +1,33 @@
 import sqlite3
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 
+from ody_mcp.domain.knowledge import Requirement, RequirementKind
+from ody_mcp.domain.proposals import CreateRecord, ProposalRevision
 from ody_mcp.migrations import (
     CURRENT_SCHEMA_VERSION,
     MIGRATIONS,
+    MINIMUM_SUPPORTED_SCHEMA_VERSION,
     MigrationError,
     get_schema_version,
+    migrate_v1_to_v2,
+    migrate_v2_to_v3,
+    migrate_v3_to_v4,
+    migrate_v4_to_v5,
+    migrate_v5_to_v6,
+    migrate_v6_to_v7,
+    migrate_v7_to_v8,
 )
+from ody_mcp.proposal_store import canonical_payload, proposal_digest
 from ody_mcp.store import (
     ProjectStore,
     SchemaMigrationMissingError,
     SchemaVersionUnsupportedError,
 )
+
+CREATED_AT = "2026-01-01T12:30:00+00:00"
 
 
 def initialized_store(tmp_path):
@@ -160,3 +174,230 @@ def test_fresh_v8_database_requires_a_request_id(tmp_path):
                 """,
                 ("a" * 64,),
             )
+
+
+def build_v8_database(database):
+    requirement = Requirement(
+        id=uuid4(),
+        revision=1,
+        title="Attribution",
+        requirement_kind=RequirementKind.FUNCTIONAL,
+        statement="Record revisions must carry their graph revision.",
+    )
+    revised = requirement.model_copy(update={"revision": 2, "statement": "Updated statement."})
+    proposal = ProposalRevision(
+        proposal_id=uuid4(),
+        revision=1,
+        base_graph_revision=1,
+        title="Change attribution",
+        summary="Capture graph attribution.",
+        rationale="Attribution must survive migration.",
+        operations=(
+            CreateRecord(
+                record=Requirement(
+                    id=uuid4(),
+                    revision=1,
+                    title="Created later",
+                    requirement_kind=RequirementKind.FUNCTIONAL,
+                    statement="A created record.",
+                )
+            ),
+        ),
+        created_at=datetime(2026, 1, 1, 12, 30, tzinfo=UTC),
+    )
+    payload = canonical_payload(proposal)
+    digest = proposal_digest(proposal)
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("""
+            CREATE TABLE project (
+                singleton INTEGER PRIMARY KEY,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                repository_root TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE metadata (
+                key TEXT PRIMARY KEY,
+                value INTEGER NOT NULL
+            )
+        """)
+        connection.execute(
+            "INSERT INTO project VALUES (1, ?, ?, ?, ?)",
+            (str(uuid4()), "Existing Project", str(database.parent), CREATED_AT),
+        )
+        connection.executemany(
+            "INSERT INTO metadata (key, value) VALUES (?, ?)",
+            [("schema_version", 1), ("graph_revision", 0)],
+        )
+
+        for migration in (
+            migrate_v1_to_v2,
+            migrate_v2_to_v3,
+            migrate_v3_to_v4,
+            migrate_v4_to_v5,
+            migrate_v5_to_v6,
+            migrate_v6_to_v7,
+            migrate_v7_to_v8,
+        ):
+            migration(connection)
+
+        connection.execute("UPDATE metadata SET value = 8 WHERE key = 'schema_version'")
+        connection.execute("UPDATE metadata SET value = 2 WHERE key = 'graph_revision'")
+
+        connection.execute(
+            "INSERT INTO engineering_records (id, kind, created_at) VALUES (?, ?, ?)",
+            (str(requirement.id), requirement.kind.value, CREATED_AT),
+        )
+        connection.executemany(
+            """
+            INSERT INTO engineering_record_revisions (record_id, revision, payload, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            [
+                (str(requirement.id), 1, requirement.model_dump_json(), CREATED_AT),
+                (str(requirement.id), 2, revised.model_dump_json(), CREATED_AT),
+            ],
+        )
+
+        connection.execute(
+            """
+            INSERT INTO change_proposals (id, status, current_revision, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (str(proposal.proposal_id), "draft", 1, CREATED_AT),
+        )
+        connection.execute(
+            """
+            INSERT INTO change_proposal_revisions (
+                proposal_id, revision, base_graph_revision, payload, digest, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(proposal.proposal_id),
+                proposal.revision,
+                proposal.base_graph_revision,
+                payload,
+                digest,
+                CREATED_AT,
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO proposal_approvals (
+                id, proposal_id, proposal_revision, proposal_digest,
+                approved_by, approved_at, base_graph_revision, applied_graph_revision
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid4()),
+                str(proposal.proposal_id),
+                proposal.revision,
+                digest,
+                "Fixture Owner",
+                CREATED_AT,
+                1,
+                2,
+            ),
+        )
+
+
+def v8_snapshot(database):
+    with sqlite3.connect(database) as connection:
+        return {
+            "schema_version": get_schema_version(connection),
+            "graph_revision": connection.execute(
+                "SELECT value FROM metadata WHERE key = 'graph_revision'"
+            ).fetchone()[0],
+            "revisions": [
+                tuple(row)
+                for row in connection.execute(
+                    """
+                    SELECT record_id, revision, payload, created_at
+                    FROM engineering_record_revisions
+                    ORDER BY record_id, revision
+                    """
+                )
+            ],
+            "proposals": [
+                tuple(row)
+                for row in connection.execute("SELECT * FROM change_proposals ORDER BY id")
+            ],
+            "proposal_revisions": [
+                tuple(row)
+                for row in connection.execute(
+                    """
+                    SELECT proposal_id, revision, base_graph_revision, payload, digest, created_at
+                    FROM change_proposal_revisions
+                    ORDER BY proposal_id, revision
+                    """
+                )
+            ],
+            "approvals": [
+                tuple(row)
+                for row in connection.execute("SELECT * FROM proposal_approvals ORDER BY id")
+            ],
+        }
+
+
+def test_migration_v8_to_v9_preserves_rows_and_leaves_attribution_unknown(tmp_path):
+    database = tmp_path / "v8.sqlite3"
+    build_v8_database(database)
+
+    before = v8_snapshot(database)
+    assert before["schema_version"] == 8
+    assert before["graph_revision"] == 2
+    assert len(before["revisions"]) == 2
+
+    store = ProjectStore(database)
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 9
+
+    after = v8_snapshot(database)
+    assert after["schema_version"] == 9
+
+    for key in ("graph_revision", "revisions", "proposals", "proposal_revisions", "approvals"):
+        assert after[key] == before[key], key
+
+    with sqlite3.connect(database) as connection:
+        columns = {
+            row[1]: row
+            for row in connection.execute("PRAGMA table_info(engineering_record_revisions)")
+        }
+        assert columns["graph_revision"][2] == "INTEGER"
+        assert columns["graph_revision"][3] == 0
+
+        assert (
+            connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM engineering_record_revisions
+                WHERE graph_revision IS NOT NULL
+                """
+            ).fetchone()[0]
+            == 0
+        )
+
+        indexes = {
+            row[1] for row in connection.execute("PRAGMA index_list(engineering_record_revisions)")
+        }
+        assert "idx_engineering_record_revisions_graph_revision" in indexes
+
+        for payload, digest in connection.execute(
+            """
+            SELECT payload, digest
+            FROM change_proposal_revisions
+            """
+        ):
+            assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
+
+    # Running the migration again must not change the schema or data.
+    assert store.migrate_schema() == 9
+    assert v8_snapshot(database) == after
+
+
+def test_minimum_supported_schema_version_stays_five():
+    assert MINIMUM_SUPPORTED_SCHEMA_VERSION == 5

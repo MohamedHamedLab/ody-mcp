@@ -196,6 +196,7 @@ def apply_change_operations(
                 connection,
                 operation.record,
                 expected_revision=0,
+                graph_revision=graph_revision,
             )
 
         elif isinstance(operation, ReviseRecord):
@@ -203,6 +204,7 @@ def apply_change_operations(
                 connection,
                 operation.record,
                 expected_revision=operation.expected_revision,
+                graph_revision=graph_revision,
             )
 
         elif isinstance(operation, RetireRelationship):
@@ -279,8 +281,8 @@ def _decision_revision_at_draft(
     """
     Return the decision revision that existed when the proposal was drafted.
 
-    Record revisions carry no graph revision, so the proposal revision's
-    ``created_at`` timestamp selects the latest decision revision recorded at
+    This staleness check deliberately uses timestamps: the proposal
+    revision's ``created_at`` selects the latest decision revision recorded at
     or before it. When no revision predates the proposal (synthetic or
     clock-skewed timestamps), the earliest recorded revision is used.
     """

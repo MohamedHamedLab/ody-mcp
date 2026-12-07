@@ -324,10 +324,16 @@ def raw_snapshot(database) -> dict:
                 "SELECT value FROM metadata WHERE key = 'graph_revision'"
             ).fetchone()[0],
             "records": rows("engineering_records", "id"),
-            "record_revisions": rows(
-                "engineering_record_revisions",
-                "record_id, revision",
-            ),
+            "record_revisions": [
+                tuple(row)
+                for row in connection.execute(
+                    """
+                    SELECT record_id, revision, payload, created_at
+                    FROM engineering_record_revisions
+                    ORDER BY record_id, revision
+                    """
+                )
+            ],
             "relationships": rows("engineering_relationships", "id"),
             "proposals": rows("change_proposals", "id"),
             "proposal_revisions": rows(
@@ -635,6 +641,65 @@ def test_approve_applies_and_records_the_approval(
         stored = get_approval(connection, revision.proposal_id)
 
     assert stored == outcome.approval
+
+
+def test_approval_attributes_every_touched_record_revision_to_the_applied_graph_revision(
+    project_store,
+    knowledge,
+    proposal_store,
+):
+    existing = requirement("Existing record")
+    knowledge.append_revision(existing, expected_revision=0)
+
+    revised = Requirement.model_validate(
+        {
+            **existing.model_dump(),
+            "revision": 2,
+            "statement": "System must support the revised existing record.",
+        }
+    )
+    created = requirement("Created record")
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (
+                CreateRecord(record=created),
+                ReviseRecord(expected_revision=1, record=revised),
+            ),
+        ),
+    )
+
+    outcome = approve_proposal(
+        project_store,
+        revision.proposal_id,
+        1,
+        approver="Engineering Lead",
+        expected_digest=digest_of(proposal_store, revision.proposal_id, 1),
+    )
+
+    assert outcome.approval.base_graph_revision == 1
+    assert outcome.approval.applied_graph_revision == 2
+
+    with project_store.connect() as connection:
+        rows = {
+            (row["record_id"], row["revision"]): row["graph_revision"]
+            for row in connection.execute(
+                """
+                SELECT record_id, revision, graph_revision
+                FROM engineering_record_revisions
+                WHERE record_id IN (?, ?)
+                """,
+                (str(existing.id), str(created.id)),
+            )
+        }
+
+    assert rows == {
+        (str(existing.id), 1): 1,
+        (str(existing.id), 2): 2,
+        (str(created.id), 1): 2,
+    }
 
 
 def test_approve_rejects_a_digest_mismatch(

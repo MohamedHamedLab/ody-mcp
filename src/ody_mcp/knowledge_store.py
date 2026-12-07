@@ -35,6 +35,23 @@ class RecordIntegrityError(KnowledgeStoreError):
     pass
 
 
+class AmbiguousRecordQueryError(KnowledgeStoreError):
+    pass
+
+
+def _has_graph_revision_column(connection: sqlite3.Connection) -> bool:
+    return (
+        connection.execute(
+            """
+            SELECT 1
+            FROM pragma_table_info('engineering_record_revisions')
+            WHERE name = 'graph_revision'
+            """
+        ).fetchone()
+        is not None
+    )
+
+
 def decode_record(
     payload: str,
     *,
@@ -72,6 +89,7 @@ def insert_record_revision(
     record: KnowledgeRecord,
     *,
     expected_revision: int,
+    graph_revision: int,
 ) -> KnowledgeRecord:
     timestamp = datetime.now(UTC).isoformat()
 
@@ -125,22 +143,31 @@ def insert_record_revision(
                 f"Expected revision {expected_revision}, but current revision is {current}."
             )
 
+    columns = [
+        "record_id",
+        "revision",
+        "payload",
+        "created_at",
+    ]
+    values = [
+        str(record.id),
+        record.revision,
+        record.model_dump_json(),
+        timestamp,
+    ]
+
+    if _has_graph_revision_column(connection):
+        columns.append("graph_revision")
+        values.append(graph_revision)
+
     connection.execute(
-        """
+        f"""
         INSERT INTO engineering_record_revisions (
-            record_id,
-            revision,
-            payload,
-            created_at
+            {", ".join(columns)}
         )
-        VALUES (?, ?, ?, ?)
+        VALUES ({", ".join("?" for _ in columns)})
         """,
-        (
-            str(record.id),
-            record.revision,
-            record.model_dump_json(),
-            timestamp,
-        ),
+        values,
     )
 
     return record
@@ -150,7 +177,19 @@ def load_record(
     connection: sqlite3.Connection,
     record_id: UUID,
     revision: int | None = None,
+    *,
+    at_graph_revision: int | None = None,
 ) -> KnowledgeRecord:
+    if revision is not None and at_graph_revision is not None:
+        raise AmbiguousRecordQueryError("Specify either revision or at_graph_revision, not both.")
+
+    if at_graph_revision is not None:
+        return _load_record_at_graph_revision(
+            connection,
+            record_id,
+            at_graph_revision,
+        )
+
     if revision is None:
         row = connection.execute(
             """
@@ -188,6 +227,75 @@ def load_record(
     )
 
 
+def _load_record_at_graph_revision(
+    connection: sqlite3.Connection,
+    record_id: UUID,
+    graph_revision: int,
+) -> KnowledgeRecord:
+    if not _has_graph_revision_column(connection):
+        raise KnowledgeStoreError(
+            "Record graph revision attribution requires schema 9; migrate this database first."
+        )
+
+    exists = connection.execute(
+        """
+        SELECT 1
+        FROM engineering_records
+        WHERE id = ?
+        """,
+        (str(record_id),),
+    ).fetchone()
+
+    if exists is None:
+        raise RecordNotFoundError(f"Engineering record not found: {record_id}")
+
+    row = connection.execute(
+        """
+        SELECT revision.payload, revision.record_id, revision.revision, record.kind
+        FROM engineering_record_revisions AS revision
+        JOIN engineering_records AS record
+            ON record.id = revision.record_id
+        WHERE revision.record_id = ?
+          AND revision.graph_revision IS NOT NULL
+          AND revision.graph_revision <= ?
+        ORDER BY revision.revision DESC
+        LIMIT 1
+        """,
+        (str(record_id), graph_revision),
+    ).fetchone()
+
+    if row is not None:
+        return decode_record(
+            row["payload"],
+            record_id=UUID(row["record_id"]),
+            revision=row["revision"],
+            kind=row["kind"],
+        )
+
+    attributed = connection.execute(
+        """
+        SELECT 1
+        FROM engineering_record_revisions
+        WHERE record_id = ?
+          AND graph_revision IS NOT NULL
+        LIMIT 1
+        """,
+        (str(record_id),),
+    ).fetchone()
+
+    if attributed is None:
+        raise RecordNotFoundError(
+            f"Engineering record {record_id} has revisions whose graph revision "
+            "attribution is unknown (written before schema 9) and no revision "
+            f"at or before graph revision {graph_revision}."
+        )
+
+    raise RecordNotFoundError(
+        f"Engineering record {record_id} has no revision at or before "
+        f"graph revision {graph_revision}."
+    )
+
+
 class KnowledgeStore:
     def __init__(self, project_store: ProjectStore):
         self.project_store = project_store
@@ -196,9 +304,16 @@ class KnowledgeStore:
         self,
         record_id: UUID,
         revision: int | None = None,
+        *,
+        at_graph_revision: int | None = None,
     ) -> KnowledgeRecord:
         with self.project_store.connect() as connection:
-            return load_record(connection, record_id, revision)
+            return load_record(
+                connection,
+                record_id,
+                revision,
+                at_graph_revision=at_graph_revision,
+            )
 
     def get_history(
         self,
@@ -279,18 +394,33 @@ class KnowledgeStore:
         with self.project_store.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
 
+            current = connection.execute(
+                """
+                SELECT value
+                FROM metadata
+                WHERE key = 'graph_revision'
+                """
+            ).fetchone()
+
+            if current is None:
+                raise KnowledgeStoreError("Graph revision metadata is missing.")
+
+            graph_revision = int(current["value"]) + 1
+
             insert_record_revision(
                 connection,
                 record,
                 expected_revision=expected_revision,
+                graph_revision=graph_revision,
             )
 
             result = connection.execute(
                 """
                 UPDATE metadata
-                SET value = value + 1
+                SET value = ?
                 WHERE key = 'graph_revision'
-                """
+                """,
+                (graph_revision,),
             )
 
             if result.rowcount != 1:

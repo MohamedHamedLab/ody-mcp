@@ -146,7 +146,11 @@ def snapshot(database) -> dict:
             "revisions": [
                 tuple(row)
                 for row in connection.execute(
-                    "SELECT * FROM engineering_record_revisions ORDER BY record_id, revision"
+                    """
+                    SELECT record_id, revision, payload, created_at
+                    FROM engineering_record_revisions
+                    ORDER BY record_id, revision
+                    """
                 )
             ],
             "relationships": [

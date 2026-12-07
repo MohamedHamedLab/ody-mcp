@@ -1,6 +1,6 @@
 import sqlite3
 
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -261,6 +261,23 @@ def migrate_v7_to_v8(connection: sqlite3.Connection) -> None:
     """)
 
 
+def migrate_v8_to_v9(connection: sqlite3.Connection) -> None:
+    columns = {
+        row[1] for row in connection.execute("PRAGMA table_info(engineering_record_revisions)")
+    }
+
+    if "graph_revision" not in columns:
+        connection.execute("""
+            ALTER TABLE engineering_record_revisions
+            ADD COLUMN graph_revision INTEGER
+        """)
+
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS idx_engineering_record_revisions_graph_revision
+        ON engineering_record_revisions(record_id, graph_revision)
+    """)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -269,6 +286,7 @@ MIGRATIONS = {
     5: migrate_v5_to_v6,
     6: migrate_v6_to_v7,
     7: migrate_v7_to_v8,
+    8: migrate_v8_to_v9,
 }
 
 
