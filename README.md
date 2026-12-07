@@ -48,12 +48,13 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v13** with an empty engineering graph.
+`init` creates a new database at **schema v14** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Recording an
 implementation contract's execution scope requires v11; reading existing
 contracts remains available from v7. Contract revision history requires v12,
-and owner authorisation of a contract revision requires v13. Request ids
+owner authorisation of a contract revision requires v14, and owner revocation
+or automatic supersession of a contract revision requires v14. Request ids
 require v8:
 on a v5-v7 database, `draft_change` and `revise_proposal` still work without a
 `request_id`. Record revision graph attribution requires v9: on a v5-v8
@@ -72,7 +73,13 @@ is backfilled as authorized revision 1 with a digest over its stored payload,
 and contracts gain a `current_revision` marker. The v12 to v13 upgrade adds
 nullable `authorized_by`, `authorized_at` and `authorized_graph_revision`
 columns to contract revisions and backfills revision 1 from the attribution
-already recorded in its payload. The payload and digest are not rewritten.
+already recorded in its payload. The payload and digest are not rewritten. The
+v13 to v14 upgrade widens the revision state constraint from draft/authorized
+to draft/authorized/revoked/superseded and adds nullable `revoked_by`,
+`revoked_at`, `revocation_reason` and `superseded_by_revision` columns. SQLite
+cannot widen a CHECK constraint in place, so the table is rebuilt with every
+row, payload and digest preserved; the new columns stay NULL because nothing
+was revoked or superseded before this schema existed.
 Run an explicit migration when upgrading an existing database:
 
 ```bash
@@ -336,6 +343,7 @@ for another focused change. [Verification guidance](.opencode/skills/verificatio
 | `story-graph` | Export a story graph for a Git commit as Mermaid. |
 | `approve` | Preview and apply an exact proposal revision in the owner’s terminal. |
 | `authorize-implementation` | Authorize an exact implementation scope or one contract revision as the owner. |
+| `revoke-implementation` | Revoke one authorized contract revision with a recorded reason. |
 
 Run `uv run ody-mcp --help` for the command list or use `--help` on a subcommand.
 
@@ -575,27 +583,63 @@ A retry with the same ID and content returns the original observation.
 
 A contract keeps every revision. Revision 1 is the originally authorized
 contract; an owner-created revision starts as `draft` and is not authorized
-scope. A draft revision cannot authorize work: scope loading, evidence
-recording and `get_implementation_contract` keep using the latest
-`authorized` revision until the owner authorizes the draft. Revising is
+scope. A revision has exactly one of four states: `draft`, `authorized`,
+`revoked` or `superseded`. A draft revision cannot authorize work: scope
+loading, evidence recording and `get_implementation_contract` keep using the
+latest `authorized` revision until the owner authorizes the draft. Revising is
 refused while a previous draft is still awaiting authorization, and the
 expected revision must be current. `get_implementation_contract` returns the
 highest authorized revision when no revision is requested, or one exact
-authorized revision when addressed by number, and reports whether it is
-current. Every revision stores the same implementation-contract document;
-only the revision state distinguishes `authorized` from `draft`. A scope-shaped
-draft written by the previous release is rejected by revision as not storing a
-contract document rather than being rewritten.
+revision when addressed by number; a revoked or superseded revision remains
+readable by number and reports its history. Every revision stores the same
+implementation-contract document; only the revision state distinguishes them.
+A scope-shaped draft written by the previous release is rejected by revision
+as not storing a contract document rather than being rewritten.
 
-A draft revision can now be authorized by the owner through the interactive
-CLI. No MCP tool can authorize a revision; `revise_implementation_contract`
-always creates a draft. From schema v13 each revision carries its own
-`authorized_by`, `authorized_at` and `authorized_graph_revision`, reported per
-revision by `get_implementation_contract_history` and
-`get_implementation_contract`. A revised revision does not inherit revision
-1's attribution, even though its stored payload may still carry the values
-copied when the draft was staged. Revision 1's attribution was backfilled from
-its payload without changing the payload or digest.
+A draft revision can be authorized by the owner through the interactive CLI.
+No MCP tool can authorize a revision; `revise_implementation_contract` always
+creates a draft. From schema v13 each revision carries its own `authorized_by`,
+`authorized_at` and `authorized_graph_revision`, reported per revision by
+`get_implementation_contract_history` and `get_implementation_contract`. A
+revised revision does not inherit revision 1's attribution, even though its
+stored payload may still carry the values copied when the draft was staged.
+Revision 1's attribution was backfilled from its payload without changing the
+payload or digest.
+
+#### Supersession and revocation
+
+Supersession is automatic. When the owner authorizes a revised draft, the
+previously authorized revision of that contract becomes `superseded` and
+records `superseded_by_revision` in the same transaction, so a contract has at
+most one `authorized` revision. Re-authorising an already authorized revision
+remains an idempotent no-op and writes no supersession.
+
+Revocation is a separate owner-only transition. It is terminal-gated: the
+owner runs it in an interactive terminal and supplies a non-empty reason.
+
+```bash
+uv run ody-mcp revoke-implementation \
+  --state "$ody_state" --contract "$ody_contract_id" --revision "$ody_revision" \
+  --reason "The revised plan replaces this scope."
+```
+
+The command shows the contract ID, revision, current state, scoped record IDs
+and revisions, the revision's authorisation attribution and the reason being
+recorded, and prints explicitly that revocation records a state transition and
+deletes nothing. The prompt defaults to cancel; an empty answer, anything other
+than `y`/`yes`, end-of-file or interrupt changes nothing. No transaction is
+held while waiting for input. Revocation writes `revoked_by`, `revoked_at`,
+`revocation_reason` and `state='revoked'` atomically, and never changes the
+revision payload, digest, prior authorisation attribution, evidence,
+checkpoints, records, relationships, proposals or the graph revision.
+Repeating the same revocation with the same reason is a no-op; a different
+reason is refused. Revoking a `draft` or `superseded` revision is refused.
+
+Both transitions preserve history, attribution and evidence. A revoked or
+superseded revision cannot authorize scope, accept contract-scoped evidence or
+be authorized again, and freshness reports `AUTHORIZATION_REVOKED` or
+`AUTHORIZATION_SUPERSEDED` at `stale` severity. **No MCP tool can revoke or
+supersede a contract revision.**
 
 For contract-based verification, record evidence with the `contract_id` and
 the behavior's checked `verification.acceptance_criterion_ids`. The report
@@ -649,6 +693,8 @@ reported per reason. The reason codes are:
 
 | Reason code | Severity |
 | --- | --- |
+| `AUTHORIZATION_REVOKED` | `stale` |
+| `AUTHORIZATION_SUPERSEDED` | `stale` |
 | `SCOPED_RECORD_MISSING` | `stale` |
 | `SCOPED_RECORD_SUPERSEDED` | `stale` |
 | `CONSTRAINING_DECISION_CHANGED` | `review_required` |
@@ -686,11 +732,14 @@ Three boundaries cannot be checked yet and are always reported as
 
 `get_implementation_contract` keeps the legacy `state` field (`stale` or
 `authorized`) and `superseded_record_ids`, both derived from the same
-freshness result. `validate_implementation_contract` returns the same
-`freshness` object for the same revision. Changed acceptance criteria, retired
-incident relationships and legacy graph attribution are visible through
-`freshness` but do not block eligibility; superseded or missing scoped records
-and a changed constraining decision remain blocking `error` issues.
+freshness result, and adds the exact `revision_state` (`draft`, `authorized`,
+`revoked` or `superseded`) plus any revocation or supersession attribution.
+A revoked or superseded revision therefore reports `state: stale` alongside
+its explicit `revision_state`. `validate_implementation_contract` returns the
+same `freshness` object for the same revision. Changed acceptance criteria,
+retired incident relationships and legacy graph attribution are visible
+through `freshness` but do not block eligibility; superseded or missing scoped
+records and a changed constraining decision remain blocking `error` issues.
 
 ## Not yet implemented
 
@@ -704,8 +753,6 @@ should be read as claiming they are:
   execution scope is not enforcement.
 - Review findings and acceptance records.
 - Drift detection.
-- Revocation or supersession of an authorized implementation contract
-  revision. Authorized revisions are not revoked or replaced by this release.
 - Record retirement. The `retire_record` change operation is not implemented;
   no supported path retires an engineering record today.
 - Role and profile management.

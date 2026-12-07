@@ -13,6 +13,7 @@ from .contract_digest import contract_payload_digest
 from .domain.implementation import (
     DEFAULT_WORK_TYPE,
     ContractRevisionState,
+    ContractRevisionStatus,
     ImplementationContract,
     ImplementationRecord,
     ImplementationScope,
@@ -50,6 +51,10 @@ class ContractRevisionSummary(BaseModel):
     authorized_by: str | None = None
     authorized_at: datetime | None = None
     authorized_graph_revision: int | None = None
+    revoked_by: str | None = None
+    revoked_at: datetime | None = None
+    revocation_reason: str | None = None
+    superseded_by_revision: int | None = None
 
 
 class ImplementationScopeConflictError(ImplementationScopeArgumentError):
@@ -326,6 +331,8 @@ def _select_contract_revision(
     columns = "revision, payload, digest, state"
     if schema_version >= 13:
         columns += ", authorized_by, authorized_at, authorized_graph_revision"
+    if schema_version >= 14:
+        columns += ", revoked_by, revoked_at, revocation_reason, superseded_by_revision"
 
     if revision is None:
         row = connection.execute(
@@ -340,7 +347,9 @@ def _select_contract_revision(
         ).fetchone()
         if row is None:
             raise ImplementationContractError(
-                f"Implementation contract has no authorized revision: {contract_id}"
+                f"Implementation contract has no authorized revision: {contract_id}. "
+                "Every revision is a draft, revoked or superseded, so none of them "
+                "authorizes work."
             )
         return row
 
@@ -357,6 +366,53 @@ def _select_contract_revision(
             f"Implementation contract revision {revision} not found: {contract_id}"
         )
     return row
+
+
+def _unusable_revision_message(row: sqlite3.Row, contract_id: UUID) -> str:
+    revision = row["revision"]
+    state = row["state"]
+
+    if state == "draft":
+        return (
+            f"Implementation contract revision {revision} is a draft and does "
+            "not authorize work; it must be authorized by the owner first."
+        )
+
+    if state == "revoked":
+        details = []
+        revoked_by = row["revoked_by"] if "revoked_by" in row.keys() else None
+        revoked_at = row["revoked_at"] if "revoked_at" in row.keys() else None
+        reason = row["revocation_reason"] if "revocation_reason" in row.keys() else None
+        if revoked_by is not None:
+            details.append(f"by {revoked_by}")
+        if revoked_at is not None:
+            details.append(f"at {revoked_at}")
+        if reason is not None:
+            details.append(f"for reason: {reason}")
+        suffix = f" ({', '.join(details)})" if details else ""
+        return (
+            f"Implementation contract {contract_id} revision {revision} does not "
+            f"authorize work because it is revoked{suffix}."
+        )
+
+    if state == "superseded":
+        superseded_by = (
+            row["superseded_by_revision"] if "superseded_by_revision" in row.keys() else None
+        )
+        if superseded_by is not None:
+            return (
+                f"Implementation contract {contract_id} revision {revision} does not "
+                f"authorize work because it is superseded by revision {superseded_by}."
+            )
+        return (
+            f"Implementation contract {contract_id} revision {revision} does not "
+            "authorize work because it is superseded by a newer authorized revision."
+        )
+
+    return (
+        f"Implementation contract {contract_id} revision {revision} does not "
+        f"authorize work because its state is {state}."
+    )
 
 
 def _overlay_authorization_attribution(
@@ -414,7 +470,15 @@ def load_contract(
     connection: sqlite3.Connection,
     contract_id: UUID,
     revision: int | None = None,
+    *,
+    allow_unusable_revision: bool = False,
 ) -> ImplementationContract:
+    """Load the scope-authorizing revision of a contract.
+
+    ``allow_unusable_revision`` is reserved for read-only retrieval of a
+    revoked or superseded revision by explicit revision number. It never
+    permits a draft revision and never makes a revision authorize work.
+    """
     schema_version = _require_contract_schema(connection)
     row = connection.execute(
         "SELECT proposal_id, scope_digest, payload FROM implementation_contracts WHERE id = ?",
@@ -439,11 +503,11 @@ def load_contract(
         )
         if schema_version >= 13:
             contract = _overlay_authorization_attribution(contract, selected, contract_id)
-        if selected["state"] != "authorized":
-            raise ImplementationContractError(
-                f"Implementation contract revision {selected_revision} is a draft and does "
-                "not authorize work; it must be authorized by the owner first."
-            )
+        state = selected["state"]
+        if state != "authorized" and not (
+            allow_unusable_revision and state in ("revoked", "superseded")
+        ):
+            raise ImplementationContractError(_unusable_revision_message(selected, contract_id))
 
     scope = contract.scope
     if (
@@ -481,13 +545,58 @@ def list_implementation_contracts(
         return [load_contract(connection, UUID(row["id"])) for row in rows]
 
 
+def load_contract_revision_status(
+    connection: sqlite3.Connection,
+    contract_id: UUID,
+    revision: int,
+) -> ContractRevisionStatus:
+    """Read the lifecycle and revocation facts recorded for one revision."""
+    schema_version = _require_contract_schema(connection)
+    columns = "revision, state"
+    if schema_version >= 14:
+        columns += ", revoked_by, revoked_at, revocation_reason, superseded_by_revision"
+
+    row = connection.execute(
+        f"""
+        SELECT {columns}
+        FROM implementation_contract_revisions
+        WHERE contract_id = ? AND revision = ?
+        """,
+        (str(contract_id), revision),
+    ).fetchone()
+    if row is None:
+        raise ImplementationContractError(
+            f"Implementation contract revision {revision} not found: {contract_id}"
+        )
+
+    return ContractRevisionStatus(
+        revision=row["revision"],
+        state=row["state"],
+        revoked_by=row["revoked_by"] if schema_version >= 14 else None,
+        revoked_at=(
+            datetime.fromisoformat(row["revoked_at"])
+            if schema_version >= 14 and row["revoked_at"] is not None
+            else None
+        ),
+        revocation_reason=row["revocation_reason"] if schema_version >= 14 else None,
+        superseded_by_revision=(row["superseded_by_revision"] if schema_version >= 14 else None),
+    )
+
+
 def load_contract_revision(
     connection: sqlite3.Connection,
     contract_id: UUID,
     revision: int | None = None,
+    *,
+    allow_unusable_revision: bool = False,
 ) -> tuple[ImplementationContract, int, bool]:
     schema_version = _require_contract_schema(connection)
-    contract = load_contract(connection, contract_id, revision)
+    contract = load_contract(
+        connection,
+        contract_id,
+        revision,
+        allow_unusable_revision=allow_unusable_revision,
+    )
 
     if schema_version < 12:
         return contract, 1, True
@@ -590,7 +699,15 @@ def revise_implementation_contract(
                 f"the current revision is {current_revision}."
             )
 
-        base = load_contract(connection, contract_id)
+        # The current revision may be revoked or superseded: a new draft lets the
+        # owner recover the contract without reusing an unusable revision. A
+        # still-authorized current revision is loaded exactly as before.
+        base = load_contract(
+            connection,
+            contract_id,
+            current_revision,
+            allow_unusable_revision=True,
+        )
         proposal_id = UUID(row["proposal_id"])
         approval = get_approval(connection, proposal_id)
         if approval is None:

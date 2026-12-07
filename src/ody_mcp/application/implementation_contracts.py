@@ -4,12 +4,18 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from ..domain.evidence import SourceCommit
-from ..domain.implementation import ContractState, ImplementationContract
+from ..domain.implementation import (
+    ContractRevisionState,
+    ContractRevisionStatus,
+    ContractState,
+    ImplementationContract,
+)
 from ..domain.knowledge import AcceptanceCriterion
 from ..implementation_store import (
     ContractRevisionSummary,
     ImplementationContractError,
     load_contract_revision,
+    load_contract_revision_status,
 )
 from ..store import ProjectStore, require_schema_version
 from .implementation_contract_freshness import (
@@ -37,12 +43,17 @@ class ContractVerification(BaseModel):
 class ImplementationContractReport(BaseModel):
     contract: ImplementationContract
     state: ContractState
+    revision_state: ContractRevisionState
     scope_recorded: bool
     graph_revision: int
     revision: int
     is_current: bool
     superseded_record_ids: list[UUID]
     freshness: ContractFreshness
+    revoked_by: str | None = None
+    revoked_at: datetime.datetime | None = None
+    revocation_reason: str | None = None
+    superseded_by_revision: int | None = None
     verification: ContractVerification | None = None
 
 
@@ -76,10 +87,22 @@ def get_implementation_contract(
 ) -> ImplementationContractReport:
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
-        contract, selected_revision, is_current = load_contract_revision(
-            connection, contract_id, revision
+        schema_version = require_schema_version(
+            connection,
+            feature="Implementation contracts",
+            minimum=7,
         )
-        freshness = evaluate_contract_freshness(connection, contract)
+        contract, selected_revision, is_current = load_contract_revision(
+            connection,
+            contract_id,
+            revision,
+            allow_unusable_revision=revision is not None,
+        )
+        if schema_version >= 12:
+            status = load_contract_revision_status(connection, contract_id, selected_revision)
+        else:
+            status = ContractRevisionStatus(revision=1, state="authorized")
+        freshness = evaluate_contract_freshness(connection, contract, status=status)
         graph_revision = current_graph_revision(connection)
         verification = None
         if source_commit is not None:
@@ -92,6 +115,7 @@ def get_implementation_contract(
     return ImplementationContractReport(
         contract=contract,
         state="stale" if freshness.state is FreshnessState.STALE else "authorized",
+        revision_state=status.state,
         scope_recorded=contract.scope.scope_recorded,
         graph_revision=graph_revision,
         revision=selected_revision,
@@ -103,6 +127,10 @@ def get_implementation_contract(
             and reason.subject_id is not None
         ],
         freshness=freshness,
+        revoked_by=status.revoked_by,
+        revoked_at=status.revoked_at,
+        revocation_reason=status.revocation_reason,
+        superseded_by_revision=status.superseded_by_revision,
         verification=verification,
     )
 
@@ -126,7 +154,19 @@ def get_implementation_contract_history(
 
         current_revision = row["current_revision"]
 
-        if schema_version >= 13:
+        if schema_version >= 14:
+            rows = connection.execute(
+                """
+                SELECT revision, state, digest, created_at, rationale,
+                       authorized_by, authorized_at, authorized_graph_revision,
+                       revoked_by, revoked_at, revocation_reason, superseded_by_revision
+                FROM implementation_contract_revisions
+                WHERE contract_id = ?
+                ORDER BY revision
+                """,
+                (str(contract_id),),
+            ).fetchall()
+        elif schema_version >= 13:
             rows = connection.execute(
                 """
                 SELECT revision, state, digest, created_at, rationale,
@@ -164,6 +204,16 @@ def get_implementation_contract_history(
                 ),
                 authorized_graph_revision=(
                     revision["authorized_graph_revision"] if schema_version >= 13 else None
+                ),
+                revoked_by=(revision["revoked_by"] if schema_version >= 14 else None),
+                revoked_at=(
+                    datetime.datetime.fromisoformat(revision["revoked_at"])
+                    if schema_version >= 14 and revision["revoked_at"] is not None
+                    else None
+                ),
+                revocation_reason=(revision["revocation_reason"] if schema_version >= 14 else None),
+                superseded_by_revision=(
+                    revision["superseded_by_revision"] if schema_version >= 14 else None
                 ),
             )
             for revision in rows

@@ -34,6 +34,11 @@ from .application.implementation_contract_authorization import (
     authorize_contract_revision,
     preview_contract_revision_authorization,
 )
+from .application.implementation_contract_revocation import (
+    ContractRevisionRevocationPreview,
+    preview_contract_revision_revocation,
+    revoke_contract_revision,
+)
 from .application.proposal_approval import (
     ProposalPreview,
     approve_proposal,
@@ -175,6 +180,34 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=get_args(WorkType),
         default=None,
         help="Kind of work this implementation authorization covers.",
+    )
+
+    revoke_parser = commands.add_parser(
+        "revoke-implementation",
+        help="Revoke one authorized implementation contract revision as the owner.",
+        description=(
+            "Preview one exact authorized implementation contract revision, "
+            "require interactive confirmation, then record its revocation "
+            "atomically. Revocation records a state transition and deletes "
+            "nothing. The revoker is resolved from --approver, then "
+            "ODY_APPROVER, then getpass.getuser(). This is a cooperative "
+            "governance boundary, not an authenticated security boundary."
+        ),
+    )
+    revoke_parser.add_argument("--state", type=Path, required=True)
+    revoke_parser.add_argument("--contract", type=UUID, required=True)
+    revoke_parser.add_argument("--revision", type=int, required=True)
+    revoke_parser.add_argument(
+        "--reason",
+        required=True,
+        help="Why the authorized revision no longer permits work.",
+    )
+    revoke_parser.add_argument(
+        "--approver",
+        help=(
+            "Revoker name. Falls back to ODY_APPROVER, then "
+            "getpass.getuser(). The name is unverified local input."
+        ),
     )
 
     approve_parser = commands.add_parser(
@@ -599,6 +632,13 @@ def _run_contract_revision_authorization(
     if preview.digest is None:
         parser.exit(1, "Revision digest is unavailable.\nNothing was changed.\n")
 
+    if preview.state in ("revoked", "superseded"):
+        parser.exit(
+            1,
+            f"Implementation contract revision {preview.requested_revision} is "
+            f"{preview.state} and cannot be authorized again.\nNothing was changed.\n",
+        )
+
     if preview.requested_revision != preview.current_revision:
         parser.exit(
             1,
@@ -669,6 +709,130 @@ def _run_contract_revision_authorization(
     print(f"State: {outcome.state}")
     print(f"Authorized by: {outcome.authorized_by}")
     print(f"Authorized at graph revision: {outcome.authorized_graph_revision}")
+
+
+def _render_contract_revision_revocation(
+    preview: ContractRevisionRevocationPreview,
+    reason: str,
+) -> None:
+    print(f"Implementation contract: {preview.contract_id}")
+    print(f"Revision: {preview.revision}")
+    print(f"Current revision: {preview.current_revision}")
+    print(f"State: {preview.state or 'unreadable'}")
+    print(f"Revision digest: {preview.digest or 'unavailable'}")
+    print(f"Created at: {preview.created_at.isoformat() if preview.created_at else 'unknown'}")
+    print(f"Rationale: {preview.rationale if preview.rationale is not None else 'none'}")
+    print(f"Authorized by: {preview.authorized_by or 'unknown'}")
+    print(
+        "Authorized at: "
+        f"{preview.authorized_at.isoformat() if preview.authorized_at else 'unknown'}"
+    )
+    print(f"Authorized at graph revision: {preview.authorized_graph_revision}")
+
+    contract = preview.contract
+
+    if contract is None:
+        print("Contract document: not decodable")
+    else:
+        print("Scoped records:")
+        for record in contract.scope.records:
+            print(f"- {record.kind.value} {record.title} ({record.id}, revision {record.revision})")
+
+    if preview.state == "revoked":
+        print(f"Revoked by: {preview.revoked_by or 'unknown'}")
+        print(f"Revoked at: {preview.revoked_at.isoformat() if preview.revoked_at else 'unknown'}")
+        print(
+            "Revocation reason: "
+            f"{preview.revocation_reason if preview.revocation_reason is not None else 'none'}"
+        )
+
+    if preview.superseded_by_revision is not None:
+        print(f"Superseded by revision: {preview.superseded_by_revision}")
+
+    print(f"Reason being recorded: {reason}")
+    print("Revocation records a state transition and deletes nothing.")
+
+
+def _run_contract_revision_revocation(
+    parser: argparse.ArgumentParser,
+    store: ProjectStore,
+    args: argparse.Namespace,
+) -> None:
+    _require_interactive_terminal()
+
+    reason = args.reason.strip()
+
+    if not reason:
+        raise ImplementationScopeArgumentError("A revocation reason is required.")
+
+    try:
+        preview = preview_contract_revision_revocation(
+            store,
+            args.contract,
+            args.revision,
+        )
+    except ImplementationContractError as error:
+        parser.exit(1, f"{error}\nNothing was changed.\n")
+
+    _render_contract_revision_revocation(preview, reason)
+
+    if preview.state == "revoked":
+        if preview.revocation_reason == reason:
+            print(
+                f"Implementation contract revision {preview.revision} is already "
+                "revoked with this reason. Nothing was changed."
+            )
+            return
+
+        parser.exit(
+            1,
+            f"Implementation contract revision {preview.revision} is already revoked "
+            "with a different reason. Nothing was changed.\n",
+        )
+
+    if preview.state != "authorized":
+        parser.exit(
+            1,
+            f"Implementation contract revision {preview.revision} is {preview.state} "
+            "and cannot be revoked; only an authorized revision can be revoked.\n"
+            "Nothing was changed.\n",
+        )
+
+    revoked_by = _resolve_approver(args.approver)
+    confirmation = (
+        f"Revoke implementation contract {args.contract} revision "
+        f"{args.revision} as {revoked_by}? [y/N]: "
+    )
+
+    if not _confirm(confirmation):
+        print("Revocation cancelled. Nothing was changed.")
+
+        return
+
+    try:
+        outcome = revoke_contract_revision(
+            store,
+            args.contract,
+            args.revision,
+            reason,
+            revoked_by=revoked_by,
+        )
+    except ImplementationContractError as error:
+        parser.exit(1, f"{error}\nNothing was changed.\n")
+
+    if not outcome.newly_revoked:
+        print(
+            f"Implementation contract revision {outcome.revision} is already revoked "
+            "with this reason. Nothing was changed."
+        )
+        return
+
+    print(f"Implementation contract: {outcome.contract_id}")
+    print(f"Revision: {outcome.revision}")
+    print(f"State: {outcome.state}")
+    print(f"Revoked by: {outcome.revoked_by}")
+    print(f"Revoked at: {outcome.revoked_at.isoformat()}")
+    print(f"Revocation reason: {outcome.revocation_reason}")
 
 
 def _validate_implementation_authorization_arguments(
@@ -804,6 +968,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         elif args.command == "approve":
             _run_approval(parser, store, args)
+
+        elif args.command == "revoke-implementation":
+            _run_contract_revision_revocation(parser, store, args)
 
     # CLI boundary: every failure reaching this point is mapped or sanitized.
     except Exception as error:

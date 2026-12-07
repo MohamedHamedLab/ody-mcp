@@ -3,7 +3,7 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 13
+CURRENT_SCHEMA_VERSION = 14
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -438,6 +438,84 @@ def migrate_v12_to_v13(connection: sqlite3.Connection) -> None:
         )
 
 
+def migrate_v13_to_v14(connection: sqlite3.Connection) -> None:
+    # Revocation is a state transition, not a deletion. The revision state CHECK
+    # must widen from ('draft', 'authorized') to four states; SQLite cannot
+    # alter a CHECK constraint in place, so this migration rebuilds the table.
+    # Every row keeps its exact contract_id, revision, payload, digest, state,
+    # rationale, created_at and authorisation attribution. The new revocation
+    # and supersession columns are NULL: nothing is backfilled, because no
+    # revision was revoked or superseded before this schema existed.
+    columns = {
+        row[1] for row in connection.execute("PRAGMA table_info(implementation_contract_revisions)")
+    }
+
+    if "revoked_by" in columns:
+        return
+
+    # Auto-created indexes have no SQL and are rebuilt with the table. Any
+    # explicit index on the revision table is recreated after the rename.
+    indexes = connection.execute(
+        """
+        SELECT name, sql
+        FROM sqlite_master
+        WHERE type = 'index'
+          AND tbl_name = 'implementation_contract_revisions'
+          AND sql IS NOT NULL
+        ORDER BY name
+        """
+    ).fetchall()
+
+    connection.execute("""
+        CREATE TABLE implementation_contract_revisions_v14 (
+            contract_id TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision >= 1),
+            payload TEXT NOT NULL CHECK (json_valid(payload)),
+            digest TEXT NOT NULL CHECK (length(digest) = 64),
+            state TEXT NOT NULL CHECK (
+                state IN ('draft', 'authorized', 'revoked', 'superseded')
+            ),
+            rationale TEXT,
+            created_at TEXT NOT NULL,
+            authorized_by TEXT,
+            authorized_at TEXT,
+            authorized_graph_revision INTEGER,
+            revoked_by TEXT,
+            revoked_at TEXT,
+            revocation_reason TEXT,
+            superseded_by_revision INTEGER,
+
+            PRIMARY KEY (contract_id, revision),
+
+            FOREIGN KEY (contract_id)
+                REFERENCES implementation_contracts(id)
+                ON DELETE RESTRICT
+        )
+    """)
+
+    connection.execute("""
+        INSERT INTO implementation_contract_revisions_v14 (
+            contract_id, revision, payload, digest, state, rationale, created_at,
+            authorized_by, authorized_at, authorized_graph_revision,
+            revoked_by, revoked_at, revocation_reason, superseded_by_revision
+        )
+        SELECT
+            contract_id, revision, payload, digest, state, rationale, created_at,
+            authorized_by, authorized_at, authorized_graph_revision,
+            NULL, NULL, NULL, NULL
+        FROM implementation_contract_revisions
+    """)
+
+    connection.execute("DROP TABLE implementation_contract_revisions")
+    connection.execute(
+        "ALTER TABLE implementation_contract_revisions_v14 "
+        "RENAME TO implementation_contract_revisions"
+    )
+
+    for _name, sql in indexes:
+        connection.execute(sql)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -451,6 +529,7 @@ MIGRATIONS = {
     10: migrate_v10_to_v11,
     11: migrate_v11_to_v12,
     12: migrate_v12_to_v13,
+    13: migrate_v13_to_v14,
 }
 
 

@@ -17,7 +17,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
-from ..domain.implementation import ImplementationContract
+from ..domain.implementation import ContractRevisionStatus, ImplementationContract
 from ..domain.knowledge import Behavior, classify_criterion_changes
 from ..knowledge_store import KnowledgeStoreError, load_record
 
@@ -35,6 +35,8 @@ class FreshnessSeverity(StrEnum):
 
 
 class FreshnessReasonCode(StrEnum):
+    AUTHORIZATION_REVOKED = "AUTHORIZATION_REVOKED"
+    AUTHORIZATION_SUPERSEDED = "AUTHORIZATION_SUPERSEDED"
     SCOPED_RECORD_SUPERSEDED = "SCOPED_RECORD_SUPERSEDED"
     SCOPED_RECORD_MISSING = "SCOPED_RECORD_MISSING"
     CONSTRAINING_DECISION_CHANGED = "CONSTRAINING_DECISION_CHANGED"
@@ -366,18 +368,74 @@ def _check_incident_relationships(
         )
 
 
+def _authorization_reasons(status: ContractRevisionStatus) -> list[FreshnessReason]:
+    """Name a revision whose authorization no longer permits work."""
+
+    if status.state == "revoked":
+        details: list[str] = []
+        if status.revoked_by is not None:
+            details.append(f"by {status.revoked_by}")
+        if status.revoked_at is not None:
+            details.append(f"at {status.revoked_at.isoformat()}")
+        if status.revocation_reason is not None:
+            details.append(f"for reason: {status.revocation_reason}")
+        suffix = f" ({', '.join(details)})" if details else ""
+        return [
+            _reason(
+                FreshnessReasonCode.AUTHORIZATION_REVOKED,
+                FreshnessSeverity.STALE,
+                None,
+                (
+                    f"Contract revision {status.revision} does not authorize work "
+                    f"because its authorization was revoked{suffix}."
+                ),
+            )
+        ]
+
+    if status.state == "superseded":
+        if status.superseded_by_revision is not None:
+            message = (
+                f"Contract revision {status.revision} does not authorize work because "
+                f"it was superseded by revision {status.superseded_by_revision}."
+            )
+        else:
+            message = (
+                f"Contract revision {status.revision} does not authorize work because "
+                "it was superseded by a newer authorized revision."
+            )
+        return [
+            _reason(
+                FreshnessReasonCode.AUTHORIZATION_SUPERSEDED,
+                FreshnessSeverity.STALE,
+                None,
+                message,
+            )
+        ]
+
+    return []
+
+
 def evaluate_contract_freshness(
     connection: sqlite3.Connection,
     contract: ImplementationContract,
+    *,
+    status: ContractRevisionStatus | None = None,
 ) -> ContractFreshness:
     """Derive the freshness of a contract from the current engineering graph.
 
     This function is read-only: it issues only SELECT statements and writes
     nothing. The result is computed on every call, never persisted, and does
     not advance the graph revision.
+
+    ``status`` carries the stored lifecycle facts of the revision being
+    reported. A revoked or superseded revision is stale, because it can no
+    longer authorize work, even when its scope still matches the graph.
     """
 
     reasons: list[FreshnessReason] = []
+
+    if status is not None:
+        reasons.extend(_authorization_reasons(status))
 
     _check_scoped_records(connection, contract, reasons)
     _check_constraining_decisions(connection, contract, reasons)
