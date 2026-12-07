@@ -84,7 +84,14 @@ def _write(tmp_path: Path, document: str, name: str = "brief.md") -> Path:
     return path
 
 
-def _contract(project_store, graph, *, after_statement: str | None = None, exclusions=()):
+def _contract(
+    project_store,
+    graph,
+    *,
+    after_statement: str | None = None,
+    exclusions=(),
+    prohibited_paths=(),
+):
     requirement, _, behaviour, _ = graph
     criterion = behaviour.acceptance_criteria[0]
     revised_behaviour = behaviour.model_copy(
@@ -123,6 +130,7 @@ def _contract(project_store, graph, *, after_statement: str | None = None, exclu
         proposal.revision,
         baseline_commit=COMMIT,
         allowed_paths=(ALLOWED_PATH,),
+        prohibited_paths=prohibited_paths,
         exclusions=exclusions,
     )
     contract = authorize_implementation(project_store, scope, "Fixture authorizer")
@@ -279,11 +287,55 @@ def test_scope_fields_and_exclusions_render(project_store, graph):
     document = render_contract_document(project_store, contract.id, 1, generated=_FIXED)
 
     assert f"- **May change:** {ALLOWED_PATH}" in document
-    assert "- **May not change:** none recorded" in document
+    assert "- **May not change:** anything not listed under May change." in document
+    assert "none recorded" not in document
     assert f"- **Baseline:** {COMMIT}" in document
     assert "- **Excluded:**" in document
     assert "  - Does not cover the MCP transport." in document
     assert "- **Work type:** behavior_implementation" in document
+
+
+def test_prohibited_paths_are_listed_with_the_default_deny_rule(project_store, graph):
+    contract, _ = _contract(
+        project_store,
+        graph,
+        prohibited_paths=("docs/", "infra/"),
+    )
+
+    document = render_contract_document(project_store, contract.id, 1, generated=_FIXED)
+
+    assert (
+        "- **May not change:** docs/, infra/, and anything not listed under May change." in document
+    )
+
+
+def test_only_excluded_items_are_nested_bullets(project_store, graph):
+    contract, _ = _contract(
+        project_store,
+        graph,
+        exclusions=("Does not cover the MCP transport.",),
+    )
+
+    document = render_contract_document(project_store, contract.id, 1, generated=_FIXED)
+    nested = [line for line in document.splitlines() if line.startswith("  - ")]
+
+    assert nested == ["  - Does not cover the MCP transport."]
+
+
+def test_a_wrapped_not_checked_message_uses_an_indented_continuation(project_store, graph):
+    contract, _ = _contract(project_store, graph)
+
+    document = render_contract_document(project_store, contract.id, 1, generated=_FIXED)
+    lines = document.splitlines()
+
+    starts = [
+        index for index, line in enumerate(lines) if line.startswith("- diff_scope_unverified: ")
+    ]
+    assert len(starts) == 1
+    continuation = lines[starts[0] + 1]
+    assert continuation.startswith("  ")
+    assert not continuation.startswith("  - ")
+    assert "check_implementation_scope" in continuation
 
 
 def test_validation_verdict_and_not_checked_boundaries_render(project_store, graph):

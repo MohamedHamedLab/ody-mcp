@@ -22,6 +22,14 @@ Composed prose — the "what this changes" bullets, relationship bullets,
 questions, verdicts and explanations — keeps the two-line limit and may shorten
 quoted values with an ellipsis because the verbatim block carries the full text.
 
+A revised record is rendered as a pair of verbatim blocks for each changed
+field, naming the version in the label ("Statement was" / "Statement now"),
+plus one "Unchanged" line naming the fields that did not change. Acceptance
+criteria are printed exactly once each: unchanged as "Criterion 1", changed as
+"Criterion 1 was" and "Criterion 1 now", added or removed with that label.
+Wrapped composed messages continue under the text start instead of repeating
+the bullet marker.
+
 Format rules: no tables, no line over 100 characters, exactly one trailing
 newline, and a body between 20 and 140 lines. Reading the front matter needs no
 YAML dependency: it is simple ``key: value`` lines between two ``---``
@@ -50,6 +58,7 @@ from .generated_markdown import (
     PROPOSAL_BRIEF_BODY_BOUNDS,
     VERBATIM_INDENT,
     VERBATIM_INTRO,
+    WRAPPED_CONTINUATION_INDENT,
     GeneratedMarkdownError,
     shorten_single_line,
     single_line_value,
@@ -91,6 +100,18 @@ _RELATIONSHIP_VERBS = {
     RelationshipKind.BELONGS_TO: "belongs to",
     RelationshipKind.CONSTRAINS: "constrains",
     RelationshipKind.DEPENDS_ON: "depends on",
+}
+_STRUCTURAL_FIELD_NAMES = frozenset(
+    {
+        "id",
+        "kind",
+        "revision",
+        "acceptance_criteria",
+    }
+)
+_FIELD_LABELS = {
+    "requirement_kind": "Kind",
+    "selected_option_id": "Selected option",
 }
 
 
@@ -196,7 +217,7 @@ def _short_bullet(text: str, field: str) -> str:
 
 
 def _wrap_text_bullet(prefix: str, text: str, field: str) -> list[str]:
-    """Wrap a composed bullet without losing any word, using continuation bullets."""
+    """Wrap a composed bullet without losing any word over indented continuations."""
     checked = _value(text, field)
     if len(prefix) + len(checked) <= MAX_LINE_LENGTH:
         return [prefix + checked]
@@ -222,7 +243,7 @@ def _wrap_text_bullet(prefix: str, text: str, field: str) -> list[str]:
             )
         lines.append(current_prefix + remaining[:cut].rstrip())
         remaining = remaining[cut:].lstrip()
-        current_prefix = "  - "
+        current_prefix = " " * len(prefix)
 
     return lines
 
@@ -303,6 +324,118 @@ def _creation_bullet(creation) -> str:
     return _short_bullet(text, "record.creation")
 
 
+def _comparable_fields(record) -> list[str]:
+    """Return the record's own fields minus identity, revision and criteria."""
+    return [name for name in type(record).model_fields if name not in _STRUCTURAL_FIELD_NAMES]
+
+
+def _field_label(name: str) -> str:
+    return _FIELD_LABELS.get(name, name)
+
+
+def _field_heading(name: str) -> str:
+    return _field_label(name).capitalize()
+
+
+def _field_value(value: str | None) -> str:
+    return value if value is not None else "none recorded"
+
+
+def _revision_field_lines(revision: PreviewRecordRevision) -> list[str]:
+    """Pair each changed field's before and after text, naming the rest once."""
+    changes = {change.field: change for change in revision.field_changes}
+    lines: list[str] = []
+
+    for name in _comparable_fields(revision.proposed):
+        change = changes.get(name)
+        if change is None:
+            continue
+        label = _field_heading(name)
+        lines.extend(
+            _verbatim_block(
+                f"{label} was",
+                _field_value(change.before),
+                f"record.{name}.before",
+            )
+        )
+        lines.extend(
+            _verbatim_block(
+                f"{label} now",
+                _field_value(change.after),
+                f"record.{name}.after",
+            )
+        )
+
+    unchanged = [name for name in _comparable_fields(revision.proposed) if name not in changes]
+    if unchanged:
+        labelled = ", ".join(_field_label(name) for name in unchanged)
+        lines.append(f"- **Unchanged:** {labelled}.")
+
+    return lines
+
+
+def _criterion_lines(revision: PreviewRecordRevision) -> list[str]:
+    """Print each criterion once, labelled was/now, added or removed."""
+    changes = revision.criterion_changes
+    if not (changes.added or changes.removed or changes.changed):
+        return ["- **Criteria:** no added, removed or changed criteria."]
+
+    added = {change.criterion_id: change for change in changes.added}
+    changed = {change.criterion_id: change for change in changes.changed}
+    lines: list[str] = []
+
+    for index, criterion in enumerate(revision.proposed.acceptance_criteria, start=1):
+        criterion_id = criterion.id
+        if criterion.id in changed:
+            change = changed[criterion.id]
+            lines.append(f"- **Criterion {index} was** ({criterion_id}):")
+            lines.append(VERBATIM_INTRO)
+            lines.extend(
+                _verbatim_lines(
+                    change.before or "",
+                    f"criterion[{criterion.id}].before",
+                )
+            )
+            lines.append(f"- **Criterion {index} now** ({criterion_id}):")
+            lines.append(VERBATIM_INTRO)
+            lines.extend(
+                _verbatim_lines(
+                    change.after or "",
+                    f"criterion[{criterion.id}].after",
+                )
+            )
+        elif criterion.id in added:
+            lines.append(f"- **Criterion added** ({criterion_id}):")
+            lines.append(VERBATIM_INTRO)
+            lines.extend(
+                _verbatim_lines(
+                    criterion.statement,
+                    f"criterion[{criterion.id}].after",
+                )
+            )
+        else:
+            lines.append(f"- **Criterion {index}** ({criterion_id}):")
+            lines.append(VERBATIM_INTRO)
+            lines.extend(
+                _verbatim_lines(
+                    criterion.statement,
+                    f"criterion[{criterion.id}].statement",
+                )
+            )
+
+    for change in changes.removed:
+        lines.append(f"- **Criterion removed** ({change.criterion_id}):")
+        lines.append(VERBATIM_INTRO)
+        lines.extend(
+            _verbatim_lines(
+                change.before or "",
+                f"criterion[{change.criterion_id}].before",
+            )
+        )
+
+    return lines
+
+
 def _revision_bullet(revision: PreviewRecordRevision) -> str:
     record = revision.proposed
     kind = record.kind.value
@@ -310,9 +443,7 @@ def _revision_bullet(revision: PreviewRecordRevision) -> str:
     clauses: list[str] = []
 
     for change in revision.field_changes:
-        before = change.before if change.before is not None else "none"
-        after = change.after if change.after is not None else "none"
-        clauses.append(f'{change.field} changes from "{before}" to "{after}"')
+        clauses.append(f"{change.field} changed")
 
     changes = revision.criterion_changes
     if changes.added or changes.removed or changes.changed:
@@ -328,7 +459,15 @@ def _revision_bullet(revision: PreviewRecordRevision) -> str:
     if not clauses:
         clauses.append("no field or criterion changes")
 
-    return _short_bullet(f'Revise {kind} "{title}": ' + "; ".join(clauses), "record.revision")
+    suffix = '": ' + "; ".join(clauses)
+    if not suffix.endswith("."):
+        suffix += "."
+    prefix = f'Revise {kind} "'
+    room = MAX_LINE_LENGTH - len("- ") - len(prefix) - len(suffix)
+    if room >= 1 and len(title) > room:
+        title = title[: room - 1].rstrip() + "…"
+
+    return _short_bullet(prefix + title + suffix, "record.revision")
 
 
 def _addition_bullet(addition: PreviewRelationshipAddition) -> list[str]:
@@ -393,54 +532,6 @@ def _change_bullets(store: ProjectStore, preview: ProposalPreview) -> list[str]:
     return bullets
 
 
-def _criterion_change_lines(revision: PreviewRecordRevision) -> list[str]:
-    changes = revision.criterion_changes
-    lines: list[str] = []
-
-    for change in changes.added:
-        lines.append(f"- **Criterion added** ({change.criterion_id}):")
-        lines.append(VERBATIM_INTRO)
-        lines.extend(
-            _verbatim_lines(
-                change.after or "",
-                f"criterion[{change.criterion_id}].after",
-            )
-        )
-
-    for change in changes.removed:
-        lines.append(f"- **Criterion removed** ({change.criterion_id}):")
-        lines.append(VERBATIM_INTRO)
-        lines.extend(
-            _verbatim_lines(
-                change.before or "",
-                f"criterion[{change.criterion_id}].before",
-            )
-        )
-
-    for change in changes.changed:
-        lines.append(f"- **Criterion changed** ({change.criterion_id}) — before:")
-        lines.append(VERBATIM_INTRO)
-        lines.extend(
-            _verbatim_lines(
-                change.before or "",
-                f"criterion[{change.criterion_id}].before",
-            )
-        )
-        lines.append(f"- **Criterion changed** ({change.criterion_id}) — now:")
-        lines.append(VERBATIM_INTRO)
-        lines.extend(
-            _verbatim_lines(
-                change.after or "",
-                f"criterion[{change.criterion_id}].after",
-            )
-        )
-
-    if not (changes.added or changes.removed or changes.changed):
-        lines.append("- **Criteria:** no added, removed or changed criteria.")
-
-    return lines
-
-
 def _record_blocks(store: ProjectStore, preview: ProposalPreview) -> list[str]:
     creations = {creation.record.id: creation for creation in preview.record_creations}
     revisions = {revision.record_id: revision for revision in preview.record_revisions}
@@ -462,6 +553,7 @@ def _record_blocks(store: ProjectStore, preview: ProposalPreview) -> list[str]:
         record = revision.proposed
         block = [
             f"### {_kind_word(record)} — {_value(record.title, 'record.title')}",
+            f"- **Record:** {revision.record_id}",
             f"- **Revision:** {revision.expected_revision} → {revision.proposed_revision}",
         ]
 
@@ -469,30 +561,16 @@ def _record_blocks(store: ProjectStore, preview: ProposalPreview) -> list[str]:
             problem = revision.problem or "unknown reason"
             block.extend(
                 _wrap_text_bullet(
-                    "- **Was:** previous revision was not available (",
+                    "- **Previous revision:** not available (",
                     f"{problem}).",
                     "record.revision",
                 )
             )
+            block.extend(_record_field_lines(revision.proposed))
         else:
-            block.append("- **Was:**")
-            block.extend(_record_field_lines(revision.current))
-
-        block.append("- **Now:**")
-        block.extend(_record_field_lines(revision.proposed))
-
-        if isinstance(revision.proposed, Behavior):
-            block.extend(_criterion_change_lines(revision))
-
-        for change in revision.field_changes:
-            before = change.before if change.before is not None else "none"
-            after = change.after if change.after is not None else "none"
-            block.append(
-                _short_bullet(
-                    f'**Changed:** {change.field}: "{before}" → "{after}"',
-                    f"field_changes[{change.field}]",
-                )
-            )
+            block.extend(_revision_field_lines(revision))
+            if isinstance(revision.proposed, Behavior):
+                block.extend(_criterion_lines(revision))
 
         blocks.append(block)
 
@@ -602,12 +680,18 @@ def _readiness(preview: ProposalPreview) -> list[str]:
 
 
 def _not_verified() -> list[str]:
-    return [
-        "- This file is not what gets applied: approval applies the recorded revision "
-        "with the digest above.",
-        "- Whether the change is semantically right is your judgement, not Ody's.",
-        "- Validation checks applicability and eligibility, not intent.",
-    ]
+    lines: list[str] = []
+    lines.extend(
+        _wrap_text_bullet(
+            "- ",
+            "This file is not what gets applied: approval applies the recorded revision "
+            "with the digest above.",
+            "not_verified",
+        )
+    )
+    lines.append("- Whether the change is semantically right is your judgement, not Ody's.")
+    lines.append("- Validation checks applicability and eligibility, not intent.")
+    return lines
 
 
 def _validate_document(document: str) -> None:
@@ -617,6 +701,7 @@ def _validate_document(document: str) -> None:
         min_body_lines=PROPOSAL_BRIEF_BODY_BOUNDS.minimum,
         max_body_lines=PROPOSAL_BRIEF_BODY_BOUNDS.maximum,
         verbatim_indent=VERBATIM_INDENT,
+        continuation_indent=WRAPPED_CONTINUATION_INDENT,
     )
     lines = body.splitlines()
     non_blank = [line for line in lines if line.strip()]

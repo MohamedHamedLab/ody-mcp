@@ -136,6 +136,29 @@ def _revision_proposal(project_store, graph, *, after_statement: str | None = No
     return proposal, before, after, criterion, changed_criterion
 
 
+def _statement_revision(project_store):
+    knowledge = KnowledgeStore(project_store)
+    requirement = _new_requirement("Readable diffs", "The first statement.")
+    knowledge.append_revision(requirement, expected_revision=0)
+    after = "The second statement."
+    proposal = draft_proposal(
+        project_store,
+        title="Revise the statement",
+        summary="Only the statement changes.",
+        rationale="Exercise the paired field rendering.",
+        expected_graph_revision=project_store.get_summary().graph_revision,
+        operations=(
+            ReviseRecord(
+                expected_revision=1,
+                record=requirement.model_copy(
+                    update={"revision": 2, "statement": after},
+                ),
+            ),
+        ),
+    )
+    return proposal, requirement, after
+
+
 def _relationship_proposal(project_store, graph):
     knowledge = KnowledgeStore(project_store)
     relationships = RelationshipStore(project_store)
@@ -294,16 +317,159 @@ def test_the_relationships_section_is_omitted_when_there_are_none(project_store,
     assert "## Relationships" not in document
 
 
-def test_a_revision_shows_the_was_and_now_record_text(project_store, graph):
-    proposal, before, after, _, _ = _revision_proposal(project_store, graph)
+def test_a_statement_only_revision_pairs_the_changed_field_once(project_store):
+    proposal, requirement, after = _statement_revision(project_store)
+
+    document = render_proposal_document(project_store, proposal.proposal_id, 1, generated=_FIXED)
+    lines = document.splitlines()
+
+    assert document.count("- **Statement was:**") == 1
+    assert document.count("- **Statement now:**") == 1
+    was_index = [index for index, line in enumerate(lines) if line == "- **Statement was:**"]
+    now_index = [index for index, line in enumerate(lines) if line == "- **Statement now:**"]
+    assert len(was_index) == 1 and len(now_index) == 1
+    assert lines[was_index[0] + 1] == VERBATIM_INTRO
+    assert lines[was_index[0] + 2] == VERBATIM_INDENT + requirement.statement
+    assert lines[now_index[0] + 1] == VERBATIM_INTRO
+    assert lines[now_index[0] + 2] == VERBATIM_INDENT + after
+
+    assert document.count(requirement.statement) == 1
+    assert document.count(after) == 1
+
+    unchanged = [line for line in lines if line.startswith("- **Unchanged:**")]
+    assert len(unchanged) == 1
+    named = unchanged[0].lower()
+    assert "kind" in named
+    assert "rationale" in named
+    assert "title" in named
+    assert "statement" not in named
+
+
+def test_a_criteria_only_revision_has_no_statement_pair(project_store):
+    knowledge = KnowledgeStore(project_store)
+    keep = AcceptanceCriterion(id=uuid4(), statement="Kept criterion.")
+    change = AcceptanceCriterion(id=uuid4(), statement="Criterion before.")
+    behavior = Behavior(
+        id=uuid4(),
+        revision=1,
+        title="Criteria only",
+        statement="The statement is unchanged.",
+        acceptance_criteria=(keep, change),
+    )
+    knowledge.append_revision(behavior, expected_revision=0)
+
+    revised = behavior.model_copy(
+        update={
+            "revision": 2,
+            "acceptance_criteria": (
+                keep,
+                change.model_copy(update={"statement": "Criterion after."}),
+            ),
+        }
+    )
+    proposal = draft_proposal(
+        project_store,
+        title="Change one criterion",
+        summary="Only one criterion changes.",
+        rationale="Exercise the criteria-only rendering.",
+        expected_graph_revision=project_store.get_summary().graph_revision,
+        operations=(ReviseRecord(expected_revision=1, record=revised),),
+    )
+
+    document = render_proposal_document(project_store, proposal.proposal_id, 1, generated=_FIXED)
+    lines = document.splitlines()
+
+    assert "- **Statement was:**" not in document
+    assert "- **Statement now:**" not in document
+
+    unchanged = [line for line in lines if line.startswith("- **Unchanged:**")]
+    assert len(unchanged) == 1
+    assert "statement" in unchanged[0].lower()
+
+    assert document.count("Criterion before.") == 1
+    assert document.count("Criterion after.") == 1
+    assert f"- **Criterion 2 was** ({change.id}):" in document
+    assert f"- **Criterion 2 now** ({change.id}):" in document
+
+
+def test_each_changed_value_is_printed_exactly_once(project_store, graph):
+    proposal, before, after, criterion, changed_criterion = _revision_proposal(project_store, graph)
 
     document = render_proposal_document(project_store, proposal.proposal_id, 1, generated=_FIXED)
 
-    assert "- **Was:**" in document
-    assert "- **Now:**" in document
-    assert "- **Revision:** 1 → 2" in document
-    assert before in document
-    assert after in document
+    assert document.count(before) == 1
+    assert document.count(after) == 1
+    assert document.count(criterion.statement) == 1
+    assert document.count(changed_criterion.statement) == 1
+    assert "- **Statement was:**" in document
+    assert "- **Statement now:**" in document
+
+
+def test_no_line_repeats_the_bullet_prefix(project_store, graph):
+    proposal, _, _, _, _ = _revision_proposal(project_store, graph)
+
+    document = render_proposal_document(project_store, proposal.proposal_id, 1, generated=_FIXED)
+
+    offenders = [line for line in document.splitlines() if line.startswith("  - ")]
+    assert offenders == []
+
+
+def test_the_change_summary_names_the_change_without_quoting_it(project_store, graph):
+    proposal, before, after, _, _ = _revision_proposal(project_store, graph)
+
+    document = render_proposal_document(
+        store=project_store,
+        proposal_id=proposal.proposal_id,
+        revision=1,
+        generated=_FIXED,
+    )
+
+    section = _section_text(document, "## What this changes")
+    assert '- Revise requirement "Business information accuracy": statement changed.' in document
+    assert 'Revise behavior "Correct discovered informati' in section
+    assert "criteria changed (0 added, 0 removed, 1 changed)." in section
+    assert "statement changed from" not in document
+    assert before not in section
+    assert after not in section
+
+
+def test_operation_rendering_agrees_with_the_cli_preview(project_store, graph, monkeypatch, capsys):
+    proposal, _, _, _, _ = _revision_proposal(project_store, graph)
+    document = render_proposal_document(project_store, proposal.proposal_id, 1, generated=_FIXED)
+    preview = preview_proposal(project_store, proposal.proposal_id, 1)
+
+    monkeypatch.setattr("ody_mcp.cli._is_interactive_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+
+    main(
+        [
+            "approve",
+            "--state",
+            str(project_store.database_path),
+            "--proposal",
+            str(proposal.proposal_id),
+            "--revision",
+            "1",
+            "--approver",
+            "Owner",
+        ]
+    )
+
+    printed = capsys.readouterr().out
+    assert len(preview.record_revisions) == 2
+    assert document.count("- Revise ") == 2
+    assert len([line for line in document.splitlines() if line.startswith("### ")]) == 2
+
+    for revision in preview.record_revisions:
+        identity = str(revision.record_id)
+        assert identity in document
+        assert identity in printed
+        assert (
+            f"- {identity}: revision "
+            f"{revision.expected_revision} -> {revision.proposed_revision}" in printed
+        )
+
+    assert "Field changes:" in printed
 
 
 def test_criteria_added_removed_and_changed_each_render(project_store, graph):
@@ -341,15 +507,30 @@ def test_criteria_added_removed_and_changed_each_render(project_store, graph):
     )
 
     document = render_proposal_document(project_store, proposal.proposal_id, 1, generated=_FIXED)
+    lines = document.splitlines()
 
+    assert f"- **Criterion 1** ({keep.id}):" in document
+    assert f"- **Criterion 2 was** ({change.id}):" in document
+    assert f"- **Criterion 2 now** ({change.id}):" in document
     assert f"- **Criterion added** ({added.id}):" in document
-    assert "A newly added criterion." in document
     assert f"- **Criterion removed** ({remove.id}):" in document
-    assert "Criterion to remove." in document
-    assert f"- **Criterion changed** ({change.id}) — before:" in document
-    assert "Criterion to change." in document
-    assert f"- **Criterion changed** ({change.id}) — now:" in document
-    assert "The changed criterion meaning." in document
+    assert "- **Criterion changed**" not in document
+
+    assert document.count("Kept criterion.") == 1
+    assert document.count("Criterion to change.") == 1
+    assert document.count("The changed criterion meaning.") == 1
+    assert document.count("A newly added criterion.") == 1
+    assert document.count("Criterion to remove.") == 1
+
+    ordered_labels = [
+        f"- **Criterion 1** ({keep.id}):",
+        f"- **Criterion 2 was** ({change.id}):",
+        f"- **Criterion 2 now** ({change.id}):",
+        f"- **Criterion added** ({added.id}):",
+        f"- **Criterion removed** ({remove.id}):",
+    ]
+    positions = [lines.index(label) for label in ordered_labels]
+    assert positions == sorted(positions)
 
 
 def test_decision_options_render_with_exactly_one_selected(project_store):
@@ -433,34 +614,6 @@ def test_non_eligible_proposal_shows_the_blocking_validation_codes(project_store
     assert "- The validation reported no specific issue" not in document
 
 
-def test_operation_rendering_agrees_with_the_cli_preview(project_store, graph, monkeypatch, capsys):
-    proposal, before, after, _, _ = _revision_proposal(project_store, graph)
-    document = render_proposal_document(project_store, proposal.proposal_id, 1, generated=_FIXED)
-
-    monkeypatch.setattr("ody_mcp.cli._is_interactive_terminal", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
-
-    main(
-        [
-            "approve",
-            "--state",
-            str(project_store.database_path),
-            "--proposal",
-            str(proposal.proposal_id),
-            "--revision",
-            "1",
-            "--approver",
-            "Owner",
-        ]
-    )
-
-    printed = capsys.readouterr().out
-    assert before in document and before in printed
-    assert after in document and after in printed
-    assert "statement changes from" in document
-    assert "Field changes:" in printed
-
-
 def test_verbatim_statement_of_about_six_hundred_characters_round_trips(project_store, graph):
     assert 500 <= len(_LONG_STATEMENT) <= 700
     proposal, _, _, _, _ = _revision_proposal(
@@ -472,10 +625,11 @@ def test_verbatim_statement_of_about_six_hundred_characters_round_trips(project_
     document = render_proposal_document(project_store, proposal.proposal_id, 1, generated=_FIXED)
 
     lines = document.splitlines()
-    now_index = next(index for index, line in enumerate(lines) if line == "- **Now:**")
-    statement_index = next(
-        index for index in range(now_index, len(lines)) if lines[index] == "- **Statement:**"
-    )
+    statement_matches = [
+        index for index, line in enumerate(lines) if line == "- **Statement now:**"
+    ]
+    assert len(statement_matches) == 1
+    statement_index = statement_matches[0]
     assert lines[statement_index + 1] == VERBATIM_INTRO
     chunks: list[str] = []
     index = statement_index + 2

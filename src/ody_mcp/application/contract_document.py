@@ -14,7 +14,8 @@ the four-space indent, and joins the chunks with exactly one space, so
 re-joining the chunks reproduces the stored value character for character. An
 unbreakable run too long to fit in 100 characters raises
 ``ContractDocumentError`` naming the field instead of cutting it. Composed prose
-keeps the two-line limit.
+keeps the two-line limit; a wrapped message continues under the text start
+rather than repeating the bullet marker.
 
 Format rules: no tables, no line over 100 characters, exactly one trailing
 newline, and a body between 20 and 140 lines. Reading the front matter needs no
@@ -38,6 +39,7 @@ from .generated_markdown import (
     MAX_LINE_LENGTH,
     VERBATIM_INDENT,
     VERBATIM_INTRO,
+    WRAPPED_CONTINUATION_INDENT,
     GeneratedMarkdownError,
     shorten_single_line,
     single_line_value,
@@ -167,7 +169,7 @@ def _short_bullet(text: str, field: str) -> str:
 
 
 def _wrap_text_bullet(prefix: str, text: str, field: str) -> list[str]:
-    """Wrap a composed bullet without losing any word, using continuation bullets."""
+    """Wrap a composed bullet without losing any word over indented continuations."""
     checked = _value(text, field)
     if len(prefix) + len(checked) <= MAX_LINE_LENGTH:
         return [prefix + checked]
@@ -193,7 +195,7 @@ def _wrap_text_bullet(prefix: str, text: str, field: str) -> list[str]:
             )
         lines.append(current_prefix + remaining[:cut].rstrip())
         remaining = remaining[cut:].lstrip()
-        current_prefix = "  - "
+        current_prefix = " " * len(prefix)
 
     return lines
 
@@ -333,7 +335,12 @@ def _scope_bullets(contract) -> list[str]:
 
     scope = contract.scope
     allowed = ", ".join(scope.allowed_paths) or "none recorded"
-    prohibited = ", ".join(scope.prohibited_paths) or "none recorded"
+    if scope.prohibited_paths:
+        prohibited = (
+            ", ".join(scope.prohibited_paths) + ", and anything not listed under May change."
+        )
+    else:
+        prohibited = "anything not listed under May change."
     baseline = scope.baseline_commit or "not recorded"
 
     lines: list[str] = []
@@ -404,6 +411,7 @@ def _validate_document(document: str) -> None:
         min_body_lines=CONTRACT_BRIEF_BODY_BOUNDS.minimum,
         max_body_lines=CONTRACT_BRIEF_BODY_BOUNDS.maximum,
         verbatim_indent=VERBATIM_INDENT,
+        continuation_indent=WRAPPED_CONTINUATION_INDENT,
     )
     lines = body.splitlines()
     non_blank = [line for line in lines if line.strip()]
