@@ -484,6 +484,64 @@ def test_plan_criterion_id_and_proves_are_canonical_uuids(project_store, applied
     assert function.proves == str(criterion)
 
 
+@pytest.mark.parametrize("character", ["\n", "\r", "\t", "\x00", "\x1b", "\x9b"])
+def test_plan_text_rejects_control_characters_at_plan_creation(
+    project_store, applied, repository, character
+):
+    contract = _contract(project_store, applied, repository)
+    base = plan(contract).model_dump(mode="json")
+    injected = f"before{character}after"
+
+    with pytest.raises(ValidationError) as raised:
+        ImplementationPlan(**{**base, "exclusions": (injected,)})
+    message = str(raised.value)
+    assert "exclusions" in message
+    assert "control" in message or "tab" in message
+
+    responsibilities = [dict(item) for item in base["responsibilities"]]
+    responsibilities[0]["name"] = injected
+    with pytest.raises(ValidationError) as raised:
+        ImplementationPlan(**{**base, "responsibilities": tuple(responsibilities)})
+    message = str(raised.value)
+    assert "name" in message
+    assert "control" in message or "tab" in message
+
+    assert _checkpoint_rows(project_store) == []
+
+
+def test_a_named_check_round_trips_and_the_schema_stays_eighteen(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    base = plan(contract)
+    named = base.checks[0].model_copy(update={"name": "Preserves provenance"})
+    submitted = base.model_copy(update={"checks": (named,)})
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        schema_before = connection.execute(
+            "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
+        ).fetchall()
+
+    checkpoint = _start(project_store, contract, plan_value=submitted)
+
+    assert CURRENT_SCHEMA_VERSION == 18
+    stored = get_implementation_checkpoint(project_store, checkpoint.id).checkpoint
+    assert stored.plan == submitted
+    assert stored.plan.checks[0].name == "Preserves provenance"
+    assert _checkpoint_rows(project_store)[0]["plan"] == canonical_plan_json(submitted)
+
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        schema_after = connection.execute(
+            "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
+        ).fetchall()
+        version = connection.execute(
+            "SELECT value FROM metadata WHERE key = 'schema_version'"
+        ).fetchone()[0]
+    assert version == 18
+    assert schema_after == schema_before
+
+
 def test_start_refuses_empty_files_or_checks_for_behavior_implementation(
     project_store, applied, repository
 ):

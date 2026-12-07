@@ -986,11 +986,20 @@ brief is derived output, not source: `.ody/checkpoints/` is gitignored, and so
 are the derived `.ody/reports/`, `.ody/status.md` and `.ody/traceability.md`
 paths. `.ody/` is not ignored wholesale, so `.ody/proposals/` keeps its existing
 entry and any future intentionally committed `.ody/` content is unaffected.
-The brief's front matter records the sha256 digest of the canonical plan JSON.
-Once a brief exists, `approve-checkpoint --file <path>` refuses to prompt when
-the file's digest no longer matches the stored plan, naming both digests, so
-approval binds to the recorded plan rather than to edited prose. Approving
-without `--file` is unchanged.
+One combined section, `## How it behaves and how we prove it`, prints each
+acceptance check exactly once: its given/when/then, the acceptance criterion it
+proves with the criterion id in parentheses, and the command that runs it.
+Check sub-headings use the check's own name when supplied, otherwise a
+`Check <n>` ordinal, never a bare criterion UUID; an unresolvable criterion is
+reported as `<unresolved criterion>` with its id rather than failing the render.
+Plan text is validated when the plan is created: a newline, tab, or other C0/C1
+control character is rejected, so a plan value cannot fabricate Markdown
+structure in the generated document. The brief's front matter records the
+sha256 digest of the canonical plan JSON. Once a brief exists,
+`approve-checkpoint --file <path>` refuses to prompt when the file's digest no
+longer matches the stored plan, naming both digests, so approval binds to the
+recorded plan rather than to edited prose. Approving without `--file` is
+unchanged.
 
 Checkpoints created before schema 18 record that no structured plan was
 captured. That placeholder is honest, not a fabricated plan, and such a legacy
