@@ -68,7 +68,7 @@ def test_contract_records_execution_scope_and_loads_identically(project_store, a
         baseline_commit=BASELINE,
         allowed_paths=("src/ody_mcp/domain",),
         prohibited_paths=("docs",),
-        exclusions=("src/ody_mcp/generated",),
+        exclusions=("Does not cover the MCP transport.",),
         assumptions=("The owner verifies the commit before authorizing.",),
         open_questions=("Which migration introduces the column?",),
     )
@@ -78,7 +78,7 @@ def test_contract_records_execution_scope_and_loads_identically(project_store, a
     assert contract.scope.baseline_commit == BASELINE
     assert contract.scope.allowed_paths == ("src/ody_mcp/domain",)
     assert contract.scope.prohibited_paths == ("docs",)
-    assert contract.scope.exclusions == ("src/ody_mcp/generated",)
+    assert contract.scope.exclusions == ("Does not cover the MCP transport.",)
 
     report = get_implementation_contract(project_store, contract.id)
 
@@ -148,6 +148,66 @@ def test_paths_are_normalised(project_store, applied):
     )
 
     assert scope.allowed_paths == ("src/a.py", "tests/scope_test.py")
+
+
+def test_exclusions_accept_prose_verbatim_and_round_trip(project_store, applied):
+    statement = "Does not cover /the MCP transport, ../docs, or src\\generated."
+    scope = scope_for(
+        project_store,
+        applied,
+        baseline_commit=BASELINE,
+        allowed_paths=("src",),
+        exclusions=(statement,),
+    )
+
+    assert scope.exclusions == (statement,)
+    contract = authorize_implementation(project_store, scope, "Fixture authorizer")
+    report = get_implementation_contract(project_store, contract.id)
+
+    assert report.contract.scope.exclusions == (statement,)
+    assert list_implementation_contracts(project_store, applied.proposal_id, 20, 0) == [contract]
+
+
+@pytest.mark.parametrize("statement", ["", "   ", "\t\n"])
+def test_blank_exclusions_are_rejected(project_store, applied, statement):
+    with pytest.raises(ValidationError, match="exclusion"):
+        scope_for(
+            project_store,
+            applied,
+            baseline_commit=BASELINE,
+            allowed_paths=("src",),
+            exclusions=(statement,),
+        )
+
+
+def test_exclusions_are_not_normalised(project_store, applied):
+    statement = "  Does  not//cover   src/a.py  and  tests/./b.py  "
+    scope = scope_for(
+        project_store,
+        applied,
+        baseline_commit=BASELINE,
+        allowed_paths=("src",),
+        exclusions=(statement,),
+    )
+
+    assert scope.exclusions == (statement,)
+
+
+def test_refactor_exclusions_without_baseline_are_recorded(project_store, applied):
+    statement = "Does not cover the MCP transport."
+    scope = scope_for(
+        project_store,
+        applied,
+        work_type="refactor",
+        exclusions=(statement,),
+    )
+
+    assert scope.baseline_commit is None
+    contract = authorize_implementation(project_store, scope, "Fixture authorizer")
+    report = get_implementation_contract(project_store, contract.id)
+
+    assert report.contract.scope.exclusions == (statement,)
+    assert report.scope_recorded is True
 
 
 def test_behavior_implementation_with_baseline_requires_an_allowed_path(project_store, applied):
@@ -278,7 +338,7 @@ def test_cli_parser_accepts_execution_scope_flags():
             "--prohibit",
             "docs",
             "--exclude",
-            "vendor",
+            "Does not cover /the MCP transport or ../docs, including src\\generated.",
             "--work-type",
             "refactor",
         ]
@@ -287,7 +347,9 @@ def test_cli_parser_accepts_execution_scope_flags():
     assert args.baseline_commit == BASELINE
     assert args.allow == ["src", "tests"]
     assert args.prohibit == ["docs"]
-    assert args.exclude == ["vendor"]
+    assert args.exclude == [
+        "Does not cover /the MCP transport or ../docs, including src\\generated."
+    ]
     assert args.work_type == "refactor"
 
 

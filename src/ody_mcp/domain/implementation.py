@@ -87,10 +87,21 @@ class ImplementationScope(BaseModel):
     open_questions: tuple[str, ...] = ()
     work_type: WorkType = DEFAULT_WORK_TYPE
 
-    @field_validator("allowed_paths", "prohibited_paths", "exclusions")
+    @field_validator("allowed_paths", "prohibited_paths")
     @classmethod
     def _validate_paths(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return _normalise_paths(tuple(value))
+
+    @field_validator("exclusions")
+    @classmethod
+    def _validate_exclusions(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for statement in value:
+            if not isinstance(statement, str) or not statement.strip():
+                raise ImplementationScopeArgumentError(
+                    "Exclusion statements must be non-empty strings."
+                )
+
+        return tuple(value)
 
     @model_validator(mode="after")
     def _validate_scope(self):
