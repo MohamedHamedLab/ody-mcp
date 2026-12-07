@@ -39,6 +39,10 @@ from ody_mcp.application.implementation_checkpoints import (
     attach_implementation_candidate,
     record_implementation_checkpoint_update,
 )
+from ody_mcp.application.implementation_reviews import (
+    record_implementation_review,
+    record_review_finding,
+)
 from ody_mcp.application.project_status import (
     ProjectStatusError,
     render_project_status,
@@ -67,6 +71,7 @@ _CHECKPOINT_HEADINGS = [
     "## Results against the plan",
     "## Scope",
     "## What is still open",
+    "## Review",
     "## What this does not prove",
 ]
 _STATUS_HEADINGS = [
@@ -323,6 +328,51 @@ def test_checkpoint_report_without_a_candidate_says_so_everywhere(no_candidate, 
     assert _headings(document) == _CHECKPOINT_HEADINGS
 
 
+def test_checkpoint_report_review_section_without_a_candidate(no_candidate, project_store):
+    document = render_checkpoint_report_for(
+        project_store, no_candidate.checkpoint.id, generated=_FIXED
+    )
+
+    review = _section(document, "## Review")
+    assert review.strip() == "- No candidate is attached, so no review can be reported."
+
+
+def test_checkpoint_report_review_section_without_a_review(reported, project_store):
+    document = render_checkpoint_report_for(project_store, reported.checkpoint.id, generated=_FIXED)
+
+    review = _section(document, "## Review")
+    assert f"- No review is recorded for candidate {reported.commit}." in review
+
+
+def test_checkpoint_report_review_section_lists_findings(reported, project_store):
+    review = record_implementation_review(
+        project_store,
+        reported.candidate.id,
+        "correctness",
+        "Reviewer",
+        "Reviewed the candidate.",
+    )
+    record_review_finding(
+        project_store,
+        review.id,
+        "critical",
+        True,
+        "file",
+        "src/api/x.py",
+        "The error path is not covered.",
+        "Errors are reported.",
+        "Errors are swallowed.",
+        None,
+        (),
+        "Reviewer",
+    )
+
+    document = render_checkpoint_report_for(project_store, reported.checkpoint.id, generated=_FIXED)
+    section = _section(document, "## Review")
+
+    assert "- critical, blocking, open: The error path is not covered." in section
+
+
 def test_checkpoint_report_status_and_scope_are_derived_without_writes(reported, project_store):
     before = project_store.get_summary().graph_revision
 
@@ -391,7 +441,7 @@ def test_project_status_names_the_unimplemented_capabilities(project_store, appl
     document = render_project_status_for(project_store, generated=_FIXED)
     not_implemented = _section(document, "## Not yet implemented")
 
-    assert "Review findings" in not_implemented
+    assert "Review findings" not in not_implemented
     assert "Owner acceptance" in not_implemented
     assert "Drift" in not_implemented
 
@@ -676,6 +726,8 @@ def test_rendering_all_three_documents_changes_no_state(reported, project_store)
         "implementation_checkpoints",
         "implementation_checkpoint_events",
         "implementation_candidates",
+        "implementation_reviews",
+        "implementation_findings",
     )
 
     def snapshot():

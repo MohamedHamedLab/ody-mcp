@@ -195,7 +195,7 @@ def _wrap_text_bullet(prefix: str, text: str, field: str) -> list[str]:
             )
         lines.append(current_prefix + remaining[:cut].rstrip())
         remaining = remaining[cut:].lstrip()
-        current_prefix = " " * len(prefix)
+        current_prefix = "  "
 
     return lines
 

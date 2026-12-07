@@ -328,7 +328,9 @@ def render_checkpoint_brief(
             _value(path, "contract.scope.prohibited_paths")
             for path in contract.scope.prohibited_paths
         )
-        or "Anything outside the allowed paths."
+        + ", and anything not listed under May change."
+        if contract.scope.prohibited_paths
+        else "anything not listed under May change."
     )
     blocks.append(
         [

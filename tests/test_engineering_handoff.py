@@ -16,7 +16,9 @@ from test_scope_check import _commit, _git, _head, _write, scope_contract
 
 from ody_mcp.application.engineering_handoff import (
     MAX_HANDOFF_EVENTS,
+    MAX_HANDOFF_OPEN_FINDINGS,
     MAX_HANDOFF_RECORDS,
+    MAX_HANDOFF_REVIEWS,
     get_engineering_handoff,
 )
 from ody_mcp.application.implementation_candidates import (
@@ -37,6 +39,11 @@ from ody_mcp.application.implementation_contract_authorization import (
     preview_contract_revision_authorization,
 )
 from ody_mcp.application.implementation_contracts import get_implementation_contract
+from ody_mcp.application.implementation_reviews import (
+    record_implementation_review,
+    record_review_finding,
+    update_review_finding,
+)
 from ody_mcp.application.proposal_drafting import draft_proposal
 from ody_mcp.domain.checkpoints import (
     ImplementationPlan,
@@ -242,7 +249,7 @@ def test_full_lifecycle_populates_every_section(project_store, lifecycle):
 
     assert handoff.project.name == "Handoff Project"
     assert handoff.project.graph_revision >= 1
-    assert handoff.project.schema_version == 18
+    assert handoff.project.schema_version == 19
     assert handoff.project.schema_status == "current"
     assert handoff.project.ody_version
 
@@ -297,8 +304,9 @@ def test_full_lifecycle_populates_every_section(project_store, lifecycle):
     assert handoff.verification.records[0].status == "verified"
     assert handoff.verification.records[0].uncovered_criterion_ids == ()
 
+    assert handoff.review.required is True
     assert handoff.review.available is False
-    assert "Phase 6" in handoff.review.statement
+    assert "no review is recorded" in handoff.review.statement.lower()
     assert handoff.acceptance.available is False
     assert "Phase 7" in handoff.acceptance.statement
 
@@ -360,7 +368,9 @@ def test_no_contract_returns_project_and_named_empty_sections(project_store):
     assert handoff.verification.statement is not None
     assert handoff.blockers.statement is not None
 
+    assert handoff.review.required is False
     assert handoff.review.available is False
+    assert "no candidate" in handoff.review.statement.lower()
     assert handoff.acceptance.available is False
     assert _action(handoff, "draft_proposal").available is True
     assert _action(handoff, "request_owner_acceptance").available is False
@@ -511,6 +521,97 @@ def test_checkpoint_events_are_bounded_to_the_most_recent(project_store, applied
         range(25 - MAX_HANDOFF_EVENTS + 1, 26)
     )
     assert handoff.checkpoint.events[-1].body == "Step 25."
+
+
+def test_reviews_are_bounded_and_report_counts_and_omissions(project_store, lifecycle):
+    reviews = [
+        record_implementation_review(
+            project_store,
+            lifecycle.candidate.id,
+            "correctness",
+            f"Reviewer {index}",
+            "Reviewed the candidate.",
+        )
+        for index in range(MAX_HANDOFF_REVIEWS + 1)
+    ]
+    findings = [
+        record_review_finding(
+            project_store,
+            review.id,
+            "high",
+            index != 0,
+            "file",
+            f"src/api/f{index}.py",
+            f"Finding {index}.",
+            "Expected.",
+            "Actual.",
+            None,
+            (),
+            "Reviewer",
+        )
+        for index, review in enumerate(reviews)
+    ]
+
+    handoff = get_engineering_handoff(project_store, lifecycle.contract.id)
+
+    assert handoff.review.required is True
+    assert handoff.review.available is True
+    assert handoff.review.statement is None
+    assert len(handoff.review.reviews) == MAX_HANDOFF_REVIEWS
+    assert handoff.review.omitted_review_count == 1
+    assert handoff.review.finding_count == len(findings)
+    assert handoff.review.blocking_finding_count == len(findings) - 1
+    assert len(handoff.review.open_findings) == MAX_HANDOFF_OPEN_FINDINGS
+    assert handoff.review.omitted_open_finding_count == (len(findings) - MAX_HANDOFF_OPEN_FINDINGS)
+    assert any(finding.blocking is False for finding in handoff.review.open_findings)
+
+
+def test_handoff_lists_non_blocking_findings_but_counts_only_active_blocking(
+    project_store, lifecycle
+):
+    review = record_implementation_review(
+        project_store,
+        lifecycle.candidate.id,
+        "correctness",
+        "Reviewer",
+        "Reviewed the candidate.",
+    )
+    blocking = record_review_finding(
+        project_store,
+        review.id,
+        "high",
+        True,
+        "file",
+        "src/api/x.py",
+        "The error path is not covered.",
+        "Errors are reported.",
+        "Errors are swallowed.",
+        None,
+        (),
+        "Reviewer",
+    )
+    non_blocking = record_review_finding(
+        project_store,
+        review.id,
+        "low",
+        False,
+        "file",
+        "src/api/y.py",
+        "A minor naming issue.",
+        "Names are clear.",
+        "Names are unclear.",
+        None,
+        (),
+        "Reviewer",
+    )
+    update_review_finding(project_store, blocking.id, "propose_resolution", "Proposer")
+    update_review_finding(project_store, blocking.id, "resolve", "Closer")
+
+    handoff = get_engineering_handoff(project_store, lifecycle.contract.id)
+
+    assert handoff.review.finding_count == 2
+    assert handoff.review.blocking_finding_count == 0
+    assert [finding.finding_id for finding in handoff.review.open_findings] == [non_blocking.id]
 
 
 # Checkpoint revision scoping ---------------------------------------------------
@@ -690,6 +791,6 @@ async def test_handoff_tool_is_registered(project_store, lifecycle):
 
     names = {tool.name for tool in tools.tools}
     assert "get_engineering_handoff" in names
-    assert len(tools.tools) == 36
+    assert len(tools.tools) == 41
     assert not called.is_error
     assert called.structured_content["contract"]["revision"] == 1

@@ -5,8 +5,9 @@ and reports what it omitted. Freshness, validation and verification are derived
 with the same helpers the individual read tools use; nothing is recomputed here
 in a second, divergent way and nothing is written.
 
-Review findings do not exist in this release (Phase 6) and no owner acceptance
-record exists yet (Phase 7). Both are named as absent instead of being omitted.
+Review findings and their resolution lifecycle are recorded in this release
+(Phase 6); no owner acceptance record exists yet (Phase 7). Acceptance is named
+as absent instead of being omitted.
 """
 
 import sqlite3
@@ -22,6 +23,7 @@ from ..domain.checkpoints import (
 )
 from ..domain.implementation import ContractRevisionState, WorkType
 from ..domain.knowledge import Behavior, RecordKind
+from ..domain.reviews import OPEN_FINDING_STATUSES, ImplementationFinding
 from ..implementation_store import (
     load_contract_document,
     load_contract_revision_status,
@@ -42,6 +44,11 @@ from .implementation_contract_validation import (
     ContractIssueSeverity,
     validate_implementation_contract_at_connection,
 )
+from .implementation_reviews import (
+    is_blocking_finding,
+    load_findings_for_candidate,
+    load_reviews_for_candidate,
+)
 from .verification_status import (
     VerificationStatus,
     aggregate_status,
@@ -52,6 +59,8 @@ MAX_HANDOFF_RECORDS = 25
 MAX_HANDOFF_EVENTS = 10
 MAX_HANDOFF_PATHS = 25
 MAX_HANDOFF_ACTIONS = 8
+MAX_HANDOFF_REVIEWS = 10
+MAX_HANDOFF_OPEN_FINDINGS = 10
 
 _FEATURE = "Engineering handoff"
 _MINIMUM_SCHEMA = 17
@@ -177,6 +186,39 @@ class HandoffAbsentSection(BaseModel):
     statement: str
 
 
+class HandoffReviewEntry(BaseModel):
+    review_id: UUID
+    review_type: str
+    reviewer: str
+    reviewed_at: datetime
+    finding_count: int = 0
+    blocking_finding_count: int = 0
+
+
+class HandoffReviewFinding(BaseModel):
+    finding_id: UUID
+    review_id: UUID
+    severity: str
+    blocking: bool
+    status: str
+    subject_kind: str
+    subject_ref: str
+    description: str
+
+
+class HandoffReview(BaseModel):
+    required: bool = False
+    available: bool = False
+    statement: str | None = None
+    candidate_id: UUID | None = None
+    reviews: tuple[HandoffReviewEntry, ...] = ()
+    omitted_review_count: int = 0
+    finding_count: int = 0
+    blocking_finding_count: int = 0
+    open_findings: tuple[HandoffReviewFinding, ...] = ()
+    omitted_open_finding_count: int = 0
+
+
 class HandoffBlocker(BaseModel):
     source: str
     code: str
@@ -203,16 +245,17 @@ class EngineeringHandoff(BaseModel):
     checkpoint: HandoffCheckpoint
     candidate: HandoffCandidate
     verification: HandoffVerification
-    review: HandoffAbsentSection
+    review: HandoffReview
     acceptance: HandoffAbsentSection
     blockers: HandoffBlockers
     next_actions: tuple[HandoffNextAction, ...] = ()
     no_contract_statement: str | None = None
 
 
-REVIEW_ABSENT = HandoffAbsentSection(
+REVIEW_NO_CANDIDATE = HandoffReview(
+    required=False,
     available=False,
-    statement="Review findings do not exist in this release (Phase 6).",
+    statement="No candidate exists, so no review can be recorded.",
 )
 ACCEPTANCE_ABSENT = HandoffAbsentSection(
     available=False,
@@ -634,6 +677,86 @@ def _verification_section(
     )
 
 
+def _review_section(
+    connection: sqlite3.Connection,
+    schema_version: int,
+    candidate_row: sqlite3.Row | None,
+) -> HandoffReview:
+    if candidate_row is None:
+        return REVIEW_NO_CANDIDATE
+
+    candidate_id = UUID(candidate_row["id"])
+    if schema_version < 19:
+        return HandoffReview(
+            required=True,
+            available=False,
+            candidate_id=candidate_id,
+            statement=(
+                "Reviews require schema 19; run ody-mcp migrate to record or read "
+                "reviews for this candidate."
+            ),
+        )
+
+    reviews = load_reviews_for_candidate(connection, candidate_id)
+    if not reviews:
+        commit = candidate_row["candidate_commit"]
+        return HandoffReview(
+            required=True,
+            available=False,
+            candidate_id=candidate_id,
+            statement=(
+                f"A candidate exists for commit {commit}, but no review is recorded for its commit."
+            ),
+        )
+
+    findings = load_findings_for_candidate(connection, candidate_id)
+    by_review: dict[UUID, list[ImplementationFinding]] = {}
+    for finding in findings:
+        by_review.setdefault(finding.review_id, []).append(finding)
+
+    visible = reviews[:MAX_HANDOFF_REVIEWS]
+    entries = tuple(
+        HandoffReviewEntry(
+            review_id=review.id,
+            review_type=review.review_type,
+            reviewer=review.reviewer,
+            reviewed_at=review.reviewed_at,
+            finding_count=len(by_review.get(review.id, ())),
+            blocking_finding_count=sum(
+                1 for item in by_review.get(review.id, ()) if is_blocking_finding(item)
+            ),
+        )
+        for review in visible
+    )
+
+    open_findings = [item for item in findings if item.status in OPEN_FINDING_STATUSES]
+    visible_open = open_findings[:MAX_HANDOFF_OPEN_FINDINGS]
+
+    return HandoffReview(
+        required=True,
+        available=True,
+        candidate_id=candidate_id,
+        reviews=entries,
+        omitted_review_count=len(reviews) - len(entries),
+        finding_count=len(findings),
+        blocking_finding_count=sum(1 for item in findings if is_blocking_finding(item)),
+        open_findings=tuple(
+            HandoffReviewFinding(
+                finding_id=item.id,
+                review_id=item.review_id,
+                severity=item.severity,
+                blocking=item.blocking,
+                status=item.status,
+                subject_kind=item.subject_kind,
+                subject_ref=item.subject_ref,
+                description=item.description,
+            )
+            for item in visible_open
+        ),
+        omitted_open_finding_count=len(open_findings) - len(visible_open),
+    )
+
+
 def _unresolved_blocker_events(events) -> list[sqlite3.Row]:
     stack: list[sqlite3.Row] = []
     for event in events:
@@ -834,7 +957,7 @@ def _no_contract_bundle(
         checkpoint=HandoffCheckpoint(exists=False, statement=statement),
         candidate=HandoffCandidate(exists=False, statement=statement),
         verification=HandoffVerification(statement=statement),
-        review=REVIEW_ABSENT,
+        review=REVIEW_NO_CANDIDATE,
         acceptance=ACCEPTANCE_ABSENT,
         blockers=HandoffBlockers(statement=statement),
         next_actions=actions,
@@ -858,8 +981,9 @@ def get_engineering_handoff(
 
     The result is an index: record bodies are never included, record and event
     lists are bounded with explicit omitted counts, and every empty section
-    states why it is empty. Review findings (Phase 6) and owner acceptance
-    (Phase 7) do not exist in this release and are reported as named absences.
+    states why it is empty. Reviews are reported for the selected candidate with
+    their active blocking findings; owner acceptance (Phase 7) does not exist in
+    this release and is reported as a named absence.
     """
 
     with store.connect(require_schema=True) as connection:
@@ -913,6 +1037,7 @@ def get_engineering_handoff(
             checkpoint_row,
         )
         verification = _verification_section(connection, contract, candidate_row)
+        review = _review_section(connection, schema_version, candidate_row)
         blockers = _blockers_section(
             connection,
             contract,
@@ -937,7 +1062,7 @@ def get_engineering_handoff(
         checkpoint=checkpoint_section,
         candidate=candidate_section,
         verification=verification,
-        review=REVIEW_ABSENT,
+        review=review,
         acceptance=ACCEPTANCE_ABSENT,
         blockers=blockers,
         next_actions=next_actions,

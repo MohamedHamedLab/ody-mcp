@@ -391,12 +391,12 @@ def test_genuine_v17_database_gets_an_honest_legacy_plan_and_keeps_every_row(tmp
     assert columns.isdisjoint({"plan", "approved_by", "approved_at"})
 
     store = ProjectStore(database)
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 18
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 19
 
     after = _snapshot(database)
 
     with sqlite3.connect(database) as connection:
-        assert get_schema_version(connection) == 18
+        assert get_schema_version(connection) == 19
         columns = {
             row[1] for row in connection.execute("PRAGMA table_info(implementation_checkpoints)")
         }
@@ -418,5 +418,5 @@ def test_genuine_v17_database_gets_an_honest_legacy_plan_and_keeps_every_row(tmp
     assert after["graph_revision"] == manifest["graph_revision"]
 
     # A second migration is a no-op and every snapshot stays identical.
-    assert store.migrate_schema() == 18
+    assert store.migrate_schema() == 19
     assert _snapshot(database) == after
