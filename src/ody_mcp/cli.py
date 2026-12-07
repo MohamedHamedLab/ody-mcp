@@ -145,8 +145,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Print the engineering handoff bundle as JSON: project identity, "
             "bounded approved context, contract freshness and validation, the "
-            "active checkpoint, the candidate, derived verification, blockers, "
-            "named absences and available next actions. Read-only; no prompt."
+            "active checkpoint, the candidate, derived verification, reviews for "
+            "the candidate, blockers, the named absence of owner acceptance, and "
+            "available next actions. Read-only; no prompt."
         ),
     )
     handoff_parser.add_argument("--state", type=Path, required=True)

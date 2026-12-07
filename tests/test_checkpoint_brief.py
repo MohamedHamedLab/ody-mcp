@@ -22,6 +22,7 @@ from test_implementation_checkpoints import (  # noqa: F401 - fixtures
     project_store,
     repository,
 )
+from test_scope_check import scope_contract
 
 import ody_mcp.application.checkpoint_brief as checkpoint_brief
 from ody_mcp.application.checkpoint_brief import (
@@ -93,6 +94,30 @@ def test_full_plan_renders_every_required_heading_in_order(project_store, applie
     assert headings == _REQUIRED_HEADINGS
     assert "# Checkpoint 1 — Implement corrections" in document
     assert "**Generated file.** Editing it changes nothing. Approval binds to digest " in document
+
+
+def test_authorise_section_uses_the_default_deny_rule(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+
+    document = render_checkpoint_brief_for(project_store, checkpoint.id, generated=_FIXED)
+
+    assert "- **May not change:** anything not listed under May change." in document
+
+
+def test_prohibited_paths_are_listed_with_the_default_deny_rule(project_store, applied, repository):
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        prohibited=("docs/",),
+    )
+    checkpoint = _start(project_store, contract)
+
+    document = render_checkpoint_brief_for(project_store, checkpoint.id, generated=_FIXED)
+
+    assert "- **May not change:** docs/, and anything not listed under May change." in document
 
 
 def test_no_body_line_starts_with_a_table_pipe_or_is_a_table_separator(

@@ -253,7 +253,7 @@ def _record_field_lines(record) -> list[str]:
     lines: list[str] = []
 
     if isinstance(record, Requirement):
-        lines.append(f"- **Kind:** {record.requirement_kind.value}")
+        lines.append(f"- **kind:** {record.requirement_kind.value}")
         lines.extend(_verbatim_block("Statement", record.statement, "requirement.statement"))
         if record.rationale is None:
             lines.append("- **Rationale:** none recorded.")

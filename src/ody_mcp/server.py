@@ -59,6 +59,21 @@ from .application.implementation_contracts import (
 from .application.implementation_contracts import (
     get_implementation_contract_history as read_implementation_contract_history,
 )
+from .application.implementation_reviews import (
+    get_implementation_review as read_implementation_review,
+)
+from .application.implementation_reviews import (
+    list_review_findings as read_review_findings,
+)
+from .application.implementation_reviews import (
+    record_implementation_review as record_review,
+)
+from .application.implementation_reviews import (
+    record_review_finding as record_finding,
+)
+from .application.implementation_reviews import (
+    update_review_finding as update_finding,
+)
 from .application.proposal_drafting import (
     draft_proposal,
 )
@@ -134,6 +149,14 @@ from .domain.proposals import (
     ProposalStatus,
 )
 from .domain.relationships import StoredRelationship
+from .domain.reviews import (
+    FindingSeverity,
+    FindingSubjectKind,
+    ImplementationFinding,
+    ImplementationReview,
+    ImplementationReviewDetail,
+    ReviewType,
+)
 from .error_mapping import public_failure
 from .evidence_store import EvidenceStore
 from .implementation_store import (
@@ -248,9 +271,10 @@ def build_server(store: ProjectStore) -> MCPServer:
         Assembles project identity, bounded approved context, the selected
         contract with derived freshness and validation, the active checkpoint
         with recent events, the attached or latest candidate, derived
-        verification, blockers, named absences for review and acceptance, and
-        the actions currently available. Lists are bounded and report what they
-        omitted. Nothing is written.
+        verification, the candidate's reviews and active blocking findings,
+        blockers, the named absence of owner acceptance, and the actions
+        currently available. Lists are bounded and report what they omitted.
+        Nothing is written.
         """
         return read_engineering_handoff(store, contract_id)
 
@@ -663,6 +687,115 @@ def build_server(store: ProjectStore) -> MCPServer:
         not as a refusal.
         """
         return read_implementation_candidate(store, candidate_id)
+
+    @_register_tool()
+    def record_implementation_review(
+        candidate_id: UUID,
+        review_type: ReviewType,
+        reviewer: str,
+        notes: str,
+    ) -> ImplementationReview:
+        """Record one review bound to an exact implementation candidate.
+
+        A review binds to one exact candidate and its contract revision and does
+        not transfer to a new candidate. review_type is correctness,
+        architecture, tests, security, maintainability or usability. Recording a
+        review does not authorise acceptance or implementation; it only records
+        that the candidate was reviewed.
+        """
+        return record_review(store, candidate_id, review_type, reviewer, notes)
+
+    @_register_tool()
+    def record_review_finding(
+        review_id: UUID,
+        severity: FindingSeverity,
+        blocking: bool,
+        subject_kind: FindingSubjectKind,
+        subject_ref: str,
+        description: str,
+        expected: str,
+        actual: str,
+        raised_by: str,
+        reproduction: str | None = None,
+        evidence_refs: tuple[UUID, ...] = (),
+    ) -> ImplementationFinding:
+        """Append one finding to a review, assigning the next sequence number.
+
+        Findings are append-only and never deleted. severity is critical, high,
+        medium, low or advisory; subject_kind is record, criterion, file,
+        symbol, evidence or other. A blocking finding still open or with a
+        proposed resolution blocks acceptance readiness. Evidence references are
+        stored as opaque ids; recording a finding is not acceptance.
+        """
+        return record_finding(
+            store,
+            review_id,
+            severity,
+            blocking,
+            subject_kind,
+            subject_ref,
+            description,
+            expected,
+            actual,
+            reproduction,
+            evidence_refs,
+            raised_by,
+        )
+
+    @_register_tool()
+    def update_review_finding(
+        finding_id: UUID,
+        action: str,
+        actor: str,
+        note: str | None = None,
+        reason: str | None = None,
+        scope: str | None = None,
+        until: str | None = None,
+    ) -> ImplementationFinding:
+        """Move one finding through its lifecycle with attribution.
+
+        Allowed actions are propose_resolution, withdraw_resolution, resolve,
+        accept_risk and mark_not_applicable. open can move to
+        resolution_proposed, accepted_risk or not_applicable;
+        resolution_proposed can move to resolved or back to open on withdrawal.
+        resolved, accepted_risk and not_applicable are terminal. A blocking
+        finding cannot be resolved by the person who raised it or proposed its
+        resolution. Names are unauthenticated local input, so that rule is
+        cooperative, not a security boundary. There is no delete or in-place
+        edit action.
+        """
+        return update_finding(
+            store,
+            finding_id,
+            action,
+            actor,
+            note=note,
+            reason=reason,
+            scope=scope,
+            until=until,
+        )
+
+    @_register_tool()
+    def get_implementation_review(review_id: UUID) -> ImplementationReviewDetail:
+        """Read one review with its findings in sequence order.
+
+        Reading never edits the review, a finding or any other row. A review is
+        not owner acceptance and does not authorise implementation.
+        """
+        return read_implementation_review(store, review_id)
+
+    @_register_tool()
+    def list_review_findings(
+        candidate_id: UUID,
+        status: str | None = None,
+    ) -> list[ImplementationFinding]:
+        """List one candidate's findings, optionally filtered by status.
+
+        status is open, resolution_proposed, resolved, accepted_risk or
+        not_applicable. Results are ordered by review time, review id and
+        finding sequence. Findings are append-only and never deleted.
+        """
+        return read_review_findings(store, candidate_id, status)
 
     @_register_tool()
     def start_implementation_checkpoint(

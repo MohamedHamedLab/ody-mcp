@@ -3,7 +3,7 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 18
+CURRENT_SCHEMA_VERSION = 19
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 # Before schema 18 a checkpoint had no plan and no owner approval. The upgrade
@@ -786,6 +786,84 @@ def migrate_v17_to_v18(connection: sqlite3.Connection) -> None:
         connection.execute(sql)
 
 
+def migrate_v18_to_v19(connection: sqlite3.Connection) -> None:
+    # A review binds to one exact implementation candidate; a finding belongs to
+    # one review and moves through a small lifecycle. Neither table is
+    # backfilled: no review or finding existed before schema 19, so existing
+    # databases gain two empty tables. The graph revision is not touched.
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS implementation_reviews (
+            id TEXT PRIMARY KEY NOT NULL,
+            candidate_id TEXT NOT NULL,
+            contract_id TEXT NOT NULL,
+            contract_revision INTEGER NOT NULL CHECK (contract_revision >= 1),
+            review_type TEXT NOT NULL CHECK (
+                review_type IN (
+                    'correctness','architecture','tests','security',
+                    'maintainability','usability'
+                )
+            ),
+            reviewer TEXT NOT NULL,
+            notes TEXT NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            FOREIGN KEY (candidate_id)
+                REFERENCES implementation_candidates(id)
+                ON DELETE RESTRICT
+        )
+    """)
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS implementation_findings (
+            id TEXT PRIMARY KEY NOT NULL,
+            review_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK (sequence >= 1),
+            severity TEXT NOT NULL CHECK (
+                severity IN ('critical','high','medium','low','advisory')
+            ),
+            blocking INTEGER NOT NULL CHECK (blocking IN (0, 1)),
+            status TEXT NOT NULL CHECK (
+                status IN (
+                    'open','resolution_proposed','resolved',
+                    'accepted_risk','not_applicable'
+                )
+            ),
+            subject_kind TEXT NOT NULL CHECK (
+                subject_kind IN ('record','criterion','file','symbol','evidence','other')
+            ),
+            subject_ref TEXT NOT NULL,
+            description TEXT NOT NULL,
+            expected TEXT NOT NULL,
+            actual TEXT NOT NULL,
+            reproduction TEXT,
+            evidence_refs TEXT NOT NULL CHECK (json_valid(evidence_refs)),
+            raised_by TEXT NOT NULL,
+            raised_at TEXT NOT NULL,
+            resolution_proposed_by TEXT,
+            resolution_proposed_at TEXT,
+            resolution_note TEXT,
+            closed_by TEXT,
+            closed_at TEXT,
+            closure_note TEXT,
+            accepted_risk_reason TEXT,
+            accepted_risk_scope TEXT,
+            accepted_risk_until TEXT,
+            UNIQUE (review_id, sequence),
+            FOREIGN KEY (review_id)
+                REFERENCES implementation_reviews(id)
+                ON DELETE RESTRICT
+        )
+    """)
+
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS idx_implementation_reviews_candidate
+        ON implementation_reviews(candidate_id, reviewed_at, id)
+    """)
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS idx_implementation_findings_review
+        ON implementation_findings(review_id, sequence)
+    """)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -804,6 +882,7 @@ MIGRATIONS = {
     15: migrate_v15_to_v16,
     16: migrate_v16_to_v17,
     17: migrate_v17_to_v18,
+    18: migrate_v18_to_v19,
 }
 
 

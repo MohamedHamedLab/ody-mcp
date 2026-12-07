@@ -568,7 +568,7 @@ def test_plan_text_rejects_control_characters_at_plan_creation(
     assert _checkpoint_rows(project_store) == []
 
 
-def test_a_named_check_round_trips_and_the_schema_stays_eighteen(
+def test_a_named_check_round_trips_and_the_schema_stays_nineteen(
     project_store, applied, repository
 ):
     contract = _contract(project_store, applied, repository)
@@ -583,7 +583,7 @@ def test_a_named_check_round_trips_and_the_schema_stays_eighteen(
 
     checkpoint = _start(project_store, contract, plan_value=submitted)
 
-    assert CURRENT_SCHEMA_VERSION == 18
+    assert CURRENT_SCHEMA_VERSION == 19
     stored = get_implementation_checkpoint(project_store, checkpoint.id).checkpoint
     assert stored.plan == submitted
     assert stored.plan.checks[0].name == "Preserves provenance"
@@ -597,7 +597,7 @@ def test_a_named_check_round_trips_and_the_schema_stays_eighteen(
         version = connection.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()[0]
-    assert version == 18
+    assert version == 19
     assert schema_after == schema_before
 
 
@@ -1256,18 +1256,18 @@ def test_no_deletion_path_exists_and_foreign_keys_restrict(project_store, applie
 # Schema -----------------------------------------------------------------------
 
 
-def test_fresh_database_is_schema_eighteen_with_both_checkpoint_tables(tmp_path):
+def test_fresh_database_is_schema_nineteen_with_both_checkpoint_tables(tmp_path):
     repository = tmp_path / "repository"
     repository.mkdir()
     store = ProjectStore(tmp_path / "fresh.sqlite3")
     store.initialize(repository, "Fresh Project")
 
     with sqlite3.connect(store.database_path) as connection:
-        assert CURRENT_SCHEMA_VERSION == 18
+        assert CURRENT_SCHEMA_VERSION == 19
         version = connection.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()[0]
-        assert version == 18
+        assert version == 19
 
         checkpoints = {
             row[1]: row
@@ -1408,14 +1408,14 @@ def test_migration_from_simulated_sixteen_adds_tables_and_keeps_the_graph(tmp_pa
         connection.execute("DROP TABLE implementation_checkpoints")
         connection.execute("UPDATE metadata SET value = 16 WHERE key = 'schema_version'")
 
-    assert store.migrate_schema() == 18
+    assert store.migrate_schema() == 19
 
     with sqlite3.connect(store.database_path) as connection:
         assert (
             connection.execute(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             ).fetchone()[0]
-            == 18
+            == 19
         )
         tables = {
             row[0]
@@ -1433,7 +1433,7 @@ def test_migration_from_simulated_sixteen_adds_tables_and_keeps_the_graph(tmp_pa
         }
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 18
+    assert store.migrate_schema() == 19
     assert store.get_summary().graph_revision == before_graph
 
     with store.connect(require_schema=True) as connection:
@@ -1479,7 +1479,7 @@ async def test_checkpoint_tools_are_registered_and_start_reads_back(
         )
 
     names = {tool.name for tool in tools.tools}
-    assert len(tools.tools) == 36
+    assert len(tools.tools) == 41
     assert {
         "start_implementation_checkpoint",
         "record_implementation_checkpoint_update",

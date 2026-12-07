@@ -551,7 +551,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **36 tools** over local stdio. The server uses the Python
+Ody exposes **41 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -565,7 +565,8 @@ returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
 the `graph_revision`. The capability flags include `request_receipts`,
 `implementation_evidence`, `implementation_contracts`, `contract_revisions`,
 `contract_validation`, `contract_scope_check`, `implementation_candidates`,
-`implementation_checkpoints`, `engineering_handoff`, `proposal_withdrawal`, `unicode_search`,
+`implementation_checkpoints`, `implementation_reviews`, `engineering_handoff`,
+`proposal_withdrawal`, `unicode_search`,
 `approval_preview`, `canonical_record_decoding`, `impact_prioritisation` and
 `public_error_vocabulary`.
 
@@ -577,7 +578,7 @@ or incompatible server. Ody does not perform that comparison itself.
 | Tool | Result |
 | --- | --- |
 | `get_project_summary` | Project identity, version and schema details, capabilities, and graph revision. |
-| `get_engineering_handoff` | The bounded, read-only context a fresh session needs: project, approved context, contract freshness and validation, active checkpoint, candidate, derived verification, blockers, named absences and available next actions. |
+| `get_engineering_handoff` | The bounded, read-only context a fresh session needs: project, approved context, contract freshness and validation, active checkpoint, candidate, derived verification, reviews for the candidate, blockers, named acceptance absence and available next actions. |
 | `get_record` | Latest, exact, or as-of-graph-revision version of an engineering record. |
 | `list_records` | Paginated records with an optional kind filter. |
 | `search_records` | Unicode NFC, case-folded substring search across current record content; no tokenisation, stemming or ranking. |
@@ -592,12 +593,12 @@ or incompatible server. Ody does not perform that comparison itself.
 ### Engineering handoff
 
 `get_engineering_handoff` is the intended way for a new session to start. It
-returns nine sections in one read-only call: project identity and schema
+returns ten sections in one read-only call: project identity and schema
 status; the contract's bounded approved context; the selected contract with
 derived freshness and validation; the active checkpoint with its most recent
 events; the attached or latest candidate; derived verification for the scoped
-behaviours; blockers; named absences for review and acceptance; and the next
-actions that are currently available.
+behaviours; blockers; reviews recorded for the selected candidate; the named
+absence of owner acceptance; and the next actions that are currently available.
 
 The handoff is an **index, not a dump**. It includes record titles, revisions
 and acceptance-criterion ids, never record bodies. Lists are bounded — 25
@@ -605,9 +606,14 @@ scoped records, the last 10 checkpoint events, 25 paths and 8 next actions —
 and every truncation reports how many entries were omitted. Every empty section
 states why it is empty rather than disappearing.
 
-Review findings do not exist in this release (Phase 6), and owner acceptance is
-not recorded (Phase 7); both are reported with `available: false` and an
-explicit statement. Checkpoint completion is not acceptance.
+A candidate makes review required. The handoff lists that candidate's reviews
+(up to 10, with an omitted count), the total finding count, the number of
+blocking findings that are still open or have a proposed resolution, and up to
+10 open findings with an omitted count. Non-blocking open findings are listed
+but never counted as blocking. When a candidate exists but no review is
+recorded, the section says so; when no candidate exists, no review can be
+recorded. Owner acceptance is still not recorded (Phase 7), and checkpoint
+completion is not acceptance.
 
 Without a contract id, the handoff selects the most recently authorized
 contract that has a non-terminal checkpoint, otherwise the most recently
@@ -953,9 +959,50 @@ stored field, so a row can be verified without trusting the database.
 Candidates are append-only. Registration never updates or deletes a candidate,
 and later calls never revisit an existing candidate's scope verdict. A new
 candidate inherits nothing from a prior candidate, so changing the candidate
-makes earlier candidate-scoped evidence inapplicable. Verification and review
-must bind to the specific candidate; candidate-scoped verification and review
-are Phase 5 work and are not implemented yet.
+makes earlier candidate-scoped evidence and reviews inapplicable. Reviews bind
+to the specific candidate and do not transfer. Verification is still not
+candidate-scoped; a review now is.
+
+### Implementation reviews (5 tools)
+
+| Tool | Result |
+| --- | --- |
+| `record_implementation_review` | Record one review bound to an exact candidate and its contract revision. |
+| `record_review_finding` | Append one finding with severity, blocking flag, subject, expected and actual behaviour, and evidence references. |
+| `update_review_finding` | Move one finding through its lifecycle with attribution. |
+| `get_implementation_review` | Read one review with its findings in sequence order. |
+| `list_review_findings` | List one candidate's findings, optionally filtered by status. |
+
+A review binds to **one exact candidate** and does not transfer to a new
+candidate. It records a review type (`correctness`, `architecture`, `tests`,
+`security`, `maintainability` or `usability`), the reviewer, notes and the time.
+Recording a review is **not** owner acceptance and does not authorise
+implementation.
+
+Findings are append-only and never deleted. Each records a severity
+(`critical`, `high`, `medium`, `low` or `advisory`), a blocking flag, a subject
+(`record`, `criterion`, `file`, `symbol`, `evidence` or `other`), the expected
+and actual behaviour, an optional reproduction and opaque evidence references.
+The server assigns the sequence number contiguously from 1.
+
+A finding moves through this lifecycle:
+
+- `open → resolution_proposed` (`propose_resolution`), recording who proposed it
+  and when.
+- `resolution_proposed → open` (`withdraw_resolution`), clearing the proposal
+  attribution.
+- `resolution_proposed → resolved` (`resolve`), recording who closed it.
+- `open → accepted_risk` (`accept_risk`), requiring a non-empty reason and
+  scope and recording an optional review date.
+- `open → not_applicable` (`mark_not_applicable`).
+
+`resolved`, `accepted_risk` and `not_applicable` are terminal: every later
+action is refused. A blocking finding that is still `open` or
+`resolution_proposed` blocks acceptance readiness. A finding cannot be resolved
+by the person who raised it or proposed its resolution. Names are
+unauthenticated local input, so that rule is cooperative, not a security
+boundary. Acceptance readiness consumes these findings in a later phase;
+recording a review is not acceptance.
 
 ### Implementation checkpoints (6 tools)
 
@@ -1065,12 +1112,12 @@ field as `was`/`now`, name unchanged fields once and print each acceptance
 criterion once, labelled unchanged, changed, added or removed; wrapped
 messages use an indented continuation rather than a second bullet. The
 checkpoint report states what was built, what ran, results against
-the plan, scope and what is still open, using only recorded evidence and the
-stored scope verdict; it never attributes a change from event prose. The status
+the plan, scope, what is still open and a `## Review` section listing the
+candidate's findings; it uses only recorded evidence, the stored scope verdict
+and recorded reviews, and never attributes a change from event prose. The status
 document projects the handoff; the traceability document keeps structural
 errors separate from completeness advisories. None of these documents claims
-acceptance, approval, review findings or drift detection, and none changes the
-engineering graph.
+acceptance, approval or drift detection, and none changes the engineering graph.
 
 Checkpoints created before schema 18 record that no structured plan was
 captured. That placeholder is honest, not a fabricated plan, and such a legacy
@@ -1096,11 +1143,12 @@ should be read as claiming they are:
   working tree or a candidate commit; it does not **prevent** an edit. There is
   no host hook and no edit-time blocking, and symbol-level restrictions are not
   supported. Detection is not prevention.
-- Review findings and acceptance records. Candidate-scoped verification and
-  review are not implemented yet: a candidate records the scope verdict at its
-  commit, but evidence is not yet bound to a candidate. Checkpoint completion
-  is also not acceptance: a completed checkpoint records that the implementer
-  finished the unit, and no owner acceptance record exists yet.
+- Owner acceptance records. Candidate-scoped verification is not implemented
+  yet: a candidate records the scope verdict at its commit, but evidence is not
+  yet bound to a candidate. Reviews now bind to the candidate, but acceptance
+  readiness consumes them in a later phase. Checkpoint completion is also not
+  acceptance: a completed checkpoint records that the implementer finished the
+  unit, and no owner acceptance record exists yet.
 - Drift detection.
 - Record retirement. The `retire_record` change operation is not implemented;
   no supported path retires an engineering record today.

@@ -22,7 +22,7 @@ _DRIFT_ABSENCE = (
     "Drift detection: not implemented; Ody does not detect drift between recorded "
     "knowledge and the repository."
 )
-_NOT_YET_IMPLEMENTED_CLOSE = "This document records no acceptance, review finding or approval."
+_NOT_YET_IMPLEMENTED_CLOSE = "This document records no acceptance or approval."
 
 
 class ProjectStatusError(GeneratedMarkdownError):
@@ -94,6 +94,17 @@ def _where_block(handoff: EngineeringHandoff) -> list[str]:
         block.append(
             "- Verification and scope are derived from recorded evidence at the candidate commit."
         )
+
+    review = handoff.review
+    if review.required and review.available:
+        block.append(
+            f"- Reviews: {len(review.reviews)} recorded; {review.finding_count} finding(s), "
+            f"{review.blocking_finding_count} blocking."
+        )
+    elif review.required:
+        block.append("- Reviews: required, but no review is recorded.")
+    else:
+        block.append("- Reviews: not required; no candidate is attached.")
     return block
 
 
@@ -136,7 +147,6 @@ def _next_block(handoff: EngineeringHandoff) -> list[str]:
 def _not_implemented_block(handoff: EngineeringHandoff) -> list[str]:
     block = ["## Not yet implemented"]
     for statement, field in (
-        (handoff.review.statement, "handoff.review.statement"),
         (handoff.acceptance.statement, "handoff.acceptance.statement"),
         (_DRIFT_ABSENCE, "drift_absence"),
         (_NOT_YET_IMPLEMENTED_CLOSE, "not_yet_implemented_close"),

@@ -26,6 +26,7 @@ from ..domain.checkpoints import (
 from ..domain.evidence import RecordedEvidence, VerificationOutcome
 from ..domain.implementation import ContractBaseline, ImplementationContract
 from ..domain.knowledge import Behavior
+from ..domain.reviews import ImplementationFinding, ImplementationReview
 from ..evidence_store import decode_evidence
 from ..implementation_store import load_contract_document, load_contract_revision_status
 from ..store import ProjectStore
@@ -52,9 +53,14 @@ from .implementation_contract_validation import (
     ImplementationContractValidation,
     validate_implementation_contract_at_connection,
 )
+from .implementation_reviews import (
+    load_findings_for_candidate,
+    load_reviews_for_candidate,
+)
 from .verification_status import record_progress
 
 _REPORT_NOTE = "Generated file. Editing it changes nothing. This is not acceptance."
+MAX_REPORT_FINDINGS = 10
 _PROOF_BULLETS = (
     "- Observations are what was recorded, not an independent audit.",
     "- Coverage is per acceptance criterion as recorded.",
@@ -91,6 +97,9 @@ class CheckpointReportData:
     validation: ImplementationContractValidation
     uncovered: tuple[UncoveredCriterion, ...]
     ordinal: int
+    schema_version: int
+    reviews: tuple[ImplementationReview, ...] = ()
+    findings: tuple[ImplementationFinding, ...] = ()
 
 
 def _value(value: str, field: str) -> str:
@@ -409,6 +418,40 @@ def _open_block(data: CheckpointReportData) -> list[str]:
     return block
 
 
+def _review_block(data: CheckpointReportData) -> list[str]:
+    block = ["## Review"]
+
+    if data.schema_version < 19:
+        block.append("- Reviews require schema 19; run ody-mcp migrate to enable them.")
+        return block
+
+    if data.candidate is None:
+        block.append("- No candidate is attached, so no review can be reported.")
+        return block
+
+    commit = _value(data.candidate.candidate_commit, "candidate.commit")
+    if not data.reviews:
+        block.append(f"- No review is recorded for candidate {commit}.")
+        return block
+    if not data.findings:
+        block.append("- No finding is recorded for this candidate.")
+        return block
+
+    visible = data.findings[:MAX_REPORT_FINDINGS]
+    for finding in visible:
+        severity = _value(finding.severity, "finding.severity")
+        status = _value(finding.status, "finding.status")
+        blocking = "blocking" if finding.blocking else "non-blocking"
+        description = " ".join(finding.description.replace("\t", " ").splitlines())
+        prefix = f"- {severity}, {blocking}, {status}: "
+        block.append(prefix + _fit(prefix, description, "", "finding.description"))
+
+    omitted = len(data.findings) - len(visible)
+    if omitted:
+        block.append(f"- {omitted} more finding(s) omitted.")
+    return block
+
+
 def render_checkpoint_report(data: CheckpointReportData, *, generated: datetime) -> str:
     """Render one checkpoint report from already gathered data."""
     checkpoint = data.checkpoint
@@ -440,6 +483,7 @@ def render_checkpoint_report(data: CheckpointReportData, *, generated: datetime)
         _results_block(data),
         _scope_block(data),
         _open_block(data),
+        _review_block(data),
         ["## What this does not prove", *_PROOF_BULLETS],
     ]
 
@@ -540,7 +584,7 @@ def render_checkpoint_report_for(
     """Render one stored checkpoint report without writing anything."""
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
-        _require_schema(connection)
+        schema_version = _require_schema(connection)
         row = _select_checkpoint(connection, checkpoint_id)
         _value(row["title"], "checkpoint.title")
         _value(row["objective"], "checkpoint.objective")
@@ -570,6 +614,12 @@ def render_checkpoint_report_for(
         )
         uncovered = _uncovered_criteria(connection, contract, candidate)
         ordinal = _ordinal(connection, row)
+        if candidate is not None and schema_version >= 19:
+            reviews = tuple(load_reviews_for_candidate(connection, candidate.id))
+            findings = tuple(load_findings_for_candidate(connection, candidate.id))
+        else:
+            reviews = ()
+            findings = ()
 
         data = CheckpointReportData(
             checkpoint=checkpoint,
@@ -582,6 +632,9 @@ def render_checkpoint_report_for(
             validation=validation,
             uncovered=uncovered,
             ordinal=ordinal,
+            schema_version=schema_version,
+            reviews=reviews,
+            findings=findings,
         )
 
     return render_checkpoint_report(
