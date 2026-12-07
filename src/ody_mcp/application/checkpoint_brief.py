@@ -98,6 +98,23 @@ def _escape(value: str) -> str:
     return value.replace("|", "\\|")
 
 
+def _value(value: str, field: str) -> str:
+    """Refuse a substituted value containing any control character, then escape it.
+
+    Model validation rejects control characters in our own structured content,
+    but a stored value may predate that validation. The renderer is the last
+    line of defence: it refuses the whole document rather than emitting a value
+    that could fabricate a heading or table.
+    """
+    for character in value:
+        code = ord(character)
+        if code < 0x20 or 0x7F <= code <= 0x9F:
+            raise BriefRenderError(
+                f"The brief cannot render {field}: it contains a control character."
+            )
+    return _escape(value)
+
+
 def _objective_fragments(objective: str) -> list[str]:
     fragments = [part.strip() for part in _OBJECTIVE_SPLIT.split(objective)]
     fragments = [part for part in fragments if part]
@@ -111,9 +128,15 @@ def _objective_fragments(objective: str) -> list[str]:
     return fragments
 
 
-def _function_bullet(function) -> str:
-    criterion = _escape(function.proves) if function.proves else "no criterion"
-    return f"- **{_escape(function.name)}:** {_escape(function.purpose)} (proves {criterion})"
+def _function_bullet(function, index: int) -> str:
+    criterion = (
+        _value(function.proves, f"plan.functions[{index}].proves")
+        if function.proves
+        else "no criterion"
+    )
+    name = _value(function.name, f"plan.functions[{index}].name")
+    purpose = _value(function.purpose, f"plan.functions[{index}].purpose")
+    return f"- **{name}:** {purpose} (proves {criterion})"
 
 
 def _resolved_criteria(contract: ImplementationContract) -> dict[UUID, AcceptanceCriterion]:
@@ -127,10 +150,10 @@ def _resolved_criteria(contract: ImplementationContract) -> dict[UUID, Acceptanc
 
 def _check_heading(check, index: int, criterion: AcceptanceCriterion | None) -> str:
     if check.name:
-        return check.name
+        return _value(check.name, f"plan.checks[{index}].name")
     title = getattr(criterion, "title", None)
     if title:
-        return title
+        return _value(title, "criterion.title")
     return f"Check {index}"
 
 
@@ -143,47 +166,54 @@ def _check_blocks(plan, contract: ImplementationContract) -> list[list[str]]:
         proves = criterion.statement if criterion is not None else "<unresolved criterion>"
         blocks.append(
             [
-                f"### {_escape(_check_heading(check, index, criterion))}",
-                f"- **Given:** {_escape(check.given)}",
-                f"- **When:** {_escape(check.when)}",
-                f"- **Then:** {_escape(check.then)}",
-                f"- **Proves:** {_escape(proves)} ({_escape(check.criterion_id)})",
-                f"- **Runs as:** `{_escape(check.command)}`",
+                f"### {_check_heading(check, index, criterion)}",
+                f"- **Given:** {_value(check.given, f'plan.checks[{index}].given')}",
+                f"- **When:** {_value(check.when, f'plan.checks[{index}].when')}",
+                f"- **Then:** {_value(check.then, f'plan.checks[{index}].then')}",
+                f"- **Proves:** {_value(proves, 'criterion.statement')} "
+                f"({_value(check.criterion_id, f'plan.checks[{index}].criterion_id')})",
+                f"- **Runs as:** `{_value(check.command, f'plan.checks[{index}].command')}`",
             ]
         )
     return blocks
 
 
 def _code_blocks(plan) -> list[list[str]]:
-    blocks: list[list[str]] = [["## How this becomes code", _escape(plan.approach)]]
+    blocks: list[list[str]] = [["## How this becomes code", _value(plan.approach, "plan.approach")]]
     planned_paths = {file.path for file in plan.files}
 
-    for file in plan.files:
-        block = [f"### {_escape(file.path)}"]
-        for function in plan.functions:
+    for file_index, file in enumerate(plan.files, start=1):
+        block = [f"### {_value(file.path, f'plan.files[{file_index}].path')}"]
+        for function_index, function in enumerate(plan.functions, start=1):
             if function.file == file.path:
-                block.append(_function_bullet(function))
-        block.append(f"- **Why this file:** {_escape(file.purpose)}")
+                block.append(_function_bullet(function, function_index))
+        block.append(
+            f"- **Why this file:** {_value(file.purpose, f'plan.files[{file_index}].purpose')}"
+        )
         blocks.append(block)
 
     absent_seen: list[str] = []
-    for function in plan.functions:
+    for function_index, function in enumerate(plan.functions, start=1):
         if function.file in planned_paths or function.file in absent_seen:
             continue
         absent_seen.append(function.file)
-        block = [f"### {_escape(function.file)}"]
-        for item in plan.functions:
+        block = [f"### {_value(function.file, f'plan.functions[{function_index}].file')}"]
+        for item_index, item in enumerate(plan.functions, start=1):
             if item.file == function.file:
-                block.append(_function_bullet(item))
+                block.append(_function_bullet(item, item_index))
         blocks.append(block)
 
     connect = ["### How the pieces connect"]
     if plan.functions:
-        for function in plan.functions:
-            supports = _escape(function.proves) if function.proves else "the checkpoint approach"
-            connect.append(
-                f"- **{_escape(function.name)}** in {_escape(function.file)} supports {supports}."
+        for index, function in enumerate(plan.functions, start=1):
+            supports = (
+                _value(function.proves, f"plan.functions[{index}].proves")
+                if function.proves
+                else "the checkpoint approach"
             )
+            name = _value(function.name, f"plan.functions[{index}].name")
+            file = _value(function.file, f"plan.functions[{index}].file")
+            connect.append(f"- **{name}** in {file} supports {supports}.")
     else:
         connect.append("- **No new functions.**")
     blocks.append(connect)
@@ -192,14 +222,18 @@ def _code_blocks(plan) -> list[list[str]]:
 
 def _concept_blocks(plan) -> list[list[str]]:
     blocks: list[list[str]] = []
-    for concept in plan.new_concepts:
+    for index, concept in enumerate(plan.new_concepts, start=1):
         blocks.append(
             [
-                f"{_CONCEPT_PREFIX}{_escape(concept.name)}",
-                f"- **What it is:** {_escape(concept.what)}",
-                f"- **Why we need it:** {_escape(concept.why)}",
-                f"- **What it costs:** {_escape(concept.cost)}",
-                f"- **Alternative rejected:** {_escape(concept.alternative_rejected)}",
+                f"{_CONCEPT_PREFIX}{_value(concept.name, f'plan.new_concepts[{index}].name')}",
+                f"- **What it is:** {_value(concept.what, f'plan.new_concepts[{index}].what')}",
+                f"- **Why we need it:** {_value(concept.why, f'plan.new_concepts[{index}].why')}",
+                f"- **What it costs:** {_value(concept.cost, f'plan.new_concepts[{index}].cost')}",
+                "- **Alternative rejected:** "
+                + _value(
+                    concept.alternative_rejected,
+                    f"plan.new_concepts[{index}].alternative_rejected",
+                ),
             ]
         )
     return blocks
@@ -214,6 +248,13 @@ def _validate_brief(document: str) -> None:
     front = re.match(r"\A---\n.*?\n---\n", document, re.DOTALL)
     if front is None:
         raise BriefRenderError("The brief must start with front matter delimited by '---'.")
+
+    for character in document:
+        code = ord(character)
+        if (code < 0x20 and code != 0x0A) or 0x7F <= code <= 0x9F:
+            raise BriefRenderError(
+                "The brief contains a control character that cannot be rendered."
+            )
 
     for number, line in enumerate(document.splitlines(), start=1):
         if len(line) > _MAX_LINE_LENGTH:
@@ -298,18 +339,20 @@ def render_checkpoint_brief(
     front = [
         "---",
         "kind: checkpoint-brief",
-        f"checkpoint: {checkpoint.id}",
-        f"contract: {contract.id}",
-        f"contract_revision: {checkpoint.contract_revision}",
-        f"baseline: {_escape(baseline) if baseline else 'not-recorded'}",
-        f"plan_digest: {digest}",
-        f"generated: {generated.isoformat()}",
-        _GENERATED_NOTE,
+        f"checkpoint: {_value(str(checkpoint.id), 'checkpoint.id')}",
+        f"contract: {_value(str(contract.id), 'contract.id')}",
+        "contract_revision: "
+        f"{_value(str(checkpoint.contract_revision), 'checkpoint.contract_revision')}",
+        "baseline: "
+        f"{_value(baseline, 'contract.scope.baseline_commit') if baseline else 'not-recorded'}",
+        f"plan_digest: {_value(digest, 'plan_digest')}",
+        f"generated: {_value(generated.isoformat(), 'generated')}",
+        _value(_GENERATED_NOTE, "note"),
         "---",
     ]
 
     blocks: list[list[str]] = [
-        [f"# Checkpoint {ordinal} — {_escape(checkpoint.title)}"],
+        [f"# Checkpoint {ordinal} — {_value(checkpoint.title, 'checkpoint.title')}"],
         [
             "**Generated file.** Editing it changes nothing. Approval binds to digest "
             f"{digest[:12]}…"
@@ -317,7 +360,7 @@ def render_checkpoint_brief(
     ]
 
     fragments = _objective_fragments(checkpoint.objective)
-    objective_bullets = [f"- {_escape(fragment)}" for fragment in fragments]
+    objective_bullets = [f"- {_value(fragment, 'checkpoint.objective')}" for fragment in fragments]
     if len(objective_bullets) < 2:
         objective_bullets.append("- Scope is limited to this checkpoint plan.")
     blocks.append(["## What this does", *objective_bullets])
@@ -328,15 +371,23 @@ def render_checkpoint_brief(
     blocks.extend(_code_blocks(plan))
     blocks.extend(_concept_blocks(plan))
 
-    exclusion_bullets = [f"- {_escape(item)}" for item in plan.exclusions] or ["- None recorded."]
+    exclusion_bullets = [
+        f"- {_value(item, f'plan.exclusions[{index}]')}"
+        for index, item in enumerate(plan.exclusions, start=1)
+    ] or ["- None recorded."]
     blocks.append(["## What we do not build", *exclusion_bullets])
 
     allowed = (
-        ", ".join(_escape(path) for path in contract.scope.allowed_paths)
+        ", ".join(
+            _value(path, "contract.scope.allowed_paths") for path in contract.scope.allowed_paths
+        )
         or "No paths were recorded."
     )
     prohibited = (
-        ", ".join(_escape(path) for path in contract.scope.prohibited_paths)
+        ", ".join(
+            _value(path, "contract.scope.prohibited_paths")
+            for path in contract.scope.prohibited_paths
+        )
         or "Anything outside the allowed paths."
     )
     blocks.append(
@@ -344,18 +395,23 @@ def render_checkpoint_brief(
             "## What you authorise",
             f"- **May change:** {allowed}",
             f"- **May not change:** {prohibited}",
-            f"- **Baseline:** {_escape(baseline) if baseline else 'not recorded'}",
+            "- **Baseline:** "
+            f"{_value(baseline, 'contract.scope.baseline_commit') if baseline else 'not recorded'}",
             "- **If scope is exceeded:** The work is outside the approved scope and must stop",
             "  for a new contract revision.",
         ]
     )
 
-    risk_bullets = [f"- {_escape(item)}" for item in plan.risks] or ["- None recorded."]
+    risk_bullets = [
+        f"- {_value(item, f'plan.risks[{index}]')}"
+        for index, item in enumerate(plan.risks, start=1)
+    ] or ["- None recorded."]
     blocks.append(["## What could break", *risk_bullets])
 
-    decision_bullets = [f"- {_escape(item)}" for item in plan.decisions_needed] or [
-        "- None. I can proceed as described."
-    ]
+    decision_bullets = [
+        f"- {_value(item, f'plan.decisions_needed[{index}]')}"
+        for index, item in enumerate(plan.decisions_needed, start=1)
+    ] or ["- None. I can proceed as described."]
     blocks.append(["## One decision needed", *decision_bullets])
 
     document = "\n\n".join("\n".join(block) for block in [front, *blocks]) + "\n"
@@ -374,6 +430,8 @@ def render_checkpoint_brief_for(
         connection.execute("BEGIN")
         _require_schema(connection)
         row = _select_checkpoint(connection, checkpoint_id)
+        _value(row["title"], "checkpoint.title")
+        _value(row["objective"], "checkpoint.objective")
         checkpoint = _checkpoint_from_row(row)
         contract = load_contract(
             connection,

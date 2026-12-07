@@ -17,56 +17,15 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import (
-    AfterValidator,
-    BaseModel,
-    ConfigDict,
-    Field,
-    StringConstraints,
-    field_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .implementation import normalise_repository_path
 from .knowledge import NonEmptyText
+from .text import SingleLineText, SingleLineTextAllowEmpty
 
-
-class PlanTextError(ValueError):
-    """Plan text that cannot be rendered as one safe Markdown line."""
-
-
-def _reject_control(value: str) -> str:
-    """Reject C0, DEL/C1 and tab characters so plan text cannot add structure.
-
-    The brief renders plan values into generated Markdown. A newline inside a
-    value could fabricate a heading or a fake authorisation section, so plan
-    text is restricted to a single line at plan validation, not at rendering.
-    The message names the character class and never echoes the whole value.
-    """
-    for character in value:
-        code = ord(character)
-        if code == 0x09:
-            raise PlanTextError("Plan text must be a single line; it contains a tab.")
-        if code < 0x20:
-            raise PlanTextError(
-                "Plan text must be a single line; it contains a C0 control character."
-            )
-        if 0x7F <= code <= 0x9F:
-            raise PlanTextError(
-                "Plan text must be a single line; it contains a C1 control character."
-            )
-    return value
-
-
-PlanText = Annotated[
-    str,
-    StringConstraints(strip_whitespace=True, min_length=1),
-    AfterValidator(_reject_control),
-]
-PlanTextAllowEmpty = Annotated[
-    str,
-    StringConstraints(strip_whitespace=True),
-    AfterValidator(_reject_control),
-]
+# Plan text keeps its existing names; the shared rule lives in ``domain.text``.
+PlanText = SingleLineText
+PlanTextAllowEmpty = SingleLineTextAllowEmpty
 
 CheckpointStatus = Literal[
     "proposed",
@@ -236,8 +195,8 @@ class ImplementationCheckpoint(BaseModel):
     id: UUID
     contract_id: UUID
     contract_revision: Annotated[int, Field(ge=1)]
-    title: NonEmptyText
-    objective: NonEmptyText
+    title: SingleLineText
+    objective: SingleLineText
     status: CheckpointStatus
     plan: ImplementationPlan
     approved_by: NonEmptyText | None = None

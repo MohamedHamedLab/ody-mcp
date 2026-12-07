@@ -37,6 +37,7 @@ from ..domain.checkpoints import (
 )
 from ..domain.implementation import ImplementationScopeArgumentError
 from ..domain.knowledge import Behavior
+from ..domain.text import SingleLineTextError, ensure_single_line
 from ..implementation_store import load_contract
 from ..store import ProjectStore, require_schema_version
 from .implementation_baseline import load_contract_baseline
@@ -369,6 +370,12 @@ def start_implementation_checkpoint(
     title = _require_nonempty(title, "title")
     objective = _require_nonempty(objective, "objective")
     author = _require_nonempty(created_by, "author")
+
+    try:
+        title = ensure_single_line(title, "title")
+        objective = ensure_single_line(objective, "objective")
+    except SingleLineTextError as error:
+        raise ImplementationCheckpointArgumentError(str(error)) from None
 
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")

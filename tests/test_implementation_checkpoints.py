@@ -50,6 +50,7 @@ from ody_mcp.application.implementation_contract_revocation import revoke_contra
 from ody_mcp.application.proposal_drafting import draft_proposal
 from ody_mcp.cli import main
 from ody_mcp.domain.checkpoints import (
+    ImplementationCheckpoint,
     ImplementationPlan,
     PlanCheck,
     PlanFile,
@@ -59,8 +60,10 @@ from ody_mcp.domain.checkpoints import (
 )
 from ody_mcp.domain.knowledge import Behavior, Requirement, RequirementKind
 from ody_mcp.domain.proposals import ReviseRecord
+from ody_mcp.domain.text import SingleLineTextError
 from ody_mcp.implementation_store import (
     ImplementationContractError,
+    preview_implementation_scope,
     revise_implementation_contract,
 )
 from ody_mcp.knowledge_store import KnowledgeStore
@@ -424,6 +427,62 @@ def test_start_requires_title_objective_and_author(project_store, applied, repos
             )
 
     assert _checkpoint_rows(project_store) == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("title", "Line\nBreak"),
+        ("objective", "Carriage\rReturn"),
+        ("objective", "Null\x00Byte"),
+    ],
+)
+def test_checkpoint_model_rejects_control_characters_in_title_and_objective(
+    project_store, applied, repository, field, value
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    document = checkpoint.model_dump()
+
+    with pytest.raises(ValidationError, match=field):
+        ImplementationCheckpoint.model_validate({**document, field: value})
+
+
+@pytest.mark.parametrize(
+    ("title", "objective", "field"),
+    [
+        ("Line\nBreak", "Ship the unit.", "title"),
+        ("Title", "Carriage\rReturn", "objective"),
+        ("Title", "Null\x00Byte", "objective"),
+    ],
+)
+def test_start_rejects_control_characters_and_stores_nothing(
+    project_store, applied, repository, title, objective, field
+):
+    contract = _contract(project_store, applied, repository)
+
+    with pytest.raises(ImplementationCheckpointArgumentError, match=field):
+        _start(project_store, contract, title=title, objective=objective)
+
+    assert _checkpoint_rows(project_store) == []
+
+
+@pytest.mark.parametrize(
+    ("field", "statements"),
+    [
+        ("exclusions", ("a\nb",)),
+        ("assumptions", ("a\rb",)),
+        ("open_questions", ("a\x00b",)),
+    ],
+)
+def test_scope_creation_rejects_control_characters(project_store, applied, field, statements):
+    with pytest.raises(SingleLineTextError, match=field):
+        preview_implementation_scope(
+            project_store,
+            applied.proposal_id,
+            applied.revision,
+            **{field: statements},
+        )
 
 
 # Plan validation --------------------------------------------------------------
