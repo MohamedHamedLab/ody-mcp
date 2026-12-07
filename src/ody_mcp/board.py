@@ -532,10 +532,7 @@ def render(project: Path, store: ProjectStore, query: dict[str, str]) -> str:
 </header><nav aria-label="Board views">{"".join(tabs)}</nav>{content}</main></body></html>"""
 
 
-def _board_server(project: Path, store: ProjectStore, port: int) -> ThreadingHTTPServer:
-    if not 0 <= port <= 65535:
-        raise BoardError("The board port must be between 0 and 65535.")
-
+def make_handler(project: Path, store: ProjectStore) -> type[BaseHTTPRequestHandler]:
     class BoardHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             authority = f"127.0.0.1:{self.server.server_port}"
@@ -582,8 +579,15 @@ def _board_server(project: Path, store: ProjectStore, port: int) -> ThreadingHTT
             if str(code).startswith("5"):
                 super().log_request(code, size)
 
+    return BoardHandler
+
+
+def create_server(project: Path, store: ProjectStore, port: int) -> ThreadingHTTPServer:
+    if not 0 <= port <= 65535:
+        raise BoardError("The board port must be between 0 and 65535.")
+
     try:
-        return ThreadingHTTPServer(("127.0.0.1", port), BoardHandler)
+        return ThreadingHTTPServer(("127.0.0.1", port), make_handler(project, store))
     except OSError as error:
         raise BoardError(f"Cannot listen on port {port}: {error}.") from error
 
@@ -596,7 +600,7 @@ def _board_address(server: ThreadingHTTPServer) -> str:
 def serve_board_in_background(project: Path, state: Path, port: int) -> Iterator[None]:
     """Serve the read-only board for the lifetime of an MCP connection."""
     try:
-        server = _board_server(project, ProjectStore(state, read_only=True), port)
+        server = create_server(project, ProjectStore(state, read_only=True), port)
     except BoardError as error:
         print(f"Ody board: {error} MCP is still available.", file=sys.stderr, flush=True)
         yield
@@ -632,7 +636,7 @@ def run_board(*, project: Path | None, state: Path | None, port: int, open_brows
     if project is not None and project.expanduser().resolve() != registered_root:
         raise ProjectMismatchError("Database belongs to a different project.")
 
-    server = _board_server(registered_root, store, port)
+    server = create_server(registered_root, store, port)
     with server:
         address = _board_address(server)
         print(f"ODy board at {address} · Ctrl+C to stop", flush=True)

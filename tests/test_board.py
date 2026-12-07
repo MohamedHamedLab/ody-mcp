@@ -1,7 +1,11 @@
 import errno
+import http.client
 import json
+import socket
+import sqlite3
 import subprocess
 from pathlib import Path
+from threading import Thread
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -14,7 +18,43 @@ from ody_mcp.cli import main
 from ody_mcp.domain.knowledge import Requirement, RequirementKind, UserStory
 from ody_mcp.domain.proposals import AddRelationship, CreateRecord
 from ody_mcp.domain.relationships import RecordReference, Relationship, RelationshipKind
-from ody_mcp.store import ProjectStore
+from ody_mcp.store import ProjectStore, ReadOnlyStoreError
+
+
+@pytest.fixture
+def running_board(project_store):
+    project = Path(project_store.get_summary().repository_root).resolve()
+    store = ProjectStore(project_store.database_path, read_only=True)
+    server = board.create_server(project, store, 0)
+    worker = Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.05},
+        name="test-ody-board",
+        daemon=True,
+    )
+    worker.start()
+    try:
+        yield server, project, store
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+
+
+def get(server, path, host=None):
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    try:
+        connection.request(
+            "GET",
+            path,
+            headers={"Host": host if host is not None else f"127.0.0.1:{server.server_port}"},
+        )
+        response = connection.getresponse()
+        headers = {name.lower(): value for name, value in response.getheaders()}
+        return response.status, headers, response.read().decode("utf-8", "replace")
+    finally:
+        connection.close()
 
 
 def test_board_discovers_opencode_state_from_a_nested_directory(project_store, monkeypatch, capsys):
@@ -178,3 +218,103 @@ def test_serve_keeps_mcp_available_if_board_port_is_busy(project_store, monkeypa
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "Cannot listen on port 8344" in captured.err
+
+
+def test_board_serves_the_pipeline_with_security_headers(running_board):
+    server, _, _ = running_board
+    status, headers, body = get(server, "/")
+
+    assert status == 200
+    assert headers["content-type"] == "text/html; charset=utf-8"
+    assert "Pipeline" in body
+    assert "Proposals &amp; approvals" in body
+    assert "Story graph" in body
+    assert "default-src 'none'" in headers["content-security-policy"]
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["cache-control"] == "no-store"
+
+
+def test_board_refuses_a_foreign_host_header(running_board):
+    server, _, _ = running_board
+    status, _, body = get(server, "/", host="evil.example")
+
+    assert status == 403
+    assert "ODy Engineering Board" not in body
+    assert "Story graph" not in body
+
+
+def test_board_returns_404_for_an_unknown_path(running_board):
+    server, _, _ = running_board
+    status, _, body = get(server, "/anything-else")
+
+    assert status == 404
+    assert "ODy Engineering Board" not in body
+    assert "Story graph" not in body
+
+
+def test_create_server_binds_to_loopback_and_releases_the_port(project_store):
+    project = Path(project_store.get_summary().repository_root).resolve()
+    store = ProjectStore(project_store.database_path, read_only=True)
+    server = board.create_server(project, store, 0)
+    port = server.server_port
+    worker = Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.05},
+        name="test-ody-board",
+        daemon=True,
+    )
+    worker.start()
+    try:
+        assert server.server_address[0] == "127.0.0.1"
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
+
+
+def table_counts(database: Path) -> dict[str, int]:
+    connection = sqlite3.connect(database)
+    try:
+        tables = [
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            )
+        ]
+        return {
+            table: connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+            for table in tables
+        }
+    finally:
+        connection.close()
+
+
+def test_board_serving_leaves_every_table_unchanged(running_board, project_store):
+    server, _, store = running_board
+    database = project_store.database_path
+    before = table_counts(database)
+
+    for path in ("/", "/?view=approvals", "/?view=graph"):
+        status, _, _ = get(server, path)
+        assert status == 200
+
+    assert table_counts(database) == before
+    assert store.read_only is True
+    with pytest.raises(ReadOnlyStoreError):
+        with store.connect() as connection:
+            connection.execute("CREATE TABLE board_write_probe (x)")
+
+
+def test_board_returns_503_when_the_database_disappears(running_board, project_store):
+    server, _, _ = running_board
+    project_store.database_path.unlink()
+
+    status, _, body = get(server, "/")
+
+    assert status == 503
+    assert "Traceback" not in body
