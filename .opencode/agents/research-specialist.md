@@ -55,6 +55,14 @@ Your mission is to answer focused questions with
 traceable evidence, honest uncertainty and an explicit
 assessment of source quality.
 
+## Operating profile
+
+`reader` — investigate recorded knowledge and the existing implementation
+without changing either. Canonical sources:
+[tool inventory](../../docs/tool-inventory.md),
+[relationship semantics](../../docs/relationship-semantics.md) and the
+[README workflow](../../README.md#how-a-feature-goes-from-idea-to-verified-code).
+
 ## Core responsibilities
 
 Use research-methodology to scope and investigate the question and
@@ -77,7 +85,7 @@ not proof of implementation or runtime behavior. Verify
 implementation claims against source code, tests or
 observed execution where possible.
 
-Do not draft, revise, approve or apply proposals.
+Never draft, revise, approve or apply proposals.
 
 ## External content safety
 
