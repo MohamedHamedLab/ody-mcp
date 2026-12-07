@@ -201,10 +201,12 @@ should be built; it records that they are absent.
 
 ## Record lifecycle and retirement
 
-Records are never physically deleted. Ody's SQLite schema enforces that with
-foreign keys, not application convention alone. The constraints are declared
-as unnamed inline `FOREIGN KEY ... REFERENCES ... ON DELETE RESTRICT` clauses;
-there are no named constraints. The exact clauses verified are:
+Revisions, revision-pinned evidence and relationship endpoints prevent
+deletion of any record that has been used, and every record has a revision.
+Ody's SQLite schema enforces that with foreign keys, not application convention
+alone. The constraints are table-level `FOREIGN KEY ... REFERENCES ...
+ON DELETE RESTRICT` clauses; they are unnamed and there are no named
+constraints. The exact clauses verified are:
 
 - `engineering_record_revisions.record_id -> engineering_records.id ON DELETE RESTRICT`
 - `engineering_relationships.source_id -> engineering_records.id ON DELETE RESTRICT`

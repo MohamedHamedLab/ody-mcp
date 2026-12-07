@@ -410,12 +410,12 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
 
     store = ProjectStore(database)
 
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 10
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 11
 
     after = _snapshot(database)
 
     with sqlite3.connect(database) as connection:
-        assert get_schema_version(connection) == 10
+        assert get_schema_version(connection) == 11
 
         revision_columns = {
             row[1]: row
@@ -428,6 +428,7 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
     appended_columns = {
         "engineering_record_revisions": ("graph_revision",),
         "change_proposals": ("withdrawn_at", "withdrawn_by", "withdrawn_reason"),
+        "implementation_contracts": ("baseline_commit", "allowed_paths"),
     }
 
     for table in GOVERNED_TABLES:

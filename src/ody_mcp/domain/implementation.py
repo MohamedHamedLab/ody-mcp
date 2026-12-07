@@ -1,14 +1,75 @@
+import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from .knowledge import Behavior, NonEmptyText, Requirement
 from .proposals import Approval
 
 ImplementationRecord = Annotated[Requirement | Behavior, Field(discriminator="kind")]
 ContractState = Literal["authorized", "stale"]
+WorkType = Literal[
+    "behavior_implementation",
+    "refactor",
+    "infrastructure",
+    "investigation",
+]
+DEFAULT_WORK_TYPE: WorkType = "behavior_implementation"
+BASELINE_COMMIT_PATTERN = r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+_DRIVE_LETTER = re.compile(r"^[A-Za-z]:")
+
+
+class ImplementationScopeArgumentError(ValueError):
+    """An invalid execution scope supplied by the owner."""
+
+
+def _normalise_relative_path(value: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ImplementationScopeArgumentError("Repository paths must be non-empty relative paths.")
+    if "\\" in value:
+        raise ImplementationScopeArgumentError(
+            f"Repository path must use forward slashes: {value!r}."
+        )
+    if value.startswith("/"):
+        raise ImplementationScopeArgumentError(f"Repository path must be relative: {value!r}.")
+    if _DRIVE_LETTER.match(value):
+        raise ImplementationScopeArgumentError(f"Repository path must be relative: {value!r}.")
+
+    segments: list[str] = []
+    for segment in value.split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            raise ImplementationScopeArgumentError(
+                f"Repository path must not traverse upward: {value!r}."
+            )
+        segments.append(segment)
+
+    if not segments:
+        raise ImplementationScopeArgumentError("Repository paths must name a file or directory.")
+
+    return "/".join(segments)
+
+
+def _normalise_paths(value: tuple[str, ...]) -> tuple[str, ...]:
+    normalised = tuple(_normalise_relative_path(path) for path in value)
+    duplicates = sorted({path for path in normalised if normalised.count(path) > 1})
+
+    if duplicates:
+        raise ImplementationScopeArgumentError(
+            f"Repository paths contain duplicates after normalisation: {duplicates}."
+        )
+
+    return normalised
 
 
 class ImplementationScope(BaseModel):
@@ -18,6 +79,74 @@ class ImplementationScope(BaseModel):
     title: NonEmptyText
     records: tuple[ImplementationRecord, ...] = Field(min_length=1)
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    baseline_commit: Annotated[str, Field(pattern=BASELINE_COMMIT_PATTERN)] | None = None
+    allowed_paths: tuple[str, ...] = ()
+    prohibited_paths: tuple[str, ...] = ()
+    exclusions: tuple[str, ...] = ()
+    assumptions: tuple[str, ...] = ()
+    open_questions: tuple[str, ...] = ()
+    work_type: WorkType = DEFAULT_WORK_TYPE
+
+    @field_validator("allowed_paths", "prohibited_paths", "exclusions")
+    @classmethod
+    def _validate_paths(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _normalise_paths(tuple(value))
+
+    @model_validator(mode="after")
+    def _validate_scope(self):
+        overlap = sorted(set(self.allowed_paths) & set(self.prohibited_paths))
+
+        if overlap:
+            raise ImplementationScopeArgumentError(
+                f"A repository path cannot be both allowed and prohibited: {overlap}."
+            )
+
+        if (
+            self.work_type == "behavior_implementation"
+            and self.baseline_commit is not None
+            and not self.allowed_paths
+        ):
+            raise ImplementationScopeArgumentError(
+                "Behavior implementation scope with a recorded baseline requires at "
+                "least one allowed path."
+            )
+
+        return self
+
+    @property
+    def scope_recorded(self) -> bool:
+        """Whether the owner recorded execution details beyond the record revisions."""
+        return (
+            self.baseline_commit is not None
+            or bool(self.allowed_paths)
+            or bool(self.prohibited_paths)
+            or bool(self.exclusions)
+            or bool(self.assumptions)
+            or bool(self.open_questions)
+            or self.work_type != DEFAULT_WORK_TYPE
+        )
+
+
+def require_owner_execution_scope(
+    *,
+    work_type: WorkType,
+    baseline_commit: str | None,
+    allowed_paths: Sequence[str],
+) -> None:
+    """Refuse a behavior implementation scope the owner could not execute as recorded."""
+    if work_type != "behavior_implementation":
+        return
+
+    if baseline_commit is None:
+        raise ImplementationScopeArgumentError(
+            "Behavior implementation authorization requires a baseline commit. "
+            "The baseline is recorded, not verified against Git until a later phase."
+        )
+
+    if not allowed_paths:
+        raise ImplementationScopeArgumentError(
+            "Behavior implementation authorization requires at least one allowed path."
+        )
 
 
 class ImplementationContract(BaseModel):

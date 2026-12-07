@@ -1,6 +1,6 @@
 import sqlite3
 
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -288,6 +288,18 @@ def migrate_v9_to_v10(connection: sqlite3.Connection) -> None:
             connection.execute(f"ALTER TABLE change_proposals ADD COLUMN {name} TEXT")
 
 
+def migrate_v10_to_v11(connection: sqlite3.Connection) -> None:
+    # Execution scope is additive and queryable. The contract payload remains
+    # the source of truth; NULL means the scope was not recorded, not empty.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(implementation_contracts)")}
+
+    if "baseline_commit" not in columns:
+        connection.execute("ALTER TABLE implementation_contracts ADD COLUMN baseline_commit TEXT")
+
+    if "allowed_paths" not in columns:
+        connection.execute("ALTER TABLE implementation_contracts ADD COLUMN allowed_paths TEXT")
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -298,6 +310,7 @@ MIGRATIONS = {
     7: migrate_v7_to_v8,
     8: migrate_v8_to_v9,
     9: migrate_v9_to_v10,
+    10: migrate_v10_to_v11,
 }
 
 

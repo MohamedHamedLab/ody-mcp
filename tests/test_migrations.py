@@ -4,8 +4,12 @@ from uuid import uuid4
 
 import pytest
 
+from ody_mcp.domain.implementation import (
+    ImplementationContract,
+    ImplementationScope,
+)
 from ody_mcp.domain.knowledge import Requirement, RequirementKind
-from ody_mcp.domain.proposals import CreateRecord, ProposalRevision
+from ody_mcp.domain.proposals import Approval, CreateRecord, ProposalRevision
 from ody_mcp.migrations import (
     CURRENT_SCHEMA_VERSION,
     MIGRATIONS,
@@ -362,10 +366,10 @@ def test_migration_v8_to_v9_preserves_rows_and_leaves_attribution_unknown(tmp_pa
     assert len(before["revisions"]) == 2
 
     store = ProjectStore(database)
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 10
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 11
 
     after = v8_snapshot(database)
-    assert after["schema_version"] == 10
+    assert after["schema_version"] == 11
 
     for key in ("graph_revision", "revisions", "proposals", "proposal_revisions", "approvals"):
         assert after[key] == before[key], key
@@ -403,7 +407,7 @@ def test_migration_v8_to_v9_preserves_rows_and_leaves_attribution_unknown(tmp_pa
             assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
 
     # Running the migration again must not change the schema or data.
-    assert store.migrate_schema() == 10
+    assert store.migrate_schema() == 11
     assert v8_snapshot(database) == after
 
 
@@ -497,10 +501,10 @@ def test_migration_v9_to_v10_adds_nullable_withdrawal_columns(tmp_path):
 
     store = ProjectStore(database)
     assert MIGRATIONS[9] is migrate_v9_to_v10
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 10
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 11
 
     after = v9_snapshot(database)
-    assert after["schema_version"] == 10
+    assert after["schema_version"] == 11
 
     for key in (
         "graph_revision",
@@ -541,5 +545,168 @@ def test_migration_v9_to_v10_adds_nullable_withdrawal_columns(tmp_path):
             assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 10
+    assert store.migrate_schema() == 11
     assert v9_snapshot(database) == after
+
+
+def build_v10_database(database):
+    build_v9_database(database)
+
+    with sqlite3.connect(database) as connection:
+        proposal_id = connection.execute("SELECT id FROM change_proposals").fetchone()[0]
+        proposal_digest_value = connection.execute(
+            "SELECT digest FROM change_proposal_revisions"
+        ).fetchone()[0]
+        record = Requirement.model_validate_json(
+            connection.execute(
+                """
+                SELECT payload FROM engineering_record_revisions
+                WHERE revision = 2
+                """
+            ).fetchone()[0]
+        )
+        approval = Approval(
+            id=uuid4(),
+            proposal_id=proposal_id,
+            proposal_revision=1,
+            proposal_digest=proposal_digest_value,
+            approved_by="Fixture Owner",
+            approved_at=datetime(2026, 1, 1, 12, 30, tzinfo=UTC),
+            base_graph_revision=1,
+            applied_graph_revision=2,
+        )
+        scope = ImplementationScope(
+            approval=approval,
+            title="Change attribution",
+            records=(record,),
+            digest="c" * 64,
+        )
+        contract = ImplementationContract(
+            id=uuid4(),
+            scope=scope,
+            authorized_by="Fixture Owner",
+            authorized_at=datetime(2026, 1, 1, 12, 30, tzinfo=UTC),
+            authorized_graph_revision=2,
+        )
+
+        connection.execute(
+            """
+            INSERT INTO implementation_contracts (id, proposal_id, scope_digest, payload)
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                str(contract.id),
+                str(proposal_id),
+                contract.scope.digest,
+                contract.model_dump_json(),
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO implementation_evidence (
+                id, record_id, record_revision, source_commit, payload, recorded_at, contract_id
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid4()),
+                str(record.id),
+                record.revision,
+                "a" * 40,
+                "{}",
+                CREATED_AT,
+                str(contract.id),
+            ),
+        )
+
+    with sqlite3.connect(database) as connection:
+        migrate_v9_to_v10(connection)
+        connection.execute("UPDATE metadata SET value = 10 WHERE key = 'schema_version'")
+
+
+def v10_snapshot(database):
+    snapshot = v9_snapshot(database)
+
+    with sqlite3.connect(database) as connection:
+        snapshot["implementation_contracts"] = [
+            tuple(row)
+            for row in connection.execute(
+                """
+                SELECT id, proposal_id, scope_digest, payload
+                FROM implementation_contracts
+                ORDER BY id
+                """
+            )
+        ]
+        snapshot["implementation_evidence"] = [
+            tuple(row)
+            for row in connection.execute("SELECT * FROM implementation_evidence ORDER BY id")
+        ]
+
+    return snapshot
+
+
+def test_migration_v10_to_v11_adds_execution_scope_columns(tmp_path):
+    from ody_mcp.migrations import migrate_v10_to_v11
+
+    database = tmp_path / "v10.sqlite3"
+    build_v10_database(database)
+
+    before = v10_snapshot(database)
+    assert before["schema_version"] == 10
+    assert before["graph_revision"] == 2
+    assert len(before["implementation_contracts"]) == 1
+    assert len(before["implementation_evidence"]) == 1
+
+    store = ProjectStore(database)
+    assert MIGRATIONS[10] is migrate_v10_to_v11
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 11
+
+    after = v10_snapshot(database)
+    assert after["schema_version"] == 11
+
+    for key in (
+        "graph_revision",
+        "tables",
+        "engineering_records",
+        "record_revisions",
+        "relationships",
+        "proposals",
+        "proposal_revisions",
+        "approvals",
+        "request_receipts",
+        "implementation_contracts",
+        "implementation_evidence",
+    ):
+        assert after[key] == before[key], key
+
+    with sqlite3.connect(database) as connection:
+        columns = {
+            row[1]: row for row in connection.execute("PRAGMA table_info(implementation_contracts)")
+        }
+
+        assert columns["baseline_commit"][2] == "TEXT"
+        assert columns["baseline_commit"][3] == 0
+        assert columns["allowed_paths"][2] == "TEXT"
+        assert columns["allowed_paths"][3] == 0
+
+        assert (
+            connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM implementation_contracts
+                WHERE baseline_commit IS NOT NULL
+                   OR allowed_paths IS NOT NULL
+                """
+            ).fetchone()[0]
+            == 0
+        )
+
+        for payload, digest in connection.execute(
+            "SELECT payload, digest FROM change_proposal_revisions"
+        ):
+            assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
+
+    # A second migration is a no-op.
+    assert store.migrate_schema() == 11
+    assert v10_snapshot(database) == after
