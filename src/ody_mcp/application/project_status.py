@@ -49,38 +49,45 @@ def _where_block(handoff: EngineeringHandoff) -> list[str]:
     contract = handoff.contract
 
     if contract.exists and contract.contract_id is not None:
-        block.append(
-            f"- Active contract: {contract.contract_id} revision {contract.revision} "
-            f"({contract.revision_state})."
-        )
+        contract_id = _value(str(contract.contract_id), "contract.id")
+        revision = _value(str(contract.revision), "contract.revision")
+        revision_state = _value(str(contract.revision_state), "contract.revision_state")
+        block.append(f"- Active contract: {contract_id} revision {revision} ({revision_state}).")
     else:
         block.append("- Active contract: none.")
 
-    freshness = contract.freshness_state.value if contract.freshness_state else "not applicable"
+    freshness = (
+        _value(contract.freshness_state.value, "contract.freshness_state")
+        if contract.freshness_state
+        else "not applicable"
+    )
     block.append(f"- Freshness: {freshness}.")
 
     checkpoint = handoff.checkpoint
     if checkpoint.exists and checkpoint.checkpoint_id is not None:
-        block.append(f"- Active checkpoint: {checkpoint.checkpoint_id} ({checkpoint.status}).")
+        checkpoint_id = _value(str(checkpoint.checkpoint_id), "checkpoint.id")
+        status = _value(str(checkpoint.status), "checkpoint.status")
+        block.append(f"- Active checkpoint: {checkpoint_id} ({status}).")
     else:
         block.append("- Active checkpoint: none.")
 
     candidate = handoff.candidate
     if candidate.exists and candidate.is_attached_to_checkpoint and candidate.commit:
-        block.append(f"- Attached candidate: {candidate.commit}.")
+        commit = _value(candidate.commit, "candidate.commit")
+        block.append(f"- Attached candidate: {commit}.")
     else:
         block.append("- Attached candidate: none.")
 
-    block.append(
-        f"- Approved records: {handoff.approved_context.total_count} "
-        f"(omitted {handoff.approved_context.omitted_count})."
-    )
+    total = _value(str(handoff.approved_context.total_count), "approved_context.total_count")
+    omitted = _value(str(handoff.approved_context.omitted_count), "approved_context.omitted_count")
+    block.append(f"- Approved records: {total} (omitted {omitted}).")
     block.append(
         "- The contract records the exact authorized scope; freshness is derived, not stored."
     )
     if candidate.exists and not candidate.is_attached_to_checkpoint and candidate.commit:
+        commit = _value(candidate.commit, "candidate.commit")
         block.append(
-            f"- A candidate commit {candidate.commit} is recorded but is not attached to "
+            f"- A candidate commit {commit} is recorded but is not attached to "
             "the active checkpoint."
         )
     else:
@@ -117,7 +124,10 @@ def _next_block(handoff: EngineeringHandoff) -> list[str]:
         return block
 
     for action in handoff.next_actions:
-        state = "available" if action.available else "unavailable"
+        state = _value(
+            "available" if action.available else "unavailable",
+            "next_action.available",
+        )
         prefix = f"- {_value(action.action, 'next_action.action')}: {state} — "
         block.append(prefix + _fit(prefix, action.reason, "", "next_action.reason"))
     return block
@@ -139,14 +149,15 @@ def _not_implemented_block(handoff: EngineeringHandoff) -> list[str]:
 def render_project_status(handoff: EngineeringHandoff, *, generated: datetime) -> str:
     """Render one project status document from an existing handoff."""
     title = _fit("# ", handoff.project.name, " — status", "project.name")
+    schema = _value(str(handoff.project.schema_version), "project.schema_version")
+    graph = _value(str(handoff.project.graph_revision), "project.graph_revision")
+    ody_version = _value(handoff.project.ody_version, "project.ody_version")
     blocks = [
         [f"# {title} — status"],
         ["**Generated file.** Editing it changes nothing."],
         [
             f"generated: {_value(generated.isoformat(), 'generated')}",
-            f"- Schema {handoff.project.schema_version}, graph revision "
-            f"{handoff.project.graph_revision}, Ody "
-            f"{_value(handoff.project.ody_version, 'project.ody_version')}.",
+            f"- Schema {schema}, graph revision {graph}, Ody {ody_version}.",
             "- This document is derived from recorded state; it is not source.",
         ],
         _where_block(handoff),

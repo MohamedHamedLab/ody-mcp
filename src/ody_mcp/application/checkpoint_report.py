@@ -129,10 +129,12 @@ def _built_block(data: CheckpointReportData) -> list[str]:
             if not matching:
                 continue
             first = matching[0]
+            short_id = _value(str(first.id)[:12], "evidence.id")
+            count = _value(str(len(matching)), "evidence.count")
             if len(matching) == 1:
-                label = f"evidence {str(first.id)[:12]}…"
+                label = f"evidence {short_id}…"
             else:
-                label = f"{len(matching)} evidence records (first {str(first.id)[:12]}…)"
+                label = f"{count} evidence records (first {short_id}…)"
             prefix = "- "
             suffix = f": {label}"
             block_path = _fit(prefix, path, suffix, "plan.files.path")
@@ -164,7 +166,11 @@ def _ran_block(data: CheckpointReportData) -> list[str]:
     block = ["## What ran"]
     observations = [item for item in data.evidence if item.verification is not None]
     passed, failed, blocked = _outcome_counts(observations)
-    block.append(f"- Recorded outcomes: passed {passed}, failed {failed}, blocked {blocked}.")
+    block.append(
+        f"- Recorded outcomes: passed {_value(str(passed), 'evidence.passed_count')}, "
+        f"failed {_value(str(failed), 'evidence.failed_count')}, "
+        f"blocked {_value(str(blocked), 'evidence.blocked_count')}."
+    )
 
     if data.candidate is None:
         block.append("- No candidate is attached, so no observation can be derived.")
@@ -173,7 +179,7 @@ def _ran_block(data: CheckpointReportData) -> list[str]:
     if not observations:
         block.append(
             f"- No verification observation is recorded for candidate "
-            f"{data.candidate.candidate_commit}."
+            f"{_value(data.candidate.candidate_commit, 'candidate.commit')}."
         )
 
     for item in observations:
@@ -182,15 +188,15 @@ def _ran_block(data: CheckpointReportData) -> list[str]:
             f"- {_value(verification.method, 'evidence.verification.method')}: "
             f"{_value(verification.outcome.value, 'evidence.verification.outcome')} — "
         )
-        suffix = f" (evidence {item.id})."
+        suffix = f" (evidence {_value(str(item.id), 'evidence.id')})."
         summary = _fit(prefix, verification.summary, suffix, "evidence.verification.summary")
         block.append(prefix + summary + suffix)
 
     unverified = [item for item in data.evidence if item.verification is None]
     if unverified:
         block.append(
-            f"- {len(unverified)} implementation evidence record(s) have no verification "
-            "observation."
+            f"- {_value(str(len(unverified)), 'evidence.unverified_count')} implementation "
+            "evidence record(s) have no verification observation."
         )
     return block
 
@@ -241,10 +247,16 @@ def _results_block(data: CheckpointReportData) -> list[str]:
         except (ValueError, AttributeError, TypeError):
             criterion_id = None
         statement = statements.get(criterion_id) if criterion_id is not None else None
-        label = (
-            statement if statement is not None else f"<unresolved criterion> {check.criterion_id}"
+        if statement is not None:
+            label = statement.rstrip(".")
+        else:
+            label = (
+                f"<unresolved criterion> {_value(check.criterion_id, 'plan.checks.criterion_id')}"
+            )
+        outcome = _value(
+            _observed_outcome(data.evidence, criterion_id),
+            "plan.checks.outcome",
         )
-        outcome = _observed_outcome(data.evidence, criterion_id)
         prefix = "- "
         suffix = f": {outcome}."
         block.append(prefix + _fit(prefix, label, suffix, "plan.checks.criterion") + suffix)
@@ -258,23 +270,47 @@ def _scope_block(data: CheckpointReportData) -> list[str]:
         block.append("- No candidate is attached, so no scope verdict is stored.")
     else:
         summary: CandidateScopeSummary = data.candidate.scope_summary
-        block.append(f"- Verdict: {summary.verdict}.")
+        verdict = _value(str(summary.verdict), "candidate.scope_summary.verdict")
+        block.append(f"- Verdict: {verdict}.")
+        changed = _value(
+            str(summary.changed_path_count), "candidate.scope_summary.changed_path_count"
+        )
+        authorized = _value(
+            str(summary.authorized_path_count), "candidate.scope_summary.authorized_path_count"
+        )
+        unauthorized = _value(
+            str(summary.unauthorized_path_count), "candidate.scope_summary.unauthorized_path_count"
+        )
+        unsupported = _value(
+            str(summary.unsupported_path_count), "candidate.scope_summary.unsupported_path_count"
+        )
+        ignored = _value(
+            str(summary.ignored_pre_existing_count),
+            "candidate.scope_summary.ignored_pre_existing_count",
+        )
         block.append(
-            f"- Changed {summary.changed_path_count}; authorized "
-            f"{summary.authorized_path_count}; unauthorized "
-            f"{summary.unauthorized_path_count}; unsupported "
-            f"{summary.unsupported_path_count}; ignored pre-existing "
-            f"{summary.ignored_pre_existing_count}."
+            f"- Changed paths {changed}; authorized {authorized}; "
+            f"unauthorized {unauthorized}; unsupported {unsupported}; "
+            f"ignored pre-existing {ignored}."
         )
         if summary.unchecked_reason:
-            block.append(f"- Unchecked reason: {summary.unchecked_reason}.")
+            prefix = "- Unchecked reason: "
+            reason = _fit(
+                prefix,
+                summary.unchecked_reason,
+                ".",
+                "candidate.scope_summary.unchecked_reason",
+            )
+            block.append(prefix + reason + ".")
         if summary.unauthorized_paths:
             joined = ", ".join(summary.unauthorized_paths)
             prefix = "- Unauthorized paths: "
+            omitted = _value(
+                str(summary.omitted_unauthorized_path_count),
+                "candidate.scope_summary.omitted_unauthorized_path_count",
+            )
             suffix = (
-                f" ({summary.omitted_unauthorized_path_count} more omitted)."
-                if summary.omitted_unauthorized_path_count
-                else "."
+                f" ({omitted} more omitted)." if summary.omitted_unauthorized_path_count else "."
             )
             block.append(
                 prefix
@@ -282,9 +318,11 @@ def _scope_block(data: CheckpointReportData) -> list[str]:
                 + suffix
             )
         elif summary.omitted_unauthorized_path_count:
-            block.append(
-                f"- {summary.omitted_unauthorized_path_count} unauthorized path(s) were omitted."
+            omitted = _value(
+                str(summary.omitted_unauthorized_path_count),
+                "candidate.scope_summary.omitted_unauthorized_path_count",
             )
+            block.append(f"- {omitted} unauthorized path(s) were omitted.")
         else:
             block.append("- Unauthorized paths: none recorded.")
 
@@ -316,7 +354,8 @@ def _open_block(data: CheckpointReportData) -> list[str]:
     blockers = _unresolved_blockers(data.events)
     if blockers:
         for event in blockers:
-            prefix = f"- Checkpoint blocker (event {event.sequence}): "
+            sequence = _value(str(event.sequence), "checkpoint.event.sequence")
+            prefix = f"- Checkpoint blocker (event {sequence}): "
             block.append(prefix + _fit(prefix, event.body, "", "checkpoint.event.body"))
     else:
         block.append("- No unresolved checkpoint blocker is recorded.")
@@ -326,7 +365,8 @@ def _open_block(data: CheckpointReportData) -> list[str]:
     ]
     if stale:
         for reason in stale:
-            prefix = f"- Stale contract ({reason.code.value}): "
+            code = _value(reason.code.value, "contract.freshness.reason.code")
+            prefix = f"- Stale contract ({code}): "
             block.append(prefix + _fit(prefix, reason.message, "", "contract.freshness.reason"))
     else:
         block.append("- The contract is not stale.")
@@ -336,7 +376,8 @@ def _open_block(data: CheckpointReportData) -> list[str]:
     ]
     if errors:
         for issue in errors:
-            prefix = f"- Blocking validation ({issue.code.value}): "
+            code = _value(issue.code.value, "contract.validation.issue.code")
+            prefix = f"- Blocking validation ({code}): "
             block.append(prefix + _fit(prefix, issue.message, "", "contract.validation.issue"))
     else:
         block.append("- No blocking contract-validation error is recorded.")
@@ -345,7 +386,8 @@ def _open_block(data: CheckpointReportData) -> list[str]:
         block.append("- No candidate is attached, so coverage and scope cannot be derived.")
     elif data.uncovered:
         for item in data.uncovered:
-            prefix = f"- Uncovered criterion {item.criterion_id}: "
+            criterion = _value(str(item.criterion_id), "criterion.id")
+            prefix = f"- Uncovered criterion {criterion}: "
             block.append(prefix + _fit(prefix, item.statement, "", "criterion.statement"))
     else:
         block.append("- No acceptance criterion is uncovered at the candidate commit.")
@@ -357,7 +399,8 @@ def _open_block(data: CheckpointReportData) -> list[str]:
     ]
     if not_checked:
         for issue in not_checked:
-            prefix = f"- Not checked ({issue.code.value}): "
+            code = _value(issue.code.value, "contract.validation.not_checked.code")
+            prefix = f"- Not checked ({code}): "
             block.append(
                 prefix + _fit(prefix, issue.message, "", "contract.validation.not_checked")
             )
@@ -387,7 +430,10 @@ def render_checkpoint_report(data: CheckpointReportData, *, generated: datetime)
     ]
 
     blocks: list[list[str]] = [
-        [f"# Checkpoint {data.ordinal} — {_value(checkpoint.title, 'checkpoint.title')} — report"],
+        [
+            f"# Checkpoint {_value(str(data.ordinal), 'checkpoint.ordinal')} — "
+            f"{_value(checkpoint.title, 'checkpoint.title')} — report"
+        ],
         ["**Generated file.** This records what happened. It is not acceptance."],
         _built_block(data),
         _ran_block(data),

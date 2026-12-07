@@ -7,6 +7,7 @@ what it does not prove. None of them claims acceptance or approval.
 
 # ruff: noqa: F811 - the imported fixtures are parameters of the tests below.
 
+import json
 import re
 import sqlite3
 from datetime import UTC, datetime
@@ -254,7 +255,8 @@ def test_checkpoint_report_names_an_uncovered_criterion(reported, project_store)
 
     results = _section(document, "## Results against the plan")
     still_open = _section(document, "## What is still open")
-    assert criterion.statement in results
+    assert criterion.statement.rstrip(".") in results
+    assert f"{criterion.statement}: no observation recorded" not in results
     assert "no observation recorded" in results
     assert str(criterion.id) in still_open
 
@@ -287,6 +289,27 @@ def test_checkpoint_report_refuses_a_multiline_title(reported, project_store):
         render_checkpoint_report_for(project_store, reported.checkpoint.id, generated=_FIXED)
 
     assert "checkpoint.title" in str(raised.value)
+
+
+def test_checkpoint_report_refuses_a_multiline_unchecked_reason(reported, project_store):
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            "SELECT scope_summary FROM implementation_candidates WHERE id = ?",
+            (str(reported.candidate.id),),
+        ).fetchone()
+        summary = json.loads(row["scope_summary"])
+        summary["unchecked_reason"] = "bad\n## Injected"
+        connection.execute(
+            "UPDATE implementation_candidates SET scope_summary = ? WHERE id = ?",
+            (json.dumps(summary), str(reported.candidate.id)),
+        )
+
+    with pytest.raises(CheckpointReportError) as raised:
+        render_checkpoint_report_for(project_store, reported.checkpoint.id, generated=_FIXED)
+
+    assert "unchecked_reason" in str(raised.value)
+    assert "## Injected" not in str(raised.value)
 
 
 def test_checkpoint_report_without_a_candidate_says_so_everywhere(no_candidate, project_store):
