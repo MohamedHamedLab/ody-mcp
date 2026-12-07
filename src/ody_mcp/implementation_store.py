@@ -466,6 +466,30 @@ def decode_contract_revision(
     return contract
 
 
+def _validate_stored_contract(
+    connection: sqlite3.Connection,
+    contract_id: UUID,
+    contract_row: sqlite3.Row,
+    selected_revision: int,
+    contract: ImplementationContract,
+) -> None:
+    scope = contract.scope
+    if (
+        contract.id != contract_id
+        or str(scope.approval.proposal_id) != contract_row["proposal_id"]
+        or (selected_revision == 1 and scope.digest != contract_row["scope_digest"])
+        or scope
+        != _load_scope(
+            connection,
+            scope.approval.proposal_id,
+            scope.approval.proposal_revision,
+            tuple(record.id for record in scope.records),
+            _execution_scope(scope),
+        )
+    ):
+        raise ImplementationContractError("Stored contract does not match its approved scope.")
+
+
 def load_contract(
     connection: sqlite3.Connection,
     contract_id: UUID,
@@ -509,21 +533,45 @@ def load_contract(
         ):
             raise ImplementationContractError(_unusable_revision_message(selected, contract_id))
 
-    scope = contract.scope
-    if (
-        contract.id != contract_id
-        or str(scope.approval.proposal_id) != row["proposal_id"]
-        or (selected_revision == 1 and scope.digest != row["scope_digest"])
-        or scope
-        != _load_scope(
-            connection,
-            scope.approval.proposal_id,
-            scope.approval.proposal_revision,
-            tuple(record.id for record in scope.records),
-            _execution_scope(scope),
+    _validate_stored_contract(connection, contract_id, row, selected_revision, contract)
+    return contract
+
+
+def load_contract_document(
+    connection: sqlite3.Connection,
+    contract_id: UUID,
+    revision: int,
+) -> ImplementationContract:
+    """Load one contract revision document regardless of its lifecycle state.
+
+    Read-only retrieval for listing. Draft, revoked and superseded revisions
+    are returned exactly as stored; loading one never authorizes work and never
+    relaxes the checks used by scope enforcement. Identity, digest and scope
+    are still verified against the contract row.
+    """
+    schema_version = _require_contract_schema(connection)
+    row = connection.execute(
+        "SELECT proposal_id, scope_digest, payload FROM implementation_contracts WHERE id = ?",
+        (str(contract_id),),
+    ).fetchone()
+    if row is None:
+        raise ImplementationContractError(f"Implementation contract not found: {contract_id}")
+
+    if schema_version < 12:
+        if revision != 1:
+            raise ImplementationContractError(
+                f"Implementation contract revision {revision} does not exist: {contract_id}"
+            )
+        contract = ImplementationContract.model_validate_json(row["payload"])
+    else:
+        selected = _select_contract_revision(connection, contract_id, revision, schema_version)
+        contract = decode_contract_revision(
+            contract_id, selected["revision"], selected["payload"], selected["digest"]
         )
-    ):
-        raise ImplementationContractError("Stored contract does not match its approved scope.")
+        if schema_version >= 13:
+            contract = _overlay_authorization_attribution(contract, selected, contract_id)
+
+    _validate_stored_contract(connection, contract_id, row, revision, contract)
     return contract
 
 
@@ -532,17 +580,35 @@ def list_implementation_contracts(
 ) -> list[ImplementationContract]:
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
-        _require_contract_schema(connection)
+        schema_version = _require_contract_schema(connection)
+        if schema_version < 12:
+            rows = connection.execute(
+                """
+                SELECT id FROM implementation_contracts
+                WHERE proposal_id = ?
+                ORDER BY scope_digest
+                LIMIT ? OFFSET ?
+                """,
+                (str(proposal_id), limit, offset),
+            )
+            return [load_contract(connection, UUID(row["id"])) for row in rows]
+
+        # Listing reports what exists, whatever state each revision is in.
+        # current_revision is the document the contract currently stands at;
+        # state stays available through the contract and history tools.
         rows = connection.execute(
             """
-            SELECT id FROM implementation_contracts
+            SELECT id, current_revision FROM implementation_contracts
             WHERE proposal_id = ?
             ORDER BY scope_digest
             LIMIT ? OFFSET ?
             """,
             (str(proposal_id), limit, offset),
         )
-        return [load_contract(connection, UUID(row["id"])) for row in rows]
+        return [
+            load_contract_document(connection, UUID(row["id"]), row["current_revision"])
+            for row in rows
+        ]
 
 
 def load_contract_revision_status(

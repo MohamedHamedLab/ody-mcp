@@ -467,7 +467,15 @@ def build_server(store: ProjectStore) -> MCPServer:
         limit: Annotated[int, Field(ge=1, le=100)] = 20,
         offset: Annotated[int, Field(ge=0)] = 0,
     ) -> list[ImplementationContract]:
-        """List owner-authorized implementation contracts saved for an applied proposal."""
+        """
+        List implementation contracts saved for an applied proposal.
+
+        Each item is the document of the contract's current revision, regardless
+        of state: authorized, draft, revoked or superseded. One contract's state
+        never prevents listing the others. The item shape carries no state, so
+        read the state with get_implementation_contract or
+        get_implementation_contract_history.
+        """
         return read_implementation_contracts(store, proposal_id, limit, offset)
 
     @_register_tool()
