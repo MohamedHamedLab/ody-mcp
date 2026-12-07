@@ -361,6 +361,9 @@ for another focused change. [Verification guidance](.opencode/skills/verificatio
 | `status` | Inspect project identity, schema version, and graph revision. |
 | `handoff` | Print the read-only engineering handoff bundle as JSON. |
 | `brief` | Render one checkpoint plan as a locked Markdown brief with a plan digest. |
+| `report` | Render one checkpoint report of what was built and observed. |
+| `status-report` | Render the engineering handoff as a generated project status document. |
+| `traceability-report` | Render the traceability report as a generated Markdown document. |
 | `migrate` | Upgrade an existing database explicitly. |
 | `serve` | Launch a local stdio MCP server from a configured client. |
 | `story-graph` | Export a story graph for a Git commit as Mermaid. |
@@ -1005,6 +1008,27 @@ sha256 digest of the canonical plan JSON. Once a brief exists,
 longer matches the stored plan, naming both digests, so approval binds to the
 recorded plan rather than to edited prose. Approving without `--file` is
 unchanged.
+
+### Generated reports
+
+Three further commands render derived Markdown documents. `ody-mcp report`
+writes a checkpoint report to `.ody/reports/checkpoint-<id>-report.md`,
+`ody-mcp status-report` writes the engineering handoff as `.ody/status.md`, and
+`ody-mcp traceability-report` writes the traceability report as
+`.ody/traceability.md`; each accepts `--out` to choose another path. They are
+derived output, regenerated from recorded state rather than edited, and
+`.ody/reports/`, `.ody/status.md` and `.ody/traceability.md` are gitignored.
+
+All generated documents share one writer and one set of format rules: no
+tables, no line over 100 characters, a body between 30 and 90 lines, exactly
+one trailing newline, and an atomic write that leaves no file when rendering
+fails. The checkpoint report states what was built, what ran, results against
+the plan, scope and what is still open, using only recorded evidence and the
+stored scope verdict; it never attributes a change from event prose. The status
+document projects the handoff; the traceability document keeps structural
+errors separate from completeness advisories. None of these documents claims
+acceptance, approval, review findings or drift detection, and none changes the
+engineering graph.
 
 Checkpoints created before schema 18 record that no structured plan was
 captured. That placeholder is honest, not a fabricated plan, and such a legacy
