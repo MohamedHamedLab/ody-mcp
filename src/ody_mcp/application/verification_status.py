@@ -39,9 +39,7 @@ class RecordProgress(BaseModel):
     status: VerificationStatus
     latest_evidence: RecordedEvidence | None = None
     observations: list[RecordedEvidence] = Field(default_factory=list)
-    observations_by_method: dict[str, list[RecordedEvidence]] = Field(
-        default_factory=dict
-    )
+    observations_by_method: dict[str, list[RecordedEvidence]] = Field(default_factory=dict)
     stale_evidence: list[RecordedEvidence] = Field(default_factory=list)
     covered_criterion_ids: list[UUID] = Field(default_factory=list)
     uncovered_criteria: list[AcceptanceCriterion] = Field(default_factory=list)
@@ -87,18 +85,12 @@ def _covered_and_uncovered(
             evidence.verification is not None
             and evidence.verification.outcome is VerificationOutcome.PASSED
         ):
-            covered |= (
-                set(evidence.verification.acceptance_criterion_ids) & own_criteria
-            )
+            covered |= set(evidence.verification.acceptance_criterion_ids) & own_criteria
     covered_ids = [
-        criterion.id
-        for criterion in record.acceptance_criteria
-        if criterion.id in covered
+        criterion.id for criterion in record.acceptance_criteria if criterion.id in covered
     ]
     uncovered = [
-        criterion
-        for criterion in record.acceptance_criteria
-        if criterion.id not in covered
+        criterion for criterion in record.acceptance_criteria if criterion.id not in covered
     ]
     return covered_ids, uncovered
 
@@ -134,8 +126,7 @@ def record_progress(
     identity = (
         "payload, id, record_id, record_revision, source_commit, contract_id"
         if get_schema_version(connection) >= 7
-        else "payload, id, record_id, record_revision, source_commit, "
-        "NULL AS contract_id"
+        else "payload, id, record_id, record_revision, source_commit, NULL AS contract_id"
     )
     rows = connection.execute(
         f"""
@@ -156,8 +147,7 @@ def record_progress(
     applicable = [
         evidence
         for evidence in decoded
-        if evidence.record_revision == record.revision
-        and evidence.source_commit == source_commit
+        if evidence.record_revision == record.revision and evidence.source_commit == source_commit
     ]
     applicable_ids = {evidence.id for evidence in applicable}
     stale = [evidence for evidence in decoded if evidence.id not in applicable_ids]
@@ -177,9 +167,7 @@ def record_progress(
     progress.stale_evidence = stale
     progress.latest_evidence = applicable[0]
 
-    verification = [
-        evidence for evidence in applicable if evidence.verification is not None
-    ]
+    verification = [evidence for evidence in applicable if evidence.verification is not None]
     by_method: dict[str, list[RecordedEvidence]] = {}
     for evidence in verification:
         by_method.setdefault(evidence.verification.method, []).append(evidence)
@@ -202,8 +190,7 @@ def record_progress(
         else:
             progress.status = VerificationStatus.NOT_VERIFIED
     elif any(
-        evidence.verification.outcome is VerificationOutcome.PASSED
-        for evidence in verification
+        evidence.verification.outcome is VerificationOutcome.PASSED for evidence in verification
     ):
         progress.status = VerificationStatus.VERIFIED
     else:

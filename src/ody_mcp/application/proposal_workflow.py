@@ -315,8 +315,7 @@ class ProposalValidator:
                     _issue(
                         IssueCategory.STRUCTURAL,
                         IssueCode.PROPOSAL_NOT_DRAFT,
-                        f"Proposal {proposal_id} is {proposal.status.value}, "
-                        "not draft.",
+                        f"Proposal {proposal_id} is {proposal.status.value}, not draft.",
                     )
                 ],
             )
@@ -352,8 +351,7 @@ class ProposalValidator:
                     _issue(
                         IssueCategory.INTEGRITY,
                         IssueCode.PAYLOAD_INTEGRITY,
-                        f"Stored proposal revision is missing: "
-                        f"{proposal_id}@{revision}",
+                        f"Stored proposal revision is missing: {proposal_id}@{revision}",
                     )
                 )
 
@@ -393,9 +391,7 @@ class ProposalValidator:
 
         issues.extend(simulation_issues)
 
-        if any(
-            issue.category is IssueCategory.STRUCTURAL for issue in simulation_issues
-        ):
+        if any(issue.category is IssueCategory.STRUCTURAL for issue in simulation_issues):
             structurally_applicable = False
 
         if any(issue.category is IssueCategory.STALE for issue in simulation_issues):

@@ -122,12 +122,8 @@ def _compare_items[T, K](
     previous = {key(item): item for item in before}
     current = {key(item): item for item in after}
     return RevisionItems[T](
-        added=[
-            item for identifier, item in current.items() if identifier not in previous
-        ],
-        removed=[
-            item for identifier, item in previous.items() if identifier not in current
-        ],
+        added=[item for identifier, item in current.items() if identifier not in previous],
+        removed=[item for identifier, item in previous.items() if identifier not in current],
         changed=[
             RevisionChange[T](before=previous[identifier], after=item)
             for identifier, item in current.items()
@@ -175,12 +171,8 @@ def compare_proposal_revisions(
         from_digest=proposal_digest(before),
         to_digest=proposal_digest(after),
         metadata=metadata,
-        operations=_compare_items(
-            before.operations, after.operations, _operation_target
-        ),
-        open_questions=_compare_items(
-            before.open_questions, after.open_questions, lambda q: q.id
-        ),
+        operations=_compare_items(before.operations, after.operations, _operation_target),
+        open_questions=_compare_items(before.open_questions, after.open_questions, lambda q: q.id),
     )
 
 

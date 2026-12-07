@@ -40,7 +40,11 @@ def get_record_provenance(
         record = load_record(connection, record_id, revision)
         matches = connection.execute(
             """
-            SELECT proposal.id, proposal.status, proposal.current_revision, approval.proposal_revision
+            SELECT
+                proposal.id,
+                proposal.status,
+                proposal.current_revision,
+                approval.proposal_revision
             FROM proposal_approvals AS approval
             JOIN change_proposals AS proposal ON proposal.id = approval.proposal_id
             JOIN change_proposal_revisions AS revision
@@ -48,7 +52,10 @@ def get_record_provenance(
                 AND revision.revision = approval.proposal_revision
             WHERE EXISTS (
                 SELECT 1 FROM json_each(revision.payload, '$.operations') AS operation
-                WHERE json_extract(operation.value, '$.operation') IN ('create_record', 'revise_record')
+                WHERE json_extract(operation.value, '$.operation') IN (
+                    'create_record',
+                    'revise_record'
+                )
                     AND json_extract(operation.value, '$.record.id') = ?
                     AND json_extract(operation.value, '$.record.revision') = ?
             )
@@ -60,9 +67,7 @@ def get_record_provenance(
         if not matches:
             return RecordProvenance(record=record)
         if len(matches) > 1:
-            raise ProposalIntegrityError(
-                "Multiple approvals claim the same record revision."
-            )
+            raise ProposalIntegrityError("Multiple approvals claim the same record revision.")
 
         match = matches[0]
         proposal_id = UUID(match["id"])
@@ -75,8 +80,7 @@ def get_record_provenance(
             or approval.proposal_digest != proposal_digest(stored)
             or approval.base_graph_revision != stored.base_graph_revision
             or not any(
-                isinstance(operation, (CreateRecord, ReviseRecord))
-                and operation.record == record
+                isinstance(operation, (CreateRecord, ReviseRecord)) and operation.record == record
                 for operation in stored.operations
             )
         ):

@@ -131,9 +131,7 @@ class ImpactAnalyzer:
                 record_id,
             )
 
-            queue: deque[tuple[UUID, list[ImpactStep], int]] = deque(
-                [(record_id, [], 0)]
-            )
+            queue: deque[tuple[UUID, list[ImpactStep], int]] = deque([(record_id, [], 0)])
 
             visited = {record_id}
 
@@ -163,10 +161,7 @@ class ImpactAnalyzer:
                     already_known = (
                         other_id == record_id
                         or other_id in potential
-                        or (
-                            other_id in context
-                            and category == ImpactCategory.RELATED_CONTEXT
-                        )
+                        or (other_id in context and category == ImpactCategory.RELATED_CONTEXT)
                     )
 
                     if not already_known:
@@ -228,9 +223,7 @@ class ImpactAnalyzer:
             remaining = max_records - len(impact_selected)
             context_selected = context_candidates[:remaining]
 
-            result_limited = (
-                len(impact_candidates) + len(context_candidates) > max_records
-            )
+            result_limited = len(impact_candidates) + len(context_candidates) > max_records
 
             if work_limited:
                 truncated_reason = ImpactTruncationReason.WORK_LIMIT

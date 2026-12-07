@@ -138,9 +138,7 @@ class PreviewRecordRevision(BaseModel):
     latest_revision: int | None = None
     proposed: KnowledgeRecord
     field_changes: tuple[PreviewFieldChange, ...] = ()
-    criterion_changes: PreviewCriterionChanges = Field(
-        default_factory=PreviewCriterionChanges
-    )
+    criterion_changes: PreviewCriterionChanges = Field(default_factory=PreviewCriterionChanges)
     problem: str | None = None
 
 
@@ -235,9 +233,7 @@ def _field_changes(
     after = proposed.model_dump(mode="json")
 
     fields = [name for name in after if name not in _STRUCTURAL_FIELDS]
-    fields.extend(
-        name for name in before if name not in _STRUCTURAL_FIELDS and name not in after
-    )
+    fields.extend(name for name in before if name not in _STRUCTURAL_FIELDS and name not in after)
 
     changes = []
 
@@ -267,10 +263,7 @@ def _criterion_changes(
         else {}
     )
     after = (
-        {
-            criterion.id: criterion.statement
-            for criterion in proposed.acceptance_criteria
-        }
+        {criterion.id: criterion.statement for criterion in proposed.acceptance_criteria}
         if isinstance(proposed, Behavior)
         else {}
     )
@@ -462,9 +455,7 @@ def _build_preview(
                 latest_revision=latest_revision,
                 proposed=operation.record,
                 field_changes=(
-                    _field_changes(current, operation.record)
-                    if current is not None
-                    else ()
+                    _field_changes(current, operation.record) if current is not None else ()
                 ),
                 criterion_changes=_criterion_changes(
                     current,
@@ -494,13 +485,9 @@ def _build_preview(
         problems = []
 
         if source is None:
-            problems.append(
-                f"Source record {operation.relationship.source.id} does not exist."
-            )
+            problems.append(f"Source record {operation.relationship.source.id} does not exist.")
         if target is None:
-            problems.append(
-                f"Target record {operation.relationship.target.id} does not exist."
-            )
+            problems.append(f"Target record {operation.relationship.target.id} does not exist.")
 
         relationship_additions.append(
             PreviewRelationshipAddition(
@@ -533,9 +520,7 @@ def _build_preview(
             relationship_retirements.append(
                 PreviewRelationshipRetirement(
                     relationship_id=operation.relationship_id,
-                    problem=(
-                        f"Relationship {operation.relationship_id} does not exist."
-                    ),
+                    problem=(f"Relationship {operation.relationship_id} does not exist."),
                 )
             )
 
@@ -557,14 +542,10 @@ def _build_preview(
             PreviewRelationshipRetirement(
                 relationship_id=operation.relationship_id,
                 source=(
-                    RecordReference(id=source.id, kind=source.kind)
-                    if source is not None
-                    else None
+                    RecordReference(id=source.id, kind=source.kind) if source is not None else None
                 ),
                 target=(
-                    RecordReference(id=target.id, kind=target.kind)
-                    if target is not None
-                    else None
+                    RecordReference(id=target.id, kind=target.kind) if target is not None else None
                 ),
                 kind=RelationshipKind(row["kind"]),
                 source_title=source.title if source is not None else None,
@@ -694,9 +675,7 @@ def approve_proposal(
                 f"revision {graph_revision}."
             )
 
-        blocking = tuple(
-            question for question in stored.open_questions if question.blocking
-        )
+        blocking = tuple(question for question in stored.open_questions if question.blocking)
 
         if blocking:
             raise ProposalBlockingQuestionsError(

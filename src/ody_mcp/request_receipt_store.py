@@ -43,9 +43,7 @@ def canonical_request_payload(request: BaseModel) -> str:
 
 def request_digest(request: BaseModel) -> str:
     """Hash the canonical JSON of a validated request model with SHA-256."""
-    return hashlib.sha256(
-        canonical_request_payload(request).encode("utf-8")
-    ).hexdigest()
+    return hashlib.sha256(canonical_request_payload(request).encode("utf-8")).hexdigest()
 
 
 def get_receipt(

@@ -60,15 +60,11 @@ def _source_commit(value: str) -> SourceCommit:
     try:
         return TypeAdapter(SourceCommit).validate_python(value)
     except ValidationError as error:
-        raise argparse.ArgumentTypeError(
-            "Provide a full lowercase Git commit hash."
-        ) from error
+        raise argparse.ArgumentTypeError("Provide a full lowercase Git commit hash.") from error
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Ody engineering knowledge and governance"
-    )
+    parser = argparse.ArgumentParser(description="Ody engineering knowledge and governance")
 
     commands = parser.add_subparsers(
         dest="command",
@@ -112,9 +108,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Limit scope to this requirement or behavior. Repeat for multiple records.",
     )
-    contract_parser.add_argument(
-        "--approver", help="The human authorizing implementation."
-    )
+    contract_parser.add_argument("--approver", help="The human authorizing implementation.")
 
     approve_parser = commands.add_parser(
         "approve",
@@ -160,9 +154,7 @@ def _is_interactive_terminal() -> bool:
 
 def _require_interactive_terminal() -> None:
     if not _is_interactive_terminal():
-        raise AuthorizationRequiredError(
-            "This command requires an interactive terminal."
-        )
+        raise AuthorizationRequiredError("This command requires an interactive terminal.")
 
 
 def _confirm(prompt: str = "Apply this proposal revision? [y/N]: ") -> bool:
@@ -178,10 +170,7 @@ def _confirm(prompt: str = "Apply this proposal revision? [y/N]: ") -> bool:
 
 
 def _render_record(record: KnowledgeRecord, prefix: str = "") -> None:
-    print(
-        f"{prefix}{record.kind.value}: {record.title} "
-        f"({record.id}, revision {record.revision})"
-    )
+    print(f"{prefix}{record.kind.value}: {record.title} ({record.id}, revision {record.revision})")
 
     if isinstance(record, Requirement):
         print(f"{prefix}  Requirement kind: {record.requirement_kind.value}")
@@ -244,8 +233,7 @@ def _render_preview(preview: ProposalPreview) -> None:
     print(f"Eligibility: {eligibility}")
     print(f"Digest: {preview.digest}")
     print(
-        f"Graph revision: {preview.base_graph_revision} "
-        f"(current {preview.current_graph_revision})"
+        f"Graph revision: {preview.base_graph_revision} (current {preview.current_graph_revision})"
     )
     print(f"Summary: {preview.summary}")
     print(f"Rationale: {preview.rationale}")
@@ -312,9 +300,7 @@ def _render_preview(preview: ProposalPreview) -> None:
             print("  Changed criteria:")
 
             for change in changes.changed:
-                print(
-                    f"    {change.criterion_id}: {change.before!r} -> {change.after!r}"
-                )
+                print(f"    {change.criterion_id}: {change.before!r} -> {change.after!r}")
 
     print("Relationship additions:")
 
@@ -366,10 +352,7 @@ def _render_approval(approval: Approval) -> None:
     print(f"- Approved at: {approval.approved_at.isoformat()}")
     print(f"- Proposal revision: {approval.proposal_revision}")
     print(f"- Digest: {approval.proposal_digest}")
-    print(
-        f"- Graph revision: {approval.base_graph_revision} -> "
-        f"{approval.applied_graph_revision}"
-    )
+    print(f"- Graph revision: {approval.base_graph_revision} -> {approval.applied_graph_revision}")
 
 
 def _run_approval(
@@ -391,8 +374,7 @@ def _run_approval(
         if preview.approval is None:
             parser.exit(
                 1,
-                "Ody error: Proposal is applied without an approval "
-                "record. Nothing was changed.\n",
+                "Ody error: Proposal is applied without an approval record. Nothing was changed.\n",
             )
 
         if (
@@ -445,20 +427,13 @@ def _run_approval(
         print(f"Graph revision: {outcome.approval.applied_graph_revision}")
 
     else:
-        print(
-            "Proposal was already applied; existing approval returned "
-            f"({outcome.approval.id})."
-        )
+        print(f"Proposal was already applied; existing approval returned ({outcome.approval.id}).")
 
 
-def _run_implementation_authorization(
-    store: ProjectStore, args: argparse.Namespace
-) -> None:
+def _run_implementation_authorization(store: ProjectStore, args: argparse.Namespace) -> None:
     _require_interactive_terminal()
 
-    scope = preview_implementation_scope(
-        store, args.proposal, args.revision, tuple(args.record)
-    )
+    scope = preview_implementation_scope(store, args.proposal, args.revision, tuple(args.record))
     print(f"Implementation scope for {scope.title}")
     print(
         f"Applied proposal {scope.approval.proposal_id} revision {scope.approval.proposal_revision}"
@@ -466,7 +441,8 @@ def _run_implementation_authorization(
     print(f"Scope digest {scope.digest}")
     for record in scope.records:
         print(
-            f"- {record.kind.value.title()} {record.title} ({record.id}, revision {record.revision})"
+            f"- {record.kind.value.title()} {record.title} "
+            f"({record.id}, revision {record.revision})"
         )
         print(f"  {record.statement}")
         if isinstance(record, Behavior):
@@ -529,7 +505,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         elif args.command == "approve":
             _run_approval(parser, store, args)
 
-    except Exception as error:  # noqa: BLE001 - CLI boundary maps or sanitizes failures
+    # CLI boundary: every failure reaching this point is mapped or sanitized.
+    except Exception as error:
         failure = public_failure(error)
 
         if failure is not None:

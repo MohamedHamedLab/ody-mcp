@@ -35,9 +35,7 @@ def load_payload(store, record_id: UUID, revision: int) -> str:
     return row["payload"]
 
 
-def rewrite_record_payload(
-    store, record_id: UUID, stored_revision: int, **changes
-) -> None:
+def rewrite_record_payload(store, record_id: UUID, stored_revision: int, **changes) -> None:
     with store.connect() as connection:
         row = connection.execute(
             """
@@ -100,9 +98,7 @@ READ_PATHS = [
 
 
 @pytest.mark.parametrize(("reader", "position"), READ_PATHS)
-def test_record_read_rejects_embedded_identifier_mismatch(
-    project_store, graph, reader, position
-):
+def test_record_read_rejects_embedded_identifier_mismatch(project_store, graph, reader, position):
     target = graph[position]
     rewrite_record_payload(project_store, target.id, target.revision, id=str(uuid4()))
 
@@ -115,9 +111,7 @@ def test_record_read_rejects_embedded_identifier_mismatch(
 
 
 @pytest.mark.parametrize(("reader", "position"), READ_PATHS)
-def test_record_read_rejects_embedded_kind_mismatch(
-    project_store, graph, reader, position
-):
+def test_record_read_rejects_embedded_kind_mismatch(project_store, graph, reader, position):
     target = graph[position]
     other_kind = "story" if target.kind.value == "requirement" else "requirement"
     rewrite_record_payload(project_store, target.id, target.revision, kind=other_kind)
@@ -131,9 +125,7 @@ def test_record_read_rejects_embedded_kind_mismatch(
 
 
 @pytest.mark.parametrize(("reader", "position"), READ_PATHS)
-def test_record_read_rejects_embedded_revision_mismatch(
-    project_store, graph, reader, position
-):
+def test_record_read_rejects_embedded_revision_mismatch(project_store, graph, reader, position):
     target = graph[position]
     rewrite_record_payload(
         project_store,

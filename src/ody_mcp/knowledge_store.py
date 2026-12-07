@@ -49,9 +49,7 @@ def decode_record(
         error=RecordIntegrityError,
         context=context,
     )
-    require_matching(
-        record.id, record_id, error=RecordIntegrityError, context=context, field="id"
-    )
+    require_matching(record.id, record_id, error=RecordIntegrityError, context=context, field="id")
     require_matching(
         record.kind.value,
         kind,
@@ -108,9 +106,7 @@ def insert_record_revision(
 
     else:
         if expected_revision == 0:
-            raise DuplicateRecordError(
-                f"Engineering record already exists: {record.id}"
-            )
+            raise DuplicateRecordError(f"Engineering record already exists: {record.id}")
 
         if existing["kind"] != record.kind.value:
             raise RecordKindChangeError("Engineering record type cannot change.")
@@ -126,8 +122,7 @@ def insert_record_revision(
 
         if current != expected_revision or record.revision != current + 1:
             raise RevisionConflictError(
-                f"Expected revision {expected_revision}, "
-                f"but current revision is {current}."
+                f"Expected revision {expected_revision}, but current revision is {current}."
             )
 
     connection.execute(

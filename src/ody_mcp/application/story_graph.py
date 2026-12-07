@@ -113,8 +113,7 @@ def get_story_graph(
     context.relationships = [
         relationship
         for relationship in context.relationships
-        if relationship.source.id in visible_ids
-        and relationship.target.id in visible_ids
+        if relationship.source.id in visible_ids and relationship.target.id in visible_ids
     ]
     record_counts = Counter(item.status for item in progress)
     status = aggregate_status(progress)

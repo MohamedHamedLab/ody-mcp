@@ -113,14 +113,8 @@ def test_ody_casefold_udf_is_deterministic_and_registered(project_store):
     nfd = unicodedata.normalize("NFD", "Étagère")
 
     with project_store.connect() as connection:
-        assert (
-            connection.execute("SELECT ody_casefold(?)", (nfc,)).fetchone()[0]
-            == "étagère"
-        )
-        assert (
-            connection.execute("SELECT ody_casefold(?)", (nfd,)).fetchone()[0]
-            == "étagère"
-        )
+        assert connection.execute("SELECT ody_casefold(?)", (nfc,)).fetchone()[0] == "étagère"
+        assert connection.execute("SELECT ody_casefold(?)", (nfd,)).fetchone()[0] == "étagère"
 
         connection.execute(
             "CREATE TEMP TABLE ody_casefold_probe ("
@@ -133,15 +127,11 @@ def test_ody_casefold_udf_is_deterministic_and_registered(project_store):
             ("ÉTAGÈRE",),
         )
         assert (
-            connection.execute("SELECT folded FROM ody_casefold_probe").fetchone()[0]
-            == "étagère"
+            connection.execute("SELECT folded FROM ody_casefold_probe").fetchone()[0] == "étagère"
         )
 
     with project_store.connect(create=True) as connection:
-        assert (
-            connection.execute("SELECT ody_casefold(?)", ("ÉTAGÈRE",)).fetchone()[0]
-            == "étagère"
-        )
+        assert connection.execute("SELECT ody_casefold(?)", ("ÉTAGÈRE",)).fetchone()[0] == "étagère"
 
 
 def test_story_context(project_store, graph):

@@ -343,9 +343,7 @@ def test_context_record_is_promoted_to_potential_impact(project_store):
     assert affected.id in impacted_ids
     assert affected.id not in context_ids
 
-    promoted = next(
-        record for record in result.potential_impact if record.record_id == affected.id
-    )
+    promoted = next(record for record in result.potential_impact if record.record_id == affected.id)
 
     # The context path reached the record first through ``second``; promotion
     # replaced it with the impact path that arrived later through ``first``.
@@ -456,9 +454,7 @@ async def test_impact_analysis_through_mcp(project_store, graph):
         assert analysis["graph_revision"] == 8
         assert analysis["truncated"] is False
 
-        impacted = {
-            record["record_id"]: record for record in analysis["potential_impact"]
-        }
+        impacted = {record["record_id"]: record for record in analysis["potential_impact"]}
 
         assert str(requirement.id) in impacted
         assert str(story.id) in impacted

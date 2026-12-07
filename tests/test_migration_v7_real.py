@@ -416,9 +416,7 @@ def _extract_v7_source(destination: Path) -> Path:
 
 
 def _build_fixture(extracted: Path, workspace: Path) -> dict:
-    migrations = (extracted / "src" / "ody_mcp" / "migrations.py").read_text(
-        encoding="utf-8"
-    )
+    migrations = (extracted / "src" / "ody_mcp" / "migrations.py").read_text(encoding="utf-8")
 
     assert "CURRENT_SCHEMA_VERSION = 7" in migrations
     assert "request_receipts" not in migrations
@@ -440,8 +438,7 @@ def _build_fixture(extracted: Path, workspace: Path) -> dict:
     )
 
     assert result.returncode == 0, (
-        "The schema-7 fixture builder failed.\n"
-        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        f"The schema-7 fixture builder failed.\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
 
     return json.loads(result.stdout)
@@ -452,9 +449,7 @@ def _snapshot(database: Path) -> dict:
 
     with sqlite3.connect(database) as connection:
         for table in GOVERNED_TABLES:
-            columns = tuple(
-                tuple(row) for row in connection.execute(f"PRAGMA table_info({table})")
-            )
+            columns = tuple(tuple(row) for row in connection.execute(f"PRAGMA table_info({table})"))
             rows = tuple(
                 tuple(row)
                 for row in connection.execute(
@@ -489,9 +484,7 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
         )
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
 
     assert "request_receipts" not in tables
@@ -518,10 +511,7 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
             == 8
         )
 
-        columns = {
-            row[1]: row
-            for row in connection.execute("PRAGMA table_info(request_receipts)")
-        }
+        columns = {row[1]: row for row in connection.execute("PRAGMA table_info(request_receipts)")}
 
     assert columns["request_id"][3] == 1
 
@@ -546,9 +536,9 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
             assert hashlib.sha256(payload.encode("utf-8")).hexdigest() == digest, (
                 f"{proposal_id}@{revision}"
             )
-            assert (
-                proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
-            ), f"{proposal_id}@{revision}"
+            assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest, (
+                f"{proposal_id}@{revision}"
+            )
 
         approvals = connection.execute(
             """
@@ -614,9 +604,7 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
         request_id=uuid4(),
         operation="draft_change",
         request_digest="b" * 64,
-        result_payload=json.dumps(
-            {"proposal_id": manifest["draft_proposal_id"], "revision": 2}
-        ),
+        result_payload=json.dumps({"proposal_id": manifest["draft_proposal_id"], "revision": 2}),
         created_at=datetime.now(UTC),
     )
 

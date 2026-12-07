@@ -115,9 +115,7 @@ def digest_of(store: ProjectStore, proposal_id: UUID, revision: int) -> str:
     return proposal_digest(ProposalStore(store).get_revision(proposal_id, revision))
 
 
-def test_detail_reads_status_revision_approval_and_graph_from_one_snapshot(
-    stores, monkeypatch
-):
+def test_detail_reads_status_revision_approval_and_graph_from_one_snapshot(stores, monkeypatch):
     reader, writer = stores
     revision = make_revision()
     proposal_id = revision.proposal_id
@@ -147,14 +145,10 @@ def test_detail_reads_status_revision_approval_and_graph_from_one_snapshot(
     assert detail.graph_revision == 0
     assert detail.graph_revision == detail.base_graph_revision
 
-    assert ProposalStore(writer).get_proposal(proposal_id).status is (
-        ProposalStatus.APPLIED
-    )
+    assert ProposalStore(writer).get_proposal(proposal_id).status is (ProposalStatus.APPLIED)
 
 
-def test_history_current_marker_agrees_with_current_revision_in_one_snapshot(
-    stores, monkeypatch
-):
+def test_history_current_marker_agrees_with_current_revision_in_one_snapshot(stores, monkeypatch):
     reader, writer = stores
     revision = make_revision()
     proposal_id = revision.proposal_id
@@ -301,7 +295,5 @@ def test_record_provenance_record_approval_and_revision_agree(stores):
     assert provenance.origin is not None
     assert provenance.origin.approval.proposal_id == proposal_id
     assert provenance.origin.approval.proposal_revision == 1
-    assert provenance.origin.approval.proposal_digest == digest_of(
-        reader, proposal_id, 1
-    )
+    assert provenance.origin.approval.proposal_digest == digest_of(reader, proposal_id, 1)
     assert provenance.origin.provenance is None

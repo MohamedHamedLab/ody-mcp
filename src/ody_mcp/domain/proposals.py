@@ -79,9 +79,7 @@ class RetireRelationship(BaseModel):
         frozen=True,
     )
 
-    operation: Literal[OperationKind.RETIRE_RELATIONSHIP] = (
-        OperationKind.RETIRE_RELATIONSHIP
-    )
+    operation: Literal[OperationKind.RETIRE_RELATIONSHIP] = OperationKind.RETIRE_RELATIONSHIP
     relationship_id: UUID
 
 

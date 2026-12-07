@@ -117,9 +117,7 @@ class ProjectStore:
         repository_root = repository_root.expanduser().resolve()
 
         if not repository_root.is_dir():
-            raise ProjectStoreError(
-                f"Project directory does not exist: {repository_root}"
-            )
+            raise ProjectStoreError(f"Project directory does not exist: {repository_root}")
 
         if not name.strip():
             raise ProjectStoreError("Project name cannot be empty.")
@@ -149,15 +147,11 @@ class ProjectStore:
                 )
             """)
 
-            existing = connection.execute(
-                "SELECT * FROM project WHERE singleton = 1"
-            ).fetchone()
+            existing = connection.execute("SELECT * FROM project WHERE singleton = 1").fetchone()
 
             if existing is not None:
                 if existing["repository_root"] != str(repository_root):
-                    raise ProjectMismatchError(
-                        "Database belongs to a different project."
-                    )
+                    raise ProjectMismatchError("Database belongs to a different project.")
 
                 self._validate_schema(connection)
 
@@ -282,15 +276,11 @@ class ProjectStore:
                 version = _read_schema_version(connection)
 
             try:
-                project = connection.execute(
-                    "SELECT * FROM project WHERE singleton = 1"
-                ).fetchone()
+                project = connection.execute("SELECT * FROM project WHERE singleton = 1").fetchone()
             except sqlite3.Error as error:
                 if not tolerate_incompatible:
                     raise
-                raise SchemaMetadataInvalidError(
-                    "Project identity is unreadable."
-                ) from error
+                raise SchemaMetadataInvalidError("Project identity is unreadable.") from error
 
             if project is None:
                 raise ProjectNotFoundError("Project identity does not exist.")
@@ -338,16 +328,12 @@ def _read_graph_revision(connection: sqlite3.Connection) -> int:
         ) from error
 
     if row is None:
-        raise SchemaMetadataInvalidError(
-            "Graph revision metadata is missing or unreadable."
-        )
+        raise SchemaMetadataInvalidError("Graph revision metadata is missing or unreadable.")
 
     value = row["value"]
 
     if not isinstance(value, int):
-        raise SchemaMetadataInvalidError(
-            "Graph revision metadata is missing or unreadable."
-        )
+        raise SchemaMetadataInvalidError("Graph revision metadata is missing or unreadable.")
 
     return value
 
@@ -362,8 +348,7 @@ def require_schema_version(
 
     if version < minimum:
         raise SchemaUpgradeRequiredError(
-            f"{feature} requires schema version {minimum}; "
-            "run ody-mcp migrate to enable it."
+            f"{feature} requires schema version {minimum}; run ody-mcp migrate to enable it."
         )
 
     return version

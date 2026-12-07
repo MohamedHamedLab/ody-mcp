@@ -59,15 +59,11 @@ def apply_fixture(store, revision):
 @pytest.fixture
 def authorized(project_store, pending):
     apply_fixture(project_store, pending)
-    scope = preview_implementation_scope(
-        project_store, pending.proposal_id, pending.revision
-    )
+    scope = preview_implementation_scope(project_store, pending.proposal_id, pending.revision)
     return authorize_implementation(project_store, scope, "Fixture authorizer")
 
 
-def evidence_for(
-    record, *, contract_id=None, criteria=(), outcome="passed", commit=COMMIT
-):
+def evidence_for(record, *, contract_id=None, criteria=(), outcome="passed", commit=COMMIT):
     return ImplementationEvidence(
         id=uuid4(),
         record_id=record.id,
@@ -103,19 +99,13 @@ def test_contract_requires_separate_authorization_and_exact_applied_scope(
     )
     approval = apply_fixture(project_store, revised)
     before = project_store.get_summary()
-    assert (
-        list_implementation_contracts(project_store, pending.proposal_id, 20, 0) == []
-    )
+    assert list_implementation_contracts(project_store, pending.proposal_id, 20, 0) == []
     with pytest.raises(ImplementationContractError, match="exact applied"):
         preview_implementation_scope(project_store, pending.proposal_id, 1)
     with pytest.raises(ImplementationContractError, match="created or revised"):
-        preview_implementation_scope(
-            project_store, pending.proposal_id, 2, (graph[1].id,)
-        )
+        preview_implementation_scope(project_store, pending.proposal_id, 2, (graph[1].id,))
 
-    scope = preview_implementation_scope(
-        project_store, pending.proposal_id, 2, (graph[2].id,)
-    )
+    scope = preview_implementation_scope(project_store, pending.proposal_id, 2, (graph[2].id,))
     assert scope.approval == approval
     assert [record.id for record in scope.records] == [graph[2].id]
     with pytest.raises(ImplementationContractError, match="no longer matches"):
@@ -132,21 +122,13 @@ def test_contract_requires_separate_authorization_and_exact_applied_scope(
     assert project_store.get_summary() == before
 
 
-def test_contract_becomes_stale_when_scoped_revision_changes(
-    project_store, authorized, graph
-):
+def test_contract_becomes_stale_when_scoped_revision_changes(project_store, authorized, graph):
     requirement, story, _, _ = graph
     knowledge = KnowledgeStore(project_store)
-    knowledge.append_revision(
-        story.model_copy(update={"revision": 2}), expected_revision=1
-    )
-    assert (
-        get_implementation_contract(project_store, authorized.id).state == "authorized"
-    )
+    knowledge.append_revision(story.model_copy(update={"revision": 2}), expected_revision=1)
+    assert get_implementation_contract(project_store, authorized.id).state == "authorized"
 
-    knowledge.append_revision(
-        requirement.model_copy(update={"revision": 3}), expected_revision=2
-    )
+    knowledge.append_revision(requirement.model_copy(update={"revision": 3}), expected_revision=2)
     with pytest.raises(ImplementationContractError, match="changed records"):
         authorize_implementation(project_store, authorized.scope, "Fixture authorizer")
 
@@ -160,11 +142,7 @@ def test_contract_verification_scopes_commit_revision_and_criteria(
     project_store, authorized, graph
 ):
     requirement, behavior = (
-        next(
-            record
-            for record in authorized.scope.records
-            if record.id == graph[index].id
-        )
+        next(record for record in authorized.scope.records if record.id == graph[index].id)
         for index in (0, 2)
     )
     criterion_id = behavior.acceptance_criteria[0].id
@@ -172,16 +150,12 @@ def test_contract_verification_scopes_commit_revision_and_criteria(
     with pytest.raises(EvidenceStoreError, match="outside the implementation contract"):
         evidence.record(evidence_for(graph[0], contract_id=authorized.id))
     with pytest.raises(EvidenceStoreError, match="belong to the referenced behavior"):
-        evidence.record(
-            evidence_for(behavior, contract_id=authorized.id, criteria=(uuid4(),))
-        )
+        evidence.record(evidence_for(behavior, contract_id=authorized.id, criteria=(uuid4(),)))
     with pytest.raises(EvidenceStoreError, match="Implementation contract not found"):
         evidence.record(evidence_for(behavior, contract_id=uuid4()))
 
     evidence.record(evidence_for(requirement))
-    evidence.record(
-        evidence_for(requirement, contract_id=authorized.id, commit=OTHER_COMMIT)
-    )
+    evidence.record(evidence_for(requirement, contract_id=authorized.id, commit=OTHER_COMMIT))
     evidence.record(evidence_for(behavior, contract_id=authorized.id))
     report = get_implementation_contract(project_store, authorized.id, COMMIT)
     assert report.verification.status == "stale"
@@ -199,9 +173,7 @@ def test_contract_verification_scopes_commit_revision_and_criteria(
         )
     )
     assert (
-        get_implementation_contract(
-            project_store, authorized.id, COMMIT
-        ).verification.status
+        get_implementation_contract(project_store, authorized.id, COMMIT).verification.status
         == "failed"
     )
 
@@ -218,41 +190,28 @@ def test_contract_verification_uses_shared_vocabulary_and_coverage(
     project_store, authorized, graph
 ):
     requirement, behavior = (
-        next(
-            record
-            for record in authorized.scope.records
-            if record.id == graph[index].id
-        )
+        next(record for record in authorized.scope.records if record.id == graph[index].id)
         for index in (0, 2)
     )
     criterion_ids = tuple(criterion.id for criterion in behavior.acceptance_criteria)
     evidence = EvidenceStore(project_store)
     evidence.record(evidence_for(requirement, contract_id=authorized.id))
-    evidence.record(
-        evidence_for(behavior, contract_id=authorized.id, criteria=criterion_ids)
-    )
+    evidence.record(evidence_for(behavior, contract_id=authorized.id, criteria=criterion_ids))
 
     report = get_implementation_contract(project_store, authorized.id, COMMIT)
 
     assert report.verification.status == "verified"
     assert report.verification.uncovered_criteria == {}
     assert all(item.status == "verified" for item in report.verification.progress)
-    covered = {
-        item.record_id: item.covered_criterion_ids
-        for item in report.verification.progress
-    }
+    covered = {item.record_id: item.covered_criterion_ids for item in report.verification.progress}
     assert covered == {requirement.id: [], behavior.id: list(criterion_ids)}
 
 
-def test_contract_migration_preserves_v6_evidence_and_graph(
-    project_store, graph, pending
-):
+def test_contract_migration_preserves_v6_evidence_and_graph(project_store, graph, pending):
     requirement = graph[0]
     with project_store.connect() as connection:
         connection.execute("DROP INDEX idx_implementation_evidence_contract")
-        connection.execute(
-            "ALTER TABLE implementation_evidence DROP COLUMN contract_id"
-        )
+        connection.execute("ALTER TABLE implementation_evidence DROP COLUMN contract_id")
         connection.execute("DROP TABLE implementation_contracts")
         connection.execute("DROP TABLE request_receipts")
         connection.execute("UPDATE metadata SET value = 6 WHERE key = 'schema_version'")
@@ -267,14 +226,10 @@ def test_contract_migration_preserves_v6_evidence_and_graph(
     assert project_store.get_summary().graph_revision == before.graph_revision
     assert evidence.list(requirement.id, 1, COMMIT, 20, 0).evidence == [original]
     assert (
-        evidence.record(
-            evidence_for(requirement).model_copy(update={"id": original.id})
-        )
+        evidence.record(evidence_for(requirement).model_copy(update={"id": original.id}))
         == original
     )
-    assert (
-        list_implementation_contracts(project_store, pending.proposal_id, 20, 0) == []
-    )
+    assert list_implementation_contracts(project_store, pending.proposal_id, 20, 0) == []
 
 
 @pytest.mark.anyio
@@ -310,6 +265,4 @@ async def test_contract_mcp_is_read_only_and_cli_requires_a_terminal(
     stderr = capsys.readouterr().err
     assert "requires an interactive terminal" in stderr
     assert "[AUTHORIZATION_REQUIRED]" in stderr
-    assert list_implementation_contracts(project_store, proposal_id, 20, 0) == [
-        authorized
-    ]
+    assert list_implementation_contracts(project_store, proposal_id, 20, 0) == [authorized]
