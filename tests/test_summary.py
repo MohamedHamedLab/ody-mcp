@@ -248,11 +248,11 @@ def test_implementation_candidates_capability_requires_v16(store, database_path)
     assert store.get_summary().capabilities["implementation_candidates"] is True
 
 
-def test_implementation_checkpoints_capability_requires_v17(store, database_path):
-    stamp_schema_version(database_path, 16)
+def test_implementation_checkpoints_capability_requires_v18(store, database_path):
+    stamp_schema_version(database_path, 17)
     assert store.get_summary().capabilities["implementation_checkpoints"] is False
 
-    stamp_schema_version(database_path, 17)
+    stamp_schema_version(database_path, 18)
     assert store.get_summary().capabilities["implementation_checkpoints"] is True
 
 

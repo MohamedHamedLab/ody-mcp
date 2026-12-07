@@ -360,6 +360,7 @@ for another focused change. [Verification guidance](.opencode/skills/verificatio
 | `init` | Initialize a database for one project. |
 | `status` | Inspect project identity, schema version, and graph revision. |
 | `handoff` | Print the read-only engineering handoff bundle as JSON. |
+| `brief` | Render one checkpoint plan as a locked Markdown brief with a plan digest. |
 | `migrate` | Upgrade an existing database explicitly. |
 | `serve` | Launch a local stdio MCP server from a configured client. |
 | `story-graph` | Export a story graph for a Git commit as Mermaid. |
@@ -978,6 +979,18 @@ nothing else. Permitted transitions after that are `open → in_progress`,
 candidate_ready` (only by attaching a candidate), `candidate_ready →
 in_progress`, `candidate_ready → completed` and `in_progress → completed`. Every
 other transition is refused and names the current and attempted status.
+
+`ody-mcp brief` renders the stored plan as a generated Markdown brief at
+`.ody/checkpoints/checkpoint-<id>-brief.md`, or wherever `--out` points. The
+brief is derived output, not source: `.ody/checkpoints/` is gitignored, and so
+are the derived `.ody/reports/`, `.ody/status.md` and `.ody/traceability.md`
+paths. `.ody/` is not ignored wholesale, so `.ody/proposals/` keeps its existing
+entry and any future intentionally committed `.ody/` content is unaffected.
+The brief's front matter records the sha256 digest of the canonical plan JSON.
+Once a brief exists, `approve-checkpoint --file <path>` refuses to prompt when
+the file's digest no longer matches the stored plan, naming both digests, so
+approval binds to the recorded plan rather than to edited prose. Approving
+without `--file` is unchanged.
 
 Checkpoints created before schema 18 record that no structured plan was
 captured. That placeholder is honest, not a fabricated plan, and such a legacy
