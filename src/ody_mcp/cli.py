@@ -21,6 +21,7 @@ import getpass
 import os
 import re
 import sys
+import tempfile
 import traceback
 from collections.abc import Sequence
 from pathlib import Path
@@ -29,6 +30,12 @@ from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
 
+from .application.checkpoint_brief import (
+    BriefStaleError,
+    CheckpointBriefError,
+    render_checkpoint_brief_for,
+    verify_brief_matches_checkpoint,
+)
 from .application.engineering_handoff import get_engineering_handoff
 from .application.implementation_baseline import BaselineInspection, inspect_baseline
 from .application.implementation_checkpoint_approval import (
@@ -136,6 +143,24 @@ def _build_parser() -> argparse.ArgumentParser:
 
     migrate_parser = commands.add_parser("migrate")
     migrate_parser.add_argument("--state", type=Path, required=True)
+
+    brief_parser = commands.add_parser(
+        "brief",
+        help="Render one checkpoint plan as a locked Markdown brief.",
+        description=(
+            "Render the stored plan of one checkpoint as a generated Markdown "
+            "brief with a machine-readable front matter digest. Read-only: no "
+            "prompt and no database writes. The default path is "
+            ".ody/checkpoints/checkpoint-<id>-brief.md under the project root."
+        ),
+    )
+    brief_parser.add_argument("--state", type=Path, required=True)
+    brief_parser.add_argument("--checkpoint", type=UUID, required=True)
+    brief_parser.add_argument(
+        "--out",
+        type=Path,
+        help="Write the brief to this path instead of the default .ody path.",
+    )
 
     graph_parser = commands.add_parser(
         "story-graph",
@@ -281,6 +306,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     approve_checkpoint_parser.add_argument("--state", type=Path, required=True)
     approve_checkpoint_parser.add_argument("--checkpoint", type=UUID, required=True)
+    approve_checkpoint_parser.add_argument(
+        "--file",
+        type=Path,
+        help=(
+            "A rendered checkpoint brief. When supplied, it must carry the same "
+            "checkpoint and plan digest as the stored plan or approval is refused."
+        ),
+    )
     approve_checkpoint_parser.add_argument(
         "--approver",
         help=(
@@ -1145,6 +1178,48 @@ def _render_checkpoint_approval(preview: CheckpointApprovalPreview) -> None:
     _render_checkpoint_contract(preview)
 
 
+def _write_brief_atomically(path: Path, document: str) -> None:
+    """Write the brief through a flushed temporary file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=".checkpoint-brief-",
+        suffix=".tmp",
+    )
+    temporary = Path(temporary_name)
+
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(document)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _run_brief(store: ProjectStore, args: argparse.Namespace) -> None:
+    if args.out is not None:
+        target = args.out.expanduser().resolve()
+    else:
+        summary = store.get_summary()
+        target = (
+            Path(summary.repository_root)
+            / ".ody"
+            / "checkpoints"
+            / f"checkpoint-{str(args.checkpoint)[:12]}-brief.md"
+        ).resolve()
+
+    # Render before touching the filesystem so a broken plan writes nothing.
+    document = render_checkpoint_brief_for(store, args.checkpoint)
+    _write_brief_atomically(target, document)
+    print(target)
+
+
 def _run_checkpoint_approval(
     parser: argparse.ArgumentParser,
     store: ProjectStore,
@@ -1179,6 +1254,21 @@ def _run_checkpoint_approval(
             f"Implementation checkpoint {preview.checkpoint_id} has no decodable plan.\n"
             "Nothing was changed.\n",
         )
+
+    if args.file is not None:
+        try:
+            verify_brief_matches_checkpoint(
+                args.file,
+                preview.checkpoint_id,
+                preview.plan_digest,
+            )
+        except BriefStaleError as error:
+            parser.exit(1, f"{error}\nNothing was changed.\n")
+        except CheckpointBriefError as error:
+            parser.exit(
+                1,
+                f"Ody error [INVALID_ARGUMENT]: {error}\nNothing was changed.\n",
+            )
 
     approver = _resolve_approver(args.approver)
 
@@ -1262,6 +1352,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         elif args.command == "handoff":
             print(get_engineering_handoff(store, args.contract).model_dump_json(indent=2))
+
+        elif args.command == "brief":
+            _run_brief(store, args)
 
         elif args.command == "story-graph":
             print(get_story_graph(store, args.story, args.source_commit).mermaid)
