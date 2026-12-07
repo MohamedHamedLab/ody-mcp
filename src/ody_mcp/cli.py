@@ -148,8 +148,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--exclude",
         action="append",
         default=[],
-        metavar="PATH",
-        help="Repository path excluded from the recorded scope. Repeat as needed.",
+        metavar="STATEMENT",
+        help=("Record a statement of what this contract does not cover. Repeat as needed."),
     )
     contract_parser.add_argument(
         "--work-type",
@@ -518,7 +518,7 @@ def _run_implementation_authorization(store: ProjectStore, args: argparse.Namesp
     print(f"Baseline commit: {scope.baseline_commit or 'not recorded'}")
     print(f"Allowed paths: {', '.join(scope.allowed_paths) or 'none recorded'}")
     print(f"Prohibited paths: {', '.join(scope.prohibited_paths) or 'none recorded'}")
-    print(f"Exclusions: {', '.join(scope.exclusions) or 'none recorded'}")
+    print(f"Exclusions: {'; '.join(scope.exclusions) or 'none recorded'}")
     print(
         "Execution scope is recorded, not enforced: Ody does not check that the "
         "baseline commit exists, that edits stay inside the allowed paths, or "

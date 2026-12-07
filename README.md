@@ -401,20 +401,25 @@ uv run ody-mcp authorize-implementation \
   --state "$ody_state" --proposal "$ody_proposal_id" --revision "$ody_revision" \
   --record "$ody_record_id" \
   --baseline-commit "$ody_baseline_commit" \
-  --allow src/ody_mcp --allow tests --prohibit docs --exclude vendor
+  --allow src/ody_mcp --allow tests --prohibit docs \
+  --exclude "Does not cover the MCP transport."
 ```
 
 `--baseline-commit` records the commit the work starts from. `--allow` and
 `--prohibit` record relative repository paths the work may and must not touch;
-repeat either flag for multiple paths. `--exclude` records paths excluded from
-the scope, and `--work-type` selects `behavior_implementation` (the default),
-`refactor`, `infrastructure` or `investigation`. A behavior implementation
+repeat either flag for multiple paths. `--prohibit` is the path-level control
+and takes precedence over `--allow`. `--exclude` records a human-readable
+statement of what the contract does not cover; it is not a path pattern,
+receives no path validation or normalisation and is stored as supplied.
+`--work-type` selects `behavior_implementation` (the default), `refactor`,
+`infrastructure` or `investigation`. A behavior implementation
 contract requires a baseline commit and at least one allowed path. Paths must
 be relative, use forward slashes and cannot traverse upward; Ody normalises
 them and refuses duplicates or a path listed as both allowed and prohibited.
 
 A contract records the selected record revisions, the baseline commit, allowed
-and prohibited paths, exclusions, assumptions, open questions and work type.
+and prohibited paths, exclusion statements, assumptions, open questions and
+work type.
 The owner reviews those details, the scope digest and the acceptance criteria
 before confirming. Share the resulting contract ID with the Implementation and
 Quality Engineers. They can confirm which revisions it covers, which execution
