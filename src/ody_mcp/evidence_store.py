@@ -9,7 +9,11 @@ from .domain.evidence import (
     SourceCommit,
 )
 from .domain.knowledge import Behavior, RecordKind
-from .implementation_store import ImplementationContractError, load_contract
+from .implementation_store import (
+    ImplementationContractError,
+    decode_contract_revision,
+    load_contract,
+)
 from .integrity import decode_payload, require_matching
 from .knowledge_store import load_record
 from .migrations import get_schema_version
@@ -82,6 +86,83 @@ def _evidence_identity_columns(connection: sqlite3.Connection) -> str:
     return "payload, id, record_id, record_revision, source_commit, NULL AS contract_id"
 
 
+def _covering_unusable_revision(
+    connection: sqlite3.Connection,
+    contract_id: UUID,
+    record_id: UUID,
+    record_revision: int,
+) -> tuple[int, str, str | None, str | None, int | None] | None:
+    """Find the contract revision that covered a record but no longer authorizes.
+
+    Superseded and revoked revisions are searched newest revision first, so the
+    most recent recorded reason wins when more than one revision covered the
+    record. Undecodable payloads are skipped; integrity is never weakened by
+    this read-only search.
+    """
+    if get_schema_version(connection) < 14:
+        return None
+
+    rows = connection.execute(
+        """
+        SELECT revision, payload, digest, state,
+               revoked_by, revocation_reason, superseded_by_revision
+        FROM implementation_contract_revisions
+        WHERE contract_id = ? AND state IN ('revoked', 'superseded')
+        ORDER BY revision DESC
+        """,
+        (str(contract_id),),
+    ).fetchall()
+    for row in rows:
+        try:
+            contract = decode_contract_revision(
+                contract_id, row["revision"], row["payload"], row["digest"]
+            )
+        except ImplementationContractError:
+            continue
+        if any(
+            record.id == record_id and record.revision == record_revision
+            for record in contract.scope.records
+        ):
+            return (
+                row["revision"],
+                row["state"],
+                row["revoked_by"],
+                row["revocation_reason"],
+                row["superseded_by_revision"],
+            )
+    return None
+
+
+def _unusable_revision_evidence_message(
+    revision: int,
+    state: str,
+    revoked_by: str | None,
+    revocation_reason: str | None,
+    superseded_by_revision: int | None,
+) -> str:
+    if state == "superseded":
+        if superseded_by_revision is not None:
+            return (
+                f"Implementation contract revision {revision} is superseded by "
+                f"revision {superseded_by_revision} and does not accept evidence."
+            )
+        return (
+            f"Implementation contract revision {revision} is superseded and does "
+            "not accept evidence."
+        )
+
+    details = []
+    if revoked_by is not None:
+        details.append(f"by {revoked_by}")
+    if revocation_reason is not None:
+        details.append(f"for reason: {revocation_reason}")
+    suffix = f" ({', '.join(details)})" if details else ""
+    return (
+        f"Implementation contract revision {revision} is revoked{suffix} and does "
+        "not accept evidence."
+    )
+
+
 class EvidenceStore:
     def __init__(self, project_store: ProjectStore):
         self.project_store = project_store
@@ -143,6 +224,14 @@ class EvidenceStore:
                     record.id == evidence.record_id and record.revision == evidence.record_revision
                     for record in contract.scope.records
                 ):
+                    unusable = _covering_unusable_revision(
+                        connection,
+                        evidence.contract_id,
+                        evidence.record_id,
+                        evidence.record_revision,
+                    )
+                    if unusable is not None:
+                        raise EvidenceStoreError(_unusable_revision_evidence_message(*unusable))
                     raise EvidenceStoreError(
                         "The referenced record revision is outside the implementation contract."
                     )

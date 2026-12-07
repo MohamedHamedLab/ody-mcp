@@ -23,7 +23,10 @@ from ody_mcp.application.implementation_contracts import (
 )
 from ody_mcp.application.proposal_drafting import draft_proposal
 from ody_mcp.cli import main
-from ody_mcp.domain.implementation import ImplementationScopeArgumentError
+from ody_mcp.domain.implementation import (
+    ImplementationContract,
+    ImplementationScopeArgumentError,
+)
 from ody_mcp.domain.proposals import ReviseRecord
 from ody_mcp.error_mapping import public_failure
 from ody_mcp.errors import ErrorCode
@@ -31,6 +34,7 @@ from ody_mcp.evidence_store import EvidenceStore, EvidenceStoreError
 from ody_mcp.implementation_store import (
     ImplementationContractError,
     authorize_implementation,
+    list_implementation_contracts,
     load_contract,
     preview_implementation_scope,
     revise_implementation_contract,
@@ -259,11 +263,12 @@ def test_superseded_revision_is_unusable(project_store, pending, graph, monkeypa
     assert get_implementation_contract(project_store, contract.id).revision == 2
 
     # The superseded revision's records never authorize contract evidence; the
-    # superseding revision resolves instead and its scope does not cover them.
+    # refusal names the superseded revision rather than an incidental scope
+    # mismatch.
     superseded_scope = get_implementation_contract(
         project_store, contract.id, revision=1
     ).contract.scope
-    with pytest.raises(EvidenceStoreError, match="outside the implementation contract"):
+    with pytest.raises(EvidenceStoreError, match="superseded by revision 2"):
         EvidenceStore(project_store).record(
             evidence_for(superseded_scope.records[0], contract_id=contract.id)
         )
@@ -607,3 +612,189 @@ def test_no_mcp_tool_revokes_or_supersedes_a_contract_revision(project_store):
     assert len(names) == 26
     assert not any("revoke" in name for name in names)
     assert not any("supersede" in name for name in names)
+
+
+def _stored_document(project_store, contract_id, revision):
+    row = revision_row(project_store, contract_id, revision)
+    return ImplementationContract.model_validate_json(row["payload"])
+
+
+def _authorize_revision(project_store, contract, revision):
+    preview = preview_contract_revision_authorization(project_store, contract.id, revision)
+    return authorize_contract_revision(
+        project_store,
+        contract.id,
+        revision,
+        "Second Owner",
+        expected_digest=preview.digest,
+    )
+
+
+def test_listing_returns_a_contract_whose_only_revision_is_revoked(project_store, pending):
+    contract = make_contract(project_store, pending)
+    revoke_contract_revision(
+        project_store,
+        contract.id,
+        1,
+        REVOCATION_REASON,
+        revoked_by=REVOKER,
+    )
+    stored = _stored_document(project_store, contract.id, 1)
+
+    listed = list_implementation_contracts(project_store, pending.proposal_id, 20, 0)
+
+    assert len(listed) == 1
+    assert listed[0].id == stored.id
+    assert listed[0].scope == stored.scope
+
+
+def test_listing_returns_the_draft_current_revision_document(project_store, pending, graph):
+    contract = make_contract(project_store, pending)
+    make_draft(project_store, contract, record_ids=(graph[2].id,))
+    draft = _stored_document(project_store, contract.id, 2)
+
+    listed = list_implementation_contracts(project_store, pending.proposal_id, 20, 0)
+
+    assert len(listed) == 1
+    assert listed[0].scope == draft.scope
+    assert listed[0].scope.digest != contract.scope.digest
+    assert listed[0].id == contract.id
+
+
+def test_listing_an_authorized_current_revision_is_unchanged(project_store, pending):
+    contract = make_contract(project_store, pending)
+
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        authorized = load_contract(connection, contract.id)
+
+    assert list_implementation_contracts(project_store, pending.proposal_id, 20, 0) == [authorized]
+
+
+def test_listing_mixes_usable_and_revoked_contracts_in_scope_digest_order(
+    project_store, pending, graph
+):
+    usable = make_contract(project_store, pending, record_ids=(graph[0].id,))
+    revoked_scope = preview_implementation_scope(
+        project_store,
+        pending.proposal_id,
+        pending.revision,
+        (graph[2].id,),
+        baseline_commit=COMMIT,
+        allowed_paths=(ALLOWED_PATH,),
+    )
+    revoked = authorize_implementation(project_store, revoked_scope, "Fixture authorizer")
+    revoke_contract_revision(
+        project_store,
+        revoked.id,
+        1,
+        REVOCATION_REASON,
+        revoked_by=REVOKER,
+    )
+
+    listed = list_implementation_contracts(project_store, pending.proposal_id, 20, 0)
+    expected = sorted((usable, revoked), key=lambda item: item.scope.digest)
+
+    assert [item.id for item in listed] == [item.id for item in expected]
+
+
+def test_listing_pagination_slices_the_same_order_for_mixed_states(project_store, pending, graph):
+    make_contract(project_store, pending)
+    second_scope = preview_implementation_scope(
+        project_store,
+        pending.proposal_id,
+        pending.revision,
+        (graph[0].id,),
+        baseline_commit=COMMIT,
+        allowed_paths=(ALLOWED_PATH,),
+    )
+    second = authorize_implementation(project_store, second_scope, "Fixture authorizer")
+    third_scope = preview_implementation_scope(
+        project_store,
+        pending.proposal_id,
+        pending.revision,
+        (graph[2].id,),
+        baseline_commit=COMMIT,
+        allowed_paths=(ALLOWED_PATH,),
+    )
+    third = authorize_implementation(project_store, third_scope, "Fixture authorizer")
+    revoke_contract_revision(
+        project_store,
+        second.id,
+        1,
+        REVOCATION_REASON,
+        revoked_by=REVOKER,
+    )
+    make_draft(project_store, third)
+
+    full = list_implementation_contracts(project_store, pending.proposal_id, 20, 0)
+    assert len(full) == 3
+    assert full == list_implementation_contracts(project_store, pending.proposal_id, 20, 0)
+
+    for limit, offset in ((1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2), (3, 0)):
+        assert (
+            list_implementation_contracts(project_store, pending.proposal_id, limit, offset)
+            == full[offset : offset + limit]
+        )
+
+
+def test_evidence_names_a_superseded_revision(project_store, pending, graph):
+    contract = make_contract(project_store, pending, record_ids=(graph[0].id,))
+    make_draft(project_store, contract, record_ids=(graph[2].id,))
+    _authorize_revision(project_store, contract, 2)
+
+    superseded = _stored_document(project_store, contract.id, 1)
+    with pytest.raises(EvidenceStoreError) as error:
+        EvidenceStore(project_store).record(
+            evidence_for(superseded.scope.records[0], contract_id=contract.id)
+        )
+
+    assert "superseded" in str(error.value)
+    assert "revision 2" in str(error.value)
+
+
+def test_evidence_names_a_revoked_revision(project_store, pending, graph):
+    contract = make_contract(project_store, pending, record_ids=(graph[0].id,))
+    revoke_contract_revision(
+        project_store,
+        contract.id,
+        1,
+        REVOCATION_REASON,
+        revoked_by=REVOKER,
+    )
+    make_draft(project_store, contract, record_ids=(graph[2].id,))
+    _authorize_revision(project_store, contract, 2)
+
+    revoked = _stored_document(project_store, contract.id, 1)
+    with pytest.raises(EvidenceStoreError) as error:
+        EvidenceStore(project_store).record(
+            evidence_for(revoked.scope.records[0], contract_id=contract.id)
+        )
+
+    assert "revoked" in str(error.value)
+    assert "revision 1" in str(error.value)
+    assert REVOCATION_REASON in str(error.value)
+
+
+def test_list_shape_and_tool_count_are_unchanged(project_store, pending):
+    contract = make_contract(project_store, pending)
+
+    listed = list_implementation_contracts(project_store, pending.proposal_id, 20, 0)
+
+    assert all(isinstance(item, ImplementationContract) for item in listed)
+    assert set(ImplementationContract.model_fields) == {
+        "id",
+        "scope",
+        "authorized_by",
+        "authorized_at",
+        "authorized_graph_revision",
+    }
+    assert [item.id for item in listed] == [contract.id]
+
+    import anyio
+
+    async def inventory():
+        async with Client(build_server(project_store)) as client:
+            return [tool.name for tool in (await client.list_tools()).tools]
+
+    assert len(anyio.run(inventory)) == 26

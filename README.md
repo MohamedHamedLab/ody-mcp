@@ -575,7 +575,7 @@ A retry with the same ID and content returns the original observation.
 
 | Tool | Result |
 | --- | --- |
-| `list_implementation_contracts` | Saved contracts for an applied proposal. |
+| `list_implementation_contracts` | Each contract's current revision document for an applied proposal, whatever its state. |
 | `get_implementation_contract` | An authorized revision's scope and derived freshness, with verification status when supplied a full commit hash. |
 | `get_implementation_contract_history` | Every revision of a contract with its number, state, digest, creation time, rationale and whether it is current. |
 | `validate_implementation_contract` | Read-only check of one revision's structural integrity, engineering binding, scope completeness and derived freshness, with explicit not-checked boundaries. |
@@ -595,6 +595,14 @@ readable by number and reports its history. Every revision stores the same
 implementation-contract document; only the revision state distinguishes them.
 A scope-shaped draft written by the previous release is rejected by revision
 as not storing a contract document rather than being rewritten.
+
+`list_implementation_contracts` lists every contract saved for the applied
+proposal and returns the document of each contract's current revision, whatever
+state that revision is in: `authorized`, `draft`, `revoked` or `superseded`. One
+contract's state never prevents the other contracts from being listed. The list
+item does not carry state; read it with `get_implementation_contract` or
+`get_implementation_contract_history`. Ordering is by scope digest, with the
+usual `limit` and `offset`.
 
 A draft revision can be authorized by the owner through the interactive CLI.
 No MCP tool can authorize a revision; `revise_implementation_contract` always
@@ -638,8 +646,10 @@ reason is refused. Revoking a `draft` or `superseded` revision is refused.
 Both transitions preserve history, attribution and evidence. A revoked or
 superseded revision cannot authorize scope, accept contract-scoped evidence or
 be authorized again, and freshness reports `AUTHORIZATION_REVOKED` or
-`AUTHORIZATION_SUPERSEDED` at `stale` severity. **No MCP tool can revoke or
-supersede a contract revision.**
+`AUTHORIZATION_SUPERSEDED` at `stale` severity. Contract-scoped evidence refused
+because the addressing revision is superseded or revoked says so explicitly,
+naming the state and revision, and the superseding revision, revoker or reason
+where recorded. **No MCP tool can revoke or supersede a contract revision.**
 
 For contract-based verification, record evidence with the `contract_id` and
 the behavior's checked `verification.acceptance_criterion_ids`. The report
