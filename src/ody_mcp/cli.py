@@ -29,6 +29,7 @@ from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
 
+from .application.engineering_handoff import get_engineering_handoff
 from .application.implementation_baseline import BaselineInspection, inspect_baseline
 from .application.implementation_contract_authorization import (
     ContractRevisionAuthorizationPreview,
@@ -108,6 +109,23 @@ def _build_parser() -> argparse.ArgumentParser:
 
     status_parser = commands.add_parser("status")
     status_parser.add_argument("--state", type=Path, required=True)
+
+    handoff_parser = commands.add_parser(
+        "handoff",
+        help="Print the read-only engineering context a fresh session needs.",
+        description=(
+            "Print the engineering handoff bundle as JSON: project identity, "
+            "bounded approved context, contract freshness and validation, the "
+            "active checkpoint, the candidate, derived verification, blockers, "
+            "named absences and available next actions. Read-only; no prompt."
+        ),
+    )
+    handoff_parser.add_argument("--state", type=Path, required=True)
+    handoff_parser.add_argument(
+        "--contract",
+        type=UUID,
+        help="Contract whose highest authorized revision should be described.",
+    )
 
     migrate_parser = commands.add_parser("migrate")
     migrate_parser.add_argument("--state", type=Path, required=True)
@@ -1033,6 +1051,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             version = store.migrate_schema()
 
             print(f"Database schema version: {version}")
+
+        elif args.command == "handoff":
+            print(get_engineering_handoff(store, args.contract).model_dump_json(indent=2))
 
         elif args.command == "story-graph":
             print(get_story_graph(store, args.story, args.source_commit).mermaid)

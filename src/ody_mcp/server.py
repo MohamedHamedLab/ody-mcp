@@ -9,6 +9,12 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
+from .application.engineering_handoff import (
+    EngineeringHandoff,
+)
+from .application.engineering_handoff import (
+    get_engineering_handoff as read_engineering_handoff,
+)
 from .application.impact import (
     ImpactAnalysis,
     ImpactAnalyzer,
@@ -233,6 +239,19 @@ def build_server(store: ProjectStore) -> MCPServer:
                 "tool_inventory": sorted(tool_names),
             }
         )
+
+    @_register_tool()
+    def get_engineering_handoff(contract_id: UUID | None = None) -> EngineeringHandoff:
+        """Recover the engineering context a fresh session needs in one read-only call.
+
+        Assembles project identity, bounded approved context, the selected
+        contract with derived freshness and validation, the active checkpoint
+        with recent events, the attached or latest candidate, derived
+        verification, blockers, named absences for review and acceptance, and
+        the actions currently available. Lists are bounded and report what they
+        omitted. Nothing is written.
+        """
+        return read_engineering_handoff(store, contract_id)
 
     @_register_tool()
     def get_record(

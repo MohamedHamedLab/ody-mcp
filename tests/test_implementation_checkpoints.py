@@ -952,7 +952,7 @@ async def test_checkpoint_tools_are_registered_and_start_reads_back(
         )
 
     names = {tool.name for tool in tools.tools}
-    assert len(tools.tools) == 35
+    assert len(tools.tools) == 36
     assert {
         "start_implementation_checkpoint",
         "record_implementation_checkpoint_update",
