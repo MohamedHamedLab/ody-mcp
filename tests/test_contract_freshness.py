@@ -1,3 +1,4 @@
+import subprocess
 from uuid import uuid4
 
 import pytest
@@ -29,11 +30,8 @@ from ody_mcp.implementation_store import (
 from ody_mcp.knowledge_store import KnowledgeStore
 from ody_mcp.relationship_store import RelationshipStore
 
-COMMIT = "a" * 40
 ALLOWED_PATH = "src/corrections.py"
 NOT_CHECKED_CODES = {
-    FreshnessReasonCode.REPOSITORY_BASELINE_UNCHECKED,
-    FreshnessReasonCode.BASELINE_COMMIT_EXISTENCE_UNCHECKED,
     FreshnessReasonCode.VERIFICATION_COVERAGE_UNCHECKED,
 }
 SEVERITY_RANK = {
@@ -41,6 +39,43 @@ SEVERITY_RANK = {
     FreshnessSeverity.REVIEW_REQUIRED: 1,
     FreshnessSeverity.NOT_CHECKED: 2,
 }
+
+
+def _git(root, *arguments):
+    completed = subprocess.run(
+        ["git", "-C", str(root), *arguments],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return completed.stdout.strip()
+
+
+@pytest.fixture
+def repository(tmp_path):
+    root = tmp_path / "repository"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "owner@example.com")
+    _git(root, "config", "user.name", "Fixture Owner")
+    (root / "src").mkdir()
+    (root / "src" / "corrections.py").write_text("CORRECTIONS = 1\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "initial")
+    return root
+
+
+@pytest.fixture
+def project_store(tmp_path, repository):
+    from ody_mcp.store import ProjectStore
+
+    store = ProjectStore(tmp_path / "engineering.sqlite3")
+    store.initialize(repository, "Freshness Project")
+    return store
+
+
+def _head(store):
+    return _git(store.get_summary().repository_root, "rev-parse", "HEAD")
 
 
 @pytest.fixture
@@ -70,7 +105,7 @@ def make_contract(project_store, pending, *, record_ids=()):
         pending.proposal_id,
         pending.revision,
         record_ids,
-        baseline_commit=COMMIT,
+        baseline_commit=_head(project_store),
         allowed_paths=(ALLOWED_PATH,),
     )
     return authorize_implementation(project_store, scope, "Fixture authorizer")
@@ -338,9 +373,9 @@ def test_freshness_reasons_are_deterministically_ordered(project_store, pending,
     assert first.freshness.state is FreshnessState.STALE
     assert first.freshness.reasons[0].severity is FreshnessSeverity.STALE
     assert first.freshness.reasons[0].code is FreshnessReasonCode.SCOPED_RECORD_SUPERSEDED
-    assert [item.severity for item in first.freshness.reasons[-3:]] == [
+    assert [item.severity for item in first.freshness.reasons[-1:]] == [
         FreshnessSeverity.NOT_CHECKED
-    ] * 3
+    ]
 
 
 def test_get_and_validate_report_identical_freshness(project_store, pending, graph):
@@ -391,3 +426,54 @@ def test_contract_mode_rejects_proposal_only_flags(project_store, capsys):
         assert "[INVALID_ARGUMENT]" in stderr
         assert flag in stderr
         assert "not --contract" in stderr
+
+
+def _set_baseline_columns(store, contract_id, **columns):
+    assignments = ", ".join(f"{name} = ?" for name in columns)
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            f"""
+            UPDATE implementation_contract_revisions
+            SET {assignments}
+            WHERE contract_id = ? AND revision = 1
+            """,
+            (*columns.values(), str(contract_id)),
+        )
+
+
+def test_unresolvable_repository_requires_review(project_store, pending, tmp_path):
+    contract = make_contract(project_store, pending)
+    gone = tmp_path / "gone"
+    _set_baseline_columns(project_store, contract.id, repository_root=str(gone))
+
+    report = get_implementation_contract(project_store, contract.id)
+
+    baseline = reason(report.freshness, FreshnessReasonCode.REPOSITORY_BASELINE_UNCHECKED)
+    assert report.freshness.state is FreshnessState.REVIEW_REQUIRED
+    assert baseline.severity is FreshnessSeverity.REVIEW_REQUIRED
+    assert "no longer resolves" in baseline.message
+    assert FreshnessReasonCode.BASELINE_COMMIT_EXISTENCE_UNCHECKED not in codes(report.freshness)
+
+
+def test_missing_baseline_commit_requires_review(project_store, pending):
+    contract = make_contract(project_store, pending)
+    _set_baseline_columns(project_store, contract.id, baseline_commit="f" * 40)
+
+    report = get_implementation_contract(project_store, contract.id)
+
+    missing = reason(report.freshness, FreshnessReasonCode.BASELINE_COMMIT_EXISTENCE_UNCHECKED)
+    assert report.freshness.state is FreshnessState.REVIEW_REQUIRED
+    assert missing.severity is FreshnessSeverity.REVIEW_REQUIRED
+    assert "no longer exists" in missing.message
+    assert FreshnessReasonCode.REPOSITORY_BASELINE_UNCHECKED not in codes(report.freshness)
+
+
+def test_null_baseline_dirty_is_unknown_never_clean(project_store, pending):
+    contract = make_contract(project_store, pending)
+    _set_baseline_columns(project_store, contract.id, baseline_dirty=None)
+
+    report = get_implementation_contract(project_store, contract.id)
+
+    assert report.freshness.state is FreshnessState.REVIEW_REQUIRED
+    assert FreshnessReasonCode.REPOSITORY_BASELINE_UNCHECKED in codes(report.freshness)

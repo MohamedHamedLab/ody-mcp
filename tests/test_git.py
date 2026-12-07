@@ -18,6 +18,7 @@ from ody_mcp.integrations.git import (
     TreeEntry,
     WorkingTreeStatus,
     blob_id,
+    changed_entries,
     changed_paths,
     commit_exists,
     diff_text,
@@ -237,6 +238,40 @@ def test_changed_paths_classifies_changes(tmp_path: Path) -> None:
     assert ("copied", "source.txt", "copied.txt") in changed
     assert ("modified", None, "mode.txt") in changed
     assert ("type_changed", None, "swap.txt") in changed
+
+
+def test_changed_entries_expose_old_and_new_modes(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "regular.txt").write_text("regular\n", encoding="utf-8")
+    (repo / "script.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "regular.txt").write_text("changed\n", encoding="utf-8")
+    (repo / "script.sh").chmod(0o755)
+    target = _commit(repo, "target")
+
+    entries = {entry.target_path: entry for entry in changed_entries(repo, base, target)}
+
+    assert (entries["regular.txt"].old_mode, entries["regular.txt"].new_mode) == (
+        "100644",
+        "100644",
+    )
+    assert (entries["script.sh"].old_mode, entries["script.sh"].new_mode) == (
+        "100644",
+        "100755",
+    )
+
+
+def test_changed_entries_reports_untracked_without_modes(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+
+    entries = {entry.target_path: entry for entry in changed_entries(repo, base)}
+
+    assert entries["untracked.txt"].status == "added"
+    assert entries["untracked.txt"].old_mode is None
+    assert entries["untracked.txt"].new_mode is None
 
 
 def test_changed_paths_includes_untracked_files_for_worktree(tmp_path: Path) -> None:
