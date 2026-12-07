@@ -563,6 +563,8 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 Ody exposes **42 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
+Every tool, whether it reads or writes, the profiles that expose it, and its
+principal failure are listed in the [tool inventory](docs/tool-inventory.md).
 
 ### Operating profiles
 
