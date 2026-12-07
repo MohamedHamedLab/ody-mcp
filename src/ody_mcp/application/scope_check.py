@@ -447,7 +447,7 @@ def check_scope(
                     ignored.add(normalised_path)
                     continue
 
-            if is_pre_existing:
+            if compare_worktree and is_pre_existing:
                 recorded_blob_id = recorded[normalised_path][1]
                 prohibited = any(
                     path_matches(pattern, normalised_path)

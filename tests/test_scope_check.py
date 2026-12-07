@@ -633,7 +633,8 @@ def test_authorisation_records_a_blob_id_for_every_dirty_path(project_store, app
 
 
 def test_candidate_commit_subtracts_no_pre_existing_dirt(project_store, applied, repository):
-    _write(repository, "tracked.txt", "pre-existing edit\n")
+    _write(repository, "src/api/x.py", "pre-existing edit inside allowed paths\n")
+    _write(repository, "tracked.txt", "pre-existing edit outside allowed paths\n")
     contract = scope_contract(
         project_store,
         applied,
@@ -641,14 +642,21 @@ def test_candidate_commit_subtracts_no_pre_existing_dirt(project_store, applied,
         allowed=("src/api/",),
         allow_dirty=True,
     )
-    candidate = _commit(repository, "commit the pre-existing edit")
+    candidate = _commit(repository, "commit the pre-existing edits")
 
     result = check_scope(project_store, contract.id, 1, candidate_commit=candidate)
 
     assert result.ignored_pre_existing == ()
-    assert [(item.path, item.reason) for item in result.unauthorized_paths] == [
-        ("tracked.txt", "pre_existing_modified")
+    assert [(item.path, item.change_type) for item in result.authorized_paths] == [
+        ("src/api/x.py", "modified")
     ]
+    assert [(item.path, item.reason) for item in result.unauthorized_paths] == [
+        ("tracked.txt", "not_allowed")
+    ]
+    assert all(
+        item.reason not in ("pre_existing_modified", "pre_existing_missing")
+        for item in result.unauthorized_paths
+    )
 
 
 # Candidate commits -----------------------------------------------------------

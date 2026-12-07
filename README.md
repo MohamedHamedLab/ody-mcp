@@ -505,8 +505,8 @@ when `--allow-dirty` is used; authorisation itself does not compare a diff.
 `check_implementation_scope` performs that comparison against the working tree
 or a candidate commit. It detects out-of-scope change; it does not prevent an
 edit, and symbol-level restrictions are unsupported. Contract capture is a
-snapshot at
-authorization: it does not continuously verify the commit or the working tree
+snapshot at authorization: it does not continuously verify the commit or the
+working tree
 afterwards. Contracts authorized before schema v11 report `scope_recorded:
 false` and keep their original scope digest; revisions authorized before schema
 v15 report no captured repository, dirty state or capture time.
@@ -760,10 +760,14 @@ list in the diff; a path that was already absent at authorization and is still
 absent stays excluded. These cases use the unauthorized reasons
 `pre_existing_modified` and `pre_existing_missing`; a prohibited path keeps
 reason `prohibited`. A pre-existing path that changed never lands in
-`authorized_paths`. Baseline rows written before content identifiers existed
-have an unknown content identity and are reported rather than silently
-excluded. In candidate-commit mode the pre-existing working-tree dirt is not
-subtracted: a commit is the candidate artifact, and committing a path that was
+`authorized_paths`. A recorded path that still exists but has no recorded
+content identifier — for example a row written before content identifiers
+existed — is reported rather than silently excluded. A path that was already
+absent at authorisation and is still absent stays excluded. In
+candidate-commit mode the pre-existing working-tree dirt is not
+subtracted: classification is by allowed and prohibited paths exactly as
+before, so an allowed path is authorized and anything else is `not_allowed` or
+`prohibited`. A commit is the candidate artifact, and committing a path that was
 dirty at authorization is a change relative to the baseline.
 
 A `candidate_commit` compares the baseline commit to that commit only and
