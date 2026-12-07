@@ -538,7 +538,11 @@ refused while a previous draft is still awaiting authorization, and the
 expected revision must be current. `get_implementation_contract` returns the
 highest authorized revision when no revision is requested, or one exact
 authorized revision when addressed by number, and reports whether it is
-current. A revised revision's own authorisation arrives in item 14.
+current. Every revision stores the same implementation-contract document;
+only the revision state distinguishes `authorized` from `draft`. A scope-shaped
+draft written by the previous release is rejected by revision as not storing a
+contract document rather than being rewritten. A revised revision's own
+authorisation arrives in item 14.
 
 For contract-based verification, record evidence with the `contract_id` and
 the behavior's checked `verification.acceptance_criterion_ids`. The report

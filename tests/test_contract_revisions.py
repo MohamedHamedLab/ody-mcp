@@ -10,7 +10,10 @@ from ody_mcp.application.proposal_approval import approve_proposal
 from ody_mcp.application.proposal_drafting import draft_proposal
 from ody_mcp.contract_digest import contract_payload_digest
 from ody_mcp.domain.evidence import ImplementationEvidence, VerificationEvidence
-from ody_mcp.domain.implementation import ImplementationScopeArgumentError
+from ody_mcp.domain.implementation import (
+    ImplementationContract,
+    ImplementationScopeArgumentError,
+)
 from ody_mcp.domain.proposals import ReviseRecord
 from ody_mcp.error_mapping import public_failure
 from ody_mcp.errors import ErrorCode
@@ -130,6 +133,7 @@ def test_revising_authorised_contract_creates_draft_revision(project_store, auth
     assert rows[0]["rationale"] is None
     assert rows[1]["state"] == "draft"
     assert rows[1]["rationale"] == "Widen scope to the correction module."
+    assert rows[0]["digest"] == contract_payload_digest(rows[0]["payload"])
     assert rows[1]["digest"] == contract_payload_digest(rows[1]["payload"])
 
 
@@ -246,3 +250,182 @@ def test_draft_revision_does_not_authorise_work(project_store, pending, graph):
         EvidenceStore(project_store).record(
             evidence_for(revised_scope.records[0], contract_id=contract.id)
         )
+
+
+def revise_with_widened_scope(store, contract):
+    revised_scope = preview_implementation_scope(
+        store,
+        contract.scope.approval.proposal_id,
+        contract.scope.approval.proposal_revision,
+        allowed_paths=("src/corrections.py",),
+    )
+    summary = revise_implementation_contract(
+        store,
+        contract.id,
+        expected_revision=1,
+        rationale="Widen scope to the correction module.",
+        allowed_paths=("src/corrections.py",),
+    )
+    return revised_scope, summary
+
+
+def authorize_revision_directly(store, contract_id, revision):
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        connection.execute(
+            """
+            UPDATE implementation_contract_revisions
+            SET state = 'authorized'
+            WHERE contract_id = ? AND revision = ?
+            """,
+            (str(contract_id), revision),
+        )
+
+
+def test_revised_revision_loads_through_the_same_document_loader(project_store, authorized):
+    revised_scope, _ = revise_with_widened_scope(project_store, authorized)
+    authorize_revision_directly(project_store, authorized.id, 2)
+
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        loaded = load_contract(connection, authorized.id, revision=2)
+
+        assert isinstance(loaded, ImplementationContract)
+        assert loaded.id == authorized.id
+        assert loaded.scope == revised_scope
+        assert loaded.authorized_by == authorized.authorized_by
+        assert loaded.authorized_at == authorized.authorized_at
+        assert loaded.authorized_graph_revision == authorized.authorized_graph_revision
+        assert load_contract(connection, authorized.id) == loaded
+
+        rows = connection.execute(
+            """
+            SELECT revision, payload, digest
+            FROM implementation_contract_revisions
+            WHERE contract_id = ?
+            ORDER BY revision
+            """,
+            (str(authorized.id),),
+        ).fetchall()
+
+    assert [row["revision"] for row in rows] == [1, 2]
+    for row in rows:
+        assert contract_payload_digest(row["payload"]) == row["digest"]
+        assert isinstance(
+            ImplementationContract.model_validate_json(row["payload"]), ImplementationContract
+        )
+
+
+def test_contract_retrieval_and_history_agree_across_revisions(project_store, authorized):
+    revised_scope, summary = revise_with_widened_scope(project_store, authorized)
+    authorize_revision_directly(project_store, authorized.id, 2)
+
+    first = get_implementation_contract(project_store, authorized.id, revision=1)
+    second = get_implementation_contract(project_store, authorized.id, revision=2)
+    default = get_implementation_contract(project_store, authorized.id)
+    history = get_implementation_contract_history(project_store, authorized.id)
+
+    assert first.contract == authorized
+    assert first.revision == 1
+    assert first.is_current is False
+
+    assert second.contract.scope == revised_scope
+    assert second.revision == 2
+    assert second.is_current is True
+
+    assert default.revision == 2
+    assert default.contract == second.contract
+
+    assert [
+        (entry.revision, entry.state, entry.is_current, entry.rationale)
+        for entry in history.revisions
+    ] == [
+        (1, "authorized", False, None),
+        (2, "authorized", True, "Widen scope to the correction module."),
+    ]
+    assert history.current_revision == 2
+    assert history.revisions[1].digest == summary.digest
+
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        stored = {
+            row["revision"]: row["digest"]
+            for row in connection.execute(
+                """
+                SELECT revision, digest
+                FROM implementation_contract_revisions
+                WHERE contract_id = ?
+                """,
+                (str(authorized.id),),
+            )
+        }
+
+    assert [entry.digest for entry in history.revisions] == [stored[1], stored[2]]
+
+
+def test_scope_shaped_draft_revision_is_rejected_by_revision(project_store, authorized):
+    legacy_scope = preview_implementation_scope(
+        project_store,
+        authorized.scope.approval.proposal_id,
+        authorized.scope.approval.proposal_revision,
+        allowed_paths=("src/corrections.py",),
+    )
+    payload = legacy_scope.model_dump_json()
+    digest = contract_payload_digest(payload)
+    created_at = "2026-01-01T00:00:00+00:00"
+
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        connection.execute(
+            """
+            INSERT INTO implementation_contract_revisions (
+                contract_id, revision, payload, digest, state, rationale, created_at
+            )
+            VALUES (?, 2, ?, ?, 'draft', ?, ?)
+            """,
+            (
+                str(authorized.id),
+                payload,
+                digest,
+                "Legacy scope-shaped draft",
+                created_at,
+            ),
+        )
+        connection.execute(
+            "UPDATE implementation_contracts SET current_revision = 2 WHERE id = ?",
+            (str(authorized.id),),
+        )
+
+    integrity_message = (
+        f"Implementation contract {authorized.id} revision 2 does not store "
+        "an implementation contract document."
+    )
+
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        with pytest.raises(ImplementationContractError) as error:
+            load_contract(connection, authorized.id, revision=2)
+        assert str(error.value) == integrity_message
+
+        assert load_contract(connection, authorized.id) == authorized
+
+        stored = connection.execute(
+            """
+            SELECT payload, digest
+            FROM implementation_contract_revisions
+            WHERE contract_id = ? AND revision = 2
+            """,
+            (str(authorized.id),),
+        ).fetchone()
+
+    assert stored["payload"] == payload
+    assert stored["digest"] == digest
+
+    with pytest.raises(ImplementationContractError) as error:
+        get_implementation_contract(project_store, authorized.id, revision=2)
+    assert str(error.value) == integrity_message
+
+    history = get_implementation_contract_history(project_store, authorized.id)
+    assert [entry.revision for entry in history.revisions] == [1, 2]
+    assert [entry.state for entry in history.revisions] == ["authorized", "draft"]
+    assert [entry.is_current for entry in history.revisions] == [False, True]
