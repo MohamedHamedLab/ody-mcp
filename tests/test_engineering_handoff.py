@@ -24,14 +24,20 @@ from ody_mcp.application.implementation_candidates import (
 )
 from ody_mcp.application.implementation_checkpoints import (
     attach_implementation_candidate,
+    complete_implementation_checkpoint,
     record_implementation_checkpoint_update,
     start_implementation_checkpoint,
+)
+from ody_mcp.application.implementation_contract_authorization import (
+    authorize_contract_revision,
+    preview_contract_revision_authorization,
 )
 from ody_mcp.application.implementation_contracts import get_implementation_contract
 from ody_mcp.application.proposal_drafting import draft_proposal
 from ody_mcp.domain.knowledge import Behavior, Requirement, RequirementKind
 from ody_mcp.domain.proposals import ReviseRecord
 from ody_mcp.evidence_store import EvidenceStore
+from ody_mcp.implementation_store import revise_implementation_contract
 from ody_mcp.knowledge_store import KnowledgeStore
 from ody_mcp.server import build_server
 from ody_mcp.store import ProjectStore
@@ -97,6 +103,40 @@ def _start(store, contract):
         "Ship one coherent unit.",
         "Implementer",
     )
+
+
+def _start_revision(store, contract, revision, title="Implement corrections"):
+    return start_implementation_checkpoint(
+        store,
+        contract.id,
+        revision,
+        title,
+        "Ship one coherent unit.",
+        "Implementer",
+    )
+
+
+def _authorize_revision(store, contract_id, revision):
+    preview = preview_contract_revision_authorization(store, contract_id, revision)
+    return authorize_contract_revision(
+        store,
+        contract_id,
+        revision,
+        "Owner",
+        expected_digest=preview.digest,
+    )
+
+
+def _revise_and_authorize(store, contract, repository):
+    revise_implementation_contract(
+        store,
+        contract.id,
+        expected_revision=1,
+        rationale="Revise the scope.",
+        baseline_commit=_head(repository),
+        allowed_paths=("src/api/",),
+    )
+    return _authorize_revision(store, contract.id, 2)
 
 
 def _record_evidence(store, contract, commit):
@@ -417,6 +457,109 @@ def test_checkpoint_events_are_bounded_to_the_most_recent(project_store, applied
     assert handoff.checkpoint.events[-1].body == "Step 25."
 
 
+# Checkpoint revision scoping ---------------------------------------------------
+
+
+def test_checkpoint_under_a_superseded_revision_is_surfaced_as_a_blocker(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "progress", "Started the unit.", "Implementer"
+    )
+    _revise_and_authorize(project_store, contract, repository)
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.contract.revision == 2
+    assert handoff.checkpoint.exists is False
+    assert "revision 2" in handoff.checkpoint.statement
+
+    stale = [
+        blocker for blocker in handoff.blockers.blockers if blocker.source == "checkpoint_revision"
+    ]
+    assert len(stale) == 1
+    assert stale[0].code == "CHECKPOINT_UNDER_OTHER_REVISION"
+    assert stale[0].subject_id == checkpoint.id
+    assert stale[0].sequence is None
+    assert str(checkpoint.id) in stale[0].message
+    assert "revision 1" in stale[0].message
+    assert "revision 2" in stale[0].message
+
+    action = _action(handoff, "resolve_stale_revision_checkpoint")
+    assert action.available is False
+    assert "must decide" in action.reason
+    assert "revision 1" in action.reason
+    assert "revision 2" in action.reason
+
+
+def test_checkpoint_under_the_authorised_revision_is_active(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    _revise_and_authorize(project_store, contract, repository)
+    checkpoint = _start_revision(project_store, contract, 2, "Implement revised scope")
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "progress", "Started the revision.", "Implementer"
+    )
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.contract.revision == 2
+    assert handoff.checkpoint.exists is True
+    assert handoff.checkpoint.checkpoint_id == checkpoint.id
+    assert not [
+        blocker for blocker in handoff.blockers.blockers if blocker.source == "checkpoint_revision"
+    ]
+
+
+def test_two_non_terminal_checkpoints_report_the_authorised_one_as_active(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    first = _start(project_store, contract)
+    record_implementation_checkpoint_update(
+        project_store, first.id, "progress", "Started the unit.", "Implementer"
+    )
+    _revise_and_authorize(project_store, contract, repository)
+    second = _start_revision(project_store, contract, 2, "Implement revised scope")
+    record_implementation_checkpoint_update(
+        project_store, second.id, "progress", "Started the revision.", "Implementer"
+    )
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.checkpoint.checkpoint_id == second.id
+    stale = [
+        blocker for blocker in handoff.blockers.blockers if blocker.source == "checkpoint_revision"
+    ]
+    assert len(stale) == 1
+    assert stale[0].subject_id == first.id
+    assert stale[0].code == "CHECKPOINT_UNDER_OTHER_REVISION"
+    assert str(first.id) in stale[0].message
+    assert str(second.id) not in stale[0].message
+
+
+def test_completed_checkpoint_under_an_older_revision_is_not_a_blocker(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "progress", "Started the unit.", "Implementer"
+    )
+    complete_implementation_checkpoint(
+        project_store, checkpoint.id, "Implementer", "Finished the unit."
+    )
+    _revise_and_authorize(project_store, contract, repository)
+
+    handoff = get_engineering_handoff(project_store, contract.id)
+
+    assert handoff.checkpoint.exists is False
+    assert not [
+        blocker for blocker in handoff.blockers.blockers if blocker.source == "checkpoint_revision"
+    ]
+
+
 # Determinism and read-only boundaries -----------------------------------------
 
 
@@ -455,6 +598,25 @@ def test_handoff_is_read_only(project_store, lifecycle, repository):
 
     after = _snapshot(project_store, repository)
 
+    assert after == before
+
+
+def test_stale_revision_checkpoint_is_read_only_and_deterministic(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "progress", "Started the unit.", "Implementer"
+    )
+    _revise_and_authorize(project_store, contract, repository)
+
+    before = _snapshot(project_store, repository)
+    first = get_engineering_handoff(project_store, contract.id)
+    second = get_engineering_handoff(project_store, contract.id)
+    after = _snapshot(project_store, repository)
+
+    assert first.model_dump(mode="json") == second.model_dump(mode="json")
     assert after == before
 
 

@@ -428,18 +428,41 @@ def _contract_section(
     )
 
 
-def _select_active_checkpoint(connection: sqlite3.Connection, contract_id: UUID):
+def _select_active_checkpoint(
+    connection: sqlite3.Connection,
+    contract_id: UUID,
+    revision: int,
+):
     return connection.execute(
         f"""
         SELECT id, contract_id, contract_revision, title, objective, status,
                candidate_id, created_at, created_by, updated_at
         FROM implementation_checkpoints
-        WHERE contract_id = ? AND status IN ({_ACTIVE_CHECKPOINT_SQL})
+        WHERE contract_id = ? AND contract_revision = ?
+          AND status IN ({_ACTIVE_CHECKPOINT_SQL})
         ORDER BY created_at DESC, id DESC
         LIMIT 1
         """,
-        (str(contract_id),),
+        (str(contract_id), revision),
     ).fetchone()
+
+
+def _select_other_revision_checkpoints(
+    connection: sqlite3.Connection,
+    contract_id: UUID,
+    revision: int,
+):
+    """Non-terminal checkpoints under revisions other than the authorised one."""
+    return connection.execute(
+        f"""
+        SELECT id, contract_revision, title, status, created_at
+        FROM implementation_checkpoints
+        WHERE contract_id = ? AND contract_revision != ?
+          AND status IN ({_ACTIVE_CHECKPOINT_SQL})
+        ORDER BY contract_revision, created_at, id
+        """,
+        (str(contract_id), revision),
+    ).fetchall()
 
 
 def _checkpoint_events(connection: sqlite3.Connection, checkpoint_id: UUID):
@@ -459,7 +482,7 @@ def _checkpoint_section(
     contract,
     revision: int,
 ) -> tuple[HandoffCheckpoint, sqlite3.Row | None]:
-    row = _select_active_checkpoint(connection, contract.id)
+    row = _select_active_checkpoint(connection, contract.id, revision)
     if row is None:
         return (
             HandoffCheckpoint(
@@ -627,6 +650,7 @@ def _blockers_section(
     contract_section: HandoffContract,
     status,
     checkpoint_row: sqlite3.Row | None,
+    other_revision_checkpoints: tuple[sqlite3.Row, ...],
 ) -> HandoffBlockers:
     blockers: list[HandoffBlocker] = []
 
@@ -641,6 +665,22 @@ def _blockers_section(
                     sequence=event["sequence"],
                 )
             )
+
+    for other in other_revision_checkpoints:
+        blockers.append(
+            HandoffBlocker(
+                source="checkpoint_revision",
+                code="CHECKPOINT_UNDER_OTHER_REVISION",
+                subject_id=UUID(other["id"]),
+                sequence=None,
+                message=(
+                    f"Checkpoint {other['id']} ('{other['title']}') is {other['status']} "
+                    f"under contract revision {other['contract_revision']}, but revision "
+                    f"{contract_section.revision} is the authorised revision. It cannot be "
+                    "resumed without an owner decision."
+                ),
+            )
+        )
 
     if status is not None:
         freshness = evaluate_contract_freshness(connection, contract, status=status)
@@ -685,6 +725,7 @@ def _next_actions(
     checkpoint: HandoffCheckpoint,
     checkpoint_row: sqlite3.Row | None,
     has_candidate: bool,
+    stale_revision_checkpoints: tuple[sqlite3.Row, ...] = (),
 ) -> tuple[HandoffNextAction, ...]:
     checkpoint_status = checkpoint_row["status"] if checkpoint_row is not None else None
     authorized = contract_section.revision_state == "authorized"
@@ -755,6 +796,23 @@ def _next_actions(
         ),
         ACCEPTANCE_ACTION,
     )
+    if stale_revision_checkpoints:
+        stale = stale_revision_checkpoints[0]
+        others = len(stale_revision_checkpoints) - 1
+        suffix = f" and {others} other checkpoint(s)" if others else ""
+        actions = (
+            *actions,
+            HandoffNextAction(
+                action="resolve_stale_revision_checkpoint",
+                reason=(
+                    f"Checkpoint {stale['id']} ('{stale['title']}') is {stale['status']} "
+                    f"under contract revision {stale['contract_revision']}, not the "
+                    f"authorised revision {contract_section.revision}{suffix}; the owner "
+                    "must decide whether to close it or re-authorise that revision."
+                ),
+                available=False,
+            ),
+        )
     return actions[:MAX_HANDOFF_ACTIONS]
 
 
@@ -843,6 +901,11 @@ def get_engineering_handoff(
             contract,
             status.revision,
         )
+        other_revision_checkpoints = _select_other_revision_checkpoints(
+            connection,
+            contract.id,
+            status.revision,
+        )
         candidate_section, candidate_row = _candidate_section(
             connection,
             contract,
@@ -856,6 +919,7 @@ def get_engineering_handoff(
             contract_section,
             status,
             checkpoint_row,
+            other_revision_checkpoints,
         )
         next_actions = _next_actions(
             has_contract=True,
@@ -863,6 +927,7 @@ def get_engineering_handoff(
             checkpoint=checkpoint_section,
             checkpoint_row=checkpoint_row,
             has_candidate=candidate_row is not None,
+            stale_revision_checkpoints=other_revision_checkpoints,
         )
 
     return EngineeringHandoff(

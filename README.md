@@ -597,6 +597,14 @@ contract's highest authorized revision, or its current revision when none is
 authorized. Everything is assembled inside one `BEGIN` snapshot, and the call
 writes nothing to the database or the repository.
 
+The active checkpoint is scoped to the selected authorised contract revision. A
+non-terminal checkpoint under a different, no-longer-authorised revision is
+surfaced as a `CHECKPOINT_UNDER_OTHER_REVISION` blocker and a
+`resolve_stale_revision_checkpoint` next action marked unavailable, so a fresh
+session does not resume superseded scope by accident. The handoff never
+auto-closes or auto-supersedes such a checkpoint; resolving it is an owner
+decision.
+
 `search_records` normalises both stored text and the query to NFC and applies
 `casefold`, then performs a substring test. Composed and decomposed spellings
 of the same text match. It does not tokenise, stem, rank or strip diacritics.
