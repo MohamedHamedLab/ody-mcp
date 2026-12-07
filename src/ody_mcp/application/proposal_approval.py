@@ -32,6 +32,7 @@ from .proposal_workflow import (
     ProposalValidator,
     apply_change_operations,
     current_graph_revision,
+    evaluate_staleness,
 )
 
 
@@ -666,14 +667,14 @@ def approve_proposal(
                 "Proposal digest does not match the previewed digest."
             )
 
-        graph_revision = current_graph_revision(connection)
+        staleness = evaluate_staleness(connection, proposal_id, revision)
 
-        if stored.base_graph_revision != graph_revision:
+        if staleness:
             raise ProposalGraphStaleError(
-                f"Proposal base graph revision "
-                f"{stored.base_graph_revision}, but the graph is at "
-                f"revision {graph_revision}."
+                "Proposal is stale: " + "; ".join(issue.message for issue in staleness)
             )
+
+        graph_revision = current_graph_revision(connection)
 
         blocking = tuple(question for question in stored.open_questions if question.blocking)
 

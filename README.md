@@ -285,15 +285,23 @@ Run `uv run ody-mcp --help` for the command list or use `--help` on a subcommand
 ## Proposals and validation
 
 A proposal records intended changes and open questions against a base graph
-revision. Each revision has a digest and remains in history. Optional
-`provenance` carries the original owner intent, explicit owner decisions, and
-source references. The Lead can submit operations inline or use a JSON document
-under `.ody/proposals/`. [Proposal authoring skill](.opencode/skills/engineering-proposals/SKILL.md)
+revision. The base graph revision is recorded and shown for context, but it is
+not a freshness gate: unrelated work elsewhere in the graph does not invalidate
+a proposal. A revision is stale only when a record it creates already exists, a
+record it revises has moved, a relationship it argues about changed, a decision
+that actively constrains one of its touched records changed since drafting, or a
+relationship incident to a touched record was retired elsewhere. Each revision
+has a digest and remains in history. Optional `provenance` carries the original
+owner intent, explicit owner decisions, and source references. The Lead can
+submit operations inline or use a JSON document under `.ody/proposals/`.
+[Proposal authoring skill](.opencode/skills/engineering-proposals/SKILL.md)
 
-Validation simulates the proposed operations in a rollback transaction. Use
-its result to see whether the revision is current, whether changes apply
-cleanly, and whether blocking questions need a decision. The owner decides
-whether the proposal describes the behavior the team should build.
+Validation simulates the proposed operations in a rollback transaction. Use its
+result to see whether the revision is current, whether its touched records,
+relationships and constraining decisions are still in the expected state,
+whether changes apply cleanly, and whether blocking questions need a decision.
+The owner decides whether the proposal describes the behavior the team should
+build.
 
 `draft_change` and `revise_proposal` accept an optional `request_id`. Reusing
 it with an identical payload replays the original proposal or revision instead

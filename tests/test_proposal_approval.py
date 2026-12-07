@@ -60,7 +60,7 @@ from ody_mcp.proposal_store import (
     proposal_digest,
 )
 from ody_mcp.relationship_store import (
-    DuplicateRelationshipError,
+    MissingReferenceError,
     RelationshipStore,
 )
 from ody_mcp.server import build_server
@@ -130,6 +130,15 @@ def satisfies(source: UserStory, target: Requirement) -> Relationship:
         source=RecordReference(id=source.id, kind=source.kind),
         target=RecordReference(id=target.id, kind=target.kind),
         kind=RelationshipKind.SATISFIES,
+    )
+
+
+def constrains(source: Decision, target: Requirement) -> Relationship:
+    return Relationship(
+        id=uuid4(),
+        source=RecordReference(id=source.id, kind=source.kind),
+        target=RecordReference(id=target.id, kind=target.kind),
+        kind=RelationshipKind.CONSTRAINS,
     )
 
 
@@ -540,11 +549,14 @@ def test_preview_leaves_everything_unchanged(
     assert snapshot(project_store) == before
 
 
-def test_preview_reports_stale_graph_and_blocking_questions(
+def test_preview_reports_touched_record_staleness_and_blocking_questions(
     project_store,
     knowledge,
     proposal_store,
 ):
+    base = requirement()
+    knowledge.append_revision(base, expected_revision=0)
+
     blocking = OpenQuestion(
         id=uuid4(),
         question="Which owner approves corrections?",
@@ -554,12 +566,20 @@ def test_preview_reports_stale_graph_and_blocking_questions(
         proposal_store,
         make_revision(
             project_store,
-            (CreateRecord(record=requirement()),),
+            (
+                ReviseRecord(
+                    expected_revision=1,
+                    record=revise(base, revision=2, statement="Proposed correction."),
+                ),
+            ),
             open_questions=(blocking,),
         ),
     )
 
-    knowledge.append_revision(requirement("Concurrent"), expected_revision=0)
+    knowledge.append_revision(
+        revise(base, revision=2, statement="Concurrent correction."),
+        expected_revision=1,
+    )
 
     preview = preview_proposal(project_store, revision.proposal_id, 1)
 
@@ -687,16 +707,24 @@ def test_approve_rejects_a_stale_revision(
     assert snapshot(project_store) == before
 
 
-def test_approve_rejects_a_stale_graph(
+def test_approve_rejects_a_moved_touched_record(
     project_store,
     knowledge,
     proposal_store,
 ):
+    base = requirement()
+    knowledge.append_revision(base, expected_revision=0)
+
     revision = store_proposal(
         proposal_store,
         make_revision(
             project_store,
-            (CreateRecord(record=requirement()),),
+            (
+                ReviseRecord(
+                    expected_revision=1,
+                    record=revise(base, revision=2, statement="Proposed correction."),
+                ),
+            ),
         ),
     )
 
@@ -706,7 +734,10 @@ def test_approve_rejects_a_stale_graph(
 
     digest = preview.digest
 
-    knowledge.append_revision(requirement("Concurrent"), expected_revision=0)
+    knowledge.append_revision(
+        revise(base, revision=2, statement="Concurrent correction."),
+        expected_revision=1,
+    )
 
     before = snapshot(project_store)
 
@@ -920,6 +951,7 @@ def test_execution_failure_rolls_back_everything(
     knowledge.append_revision(story_record, expected_revision=0)
     relationships.add_relationship(satisfies(story_record, base))
 
+    missing_id = uuid4()
     revision = store_proposal(
         proposal_store,
         make_revision(
@@ -927,7 +959,12 @@ def test_execution_failure_rolls_back_everything(
             (
                 CreateRecord(record=requirement("Never created")),
                 AddRelationship(
-                    relationship=satisfies(story_record, base),
+                    relationship=Relationship(
+                        id=uuid4(),
+                        source=RecordReference(id=story_record.id, kind=story_record.kind),
+                        target=RecordReference(id=missing_id, kind=RecordKind.REQUIREMENT),
+                        kind=RelationshipKind.SATISFIES,
+                    ),
                 ),
             ),
         ),
@@ -936,7 +973,7 @@ def test_execution_failure_rolls_back_everything(
     digest = digest_of(proposal_store, revision.proposal_id, 1)
     before = snapshot(project_store)
 
-    with pytest.raises(DuplicateRelationshipError):
+    with pytest.raises(MissingReferenceError):
         approve_proposal(
             project_store,
             revision.proposal_id,
@@ -1462,20 +1499,24 @@ def test_cli_falls_back_to_the_local_account_name(
 
 def test_cli_does_not_prompt_for_an_ineligible_proposal(
     project_store,
-    knowledge,
     proposal_store,
     monkeypatch,
     capsys,
 ):
+    blocking = OpenQuestion(
+        id=uuid4(),
+        question="Which owner approves corrections?",
+    )
+
     revision = store_proposal(
         proposal_store,
         make_revision(
             project_store,
             (CreateRecord(record=requirement()),),
+            open_questions=(blocking,),
         ),
     )
 
-    knowledge.append_revision(requirement("Concurrent"), expected_revision=0)
     before = snapshot(project_store)
 
     def refuse_input(prompt):
@@ -2005,20 +2046,75 @@ def test_approve_after_a_concurrent_revision_reports_not_current(
     assert snapshot(project_store) == before
 
 
-def test_approve_after_a_graph_change_reports_stale(
+def test_approve_after_an_unrelated_graph_change_applies_once(
     project_store,
     knowledge,
     proposal_store,
 ):
+    created = requirement("Approved after unrelated work")
+
     revision = store_proposal(
         proposal_store,
         make_revision(
             project_store,
-            (CreateRecord(record=requirement()),),
+            (CreateRecord(record=created),),
         ),
     )
     preview = preview_proposal(project_store, revision.proposal_id, 1)
     knowledge.append_revision(requirement("Concurrent"), expected_revision=0)
+
+    assert project_store.get_summary().graph_revision == 1
+    before = snapshot(project_store)
+
+    outcome = approve_proposal(
+        project_store,
+        revision.proposal_id,
+        1,
+        approver="Engineering Lead",
+        expected_digest=preview.digest,
+    )
+
+    assert outcome.newly_applied
+    assert outcome.approval.base_graph_revision == 1
+    assert outcome.approval.applied_graph_revision == 2
+    assert project_store.get_summary().graph_revision == 2
+    assert knowledge.get_record(created.id) == created
+    assert snapshot(project_store)["graph_revision"] == before["graph_revision"] + 1
+
+
+def test_approve_rejects_when_a_constraining_decision_changed(
+    project_store,
+    knowledge,
+    relationships,
+    proposal_store,
+):
+    base = requirement()
+    constraining = decision()
+    knowledge.append_revision(base, expected_revision=0)
+    knowledge.append_revision(constraining, expected_revision=0)
+    relationships.add_relationship(constrains(constraining, base))
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (
+                ReviseRecord(
+                    expected_revision=1,
+                    record=revise(base, revision=2, statement="Proposed correction."),
+                ),
+            ),
+        ),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+
+    assert preview.eligible_for_approval
+
+    knowledge.append_revision(
+        revise(constraining, revision=2, rationale="Owner changed the policy."),
+        expected_revision=1,
+    )
 
     before = snapshot(project_store)
 

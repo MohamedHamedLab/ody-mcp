@@ -215,8 +215,10 @@ def test_validation_holds_write_lock_for_the_entire_decision(stores, monkeypatch
     assert "locked" in str(outcome["error"]).lower()
 
 
-def test_graph_change_during_validation_is_blocked_then_reported_stale(stores, monkeypatch):
-    """A graph write cannot commit mid-decision; a later validation is stale."""
+def test_graph_change_during_validation_is_blocked_and_later_ignored_when_unrelated(
+    stores, monkeypatch
+):
+    """A graph write cannot commit mid-decision; unrelated later work is ignored."""
 
     reader, writer = stores
     first = draft(reader)
@@ -258,8 +260,9 @@ def test_graph_change_during_validation_is_blocked_then_reported_stale(stores, m
 
     followup = ProposalValidator(reader).validate(first.proposal_id, 1)
 
-    assert followup.stale
-    assert "graph_revision_stale" in codes(followup)
+    assert not followup.stale
+    assert followup.eligible_for_approval
+    assert codes(followup) == []
 
 
 def snapshot(store: ProjectStore) -> dict:
