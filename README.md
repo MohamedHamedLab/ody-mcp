@@ -132,7 +132,9 @@ and their agent a project record they can retrieve before making changes.
 
 Ody stores four kinds of engineering knowledge: requirements, user stories,
 behaviors and decisions. Each record has a stable id and a revision that
-increases whenever the record is revised.
+increases whenever the record is revised. Relationship kinds, their direction,
+and what impact analysis does with them are described in
+[relationship semantics](docs/relationship-semantics.md).
 
 Acceptance criteria belong to a behavior and have their own stable id and
 statement. Criterion identity is the **id within the behavior's lineage**, not

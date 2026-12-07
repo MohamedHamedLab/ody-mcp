@@ -65,6 +65,13 @@ class ImpactAnalyzer:
         current_id: UUID,
         relationship: StoredRelationship,
     ) -> tuple[UUID, ImpactCategory, str]:
+        """Classify an edge by whether its direction lets the change invalidate the neighbour.
+
+        An edge propagates impact only when the changed record sits on the side
+        whose revision can make the other record's content stale. The same edge
+        in the opposite direction is context: revising that neighbour does not
+        by itself invalidate the record being analysed.
+        """
         outgoing = relationship.source.id == current_id
 
         other_id = relationship.target.id if outgoing else relationship.source.id
@@ -72,6 +79,9 @@ class ImpactAnalyzer:
         kind = relationship.kind
 
         if kind == RelationshipKind.SATISFIES:
+            # Incoming: the requirement moved, so the story or behavior claiming
+            # to satisfy it may no longer hold. Outgoing is context because
+            # revising the claimant does not by itself change the requirement.
             if not outgoing:
                 return (
                     other_id,
@@ -80,6 +90,9 @@ class ImpactAnalyzer:
                 )
 
         elif kind == RelationshipKind.DEPENDS_ON:
+            # Incoming: the prerequisite moved, so the dependent may need to
+            # change. Outgoing is context because revising the dependent does
+            # not by itself require changing the prerequisite.
             if not outgoing:
                 return (
                     other_id,
@@ -88,6 +101,9 @@ class ImpactAnalyzer:
                 )
 
         elif kind == RelationshipKind.CONSTRAINS:
+            # Outgoing: the decision moved, so everything it constrained may
+            # need to change. Incoming is context because revising a constrained
+            # record does not by itself change the decision.
             if outgoing:
                 return (
                     other_id,
@@ -96,6 +112,9 @@ class ImpactAnalyzer:
                 )
 
         elif kind == RelationshipKind.BELONGS_TO and not outgoing:
+            # Incoming: the story moved, so its behaviors may need to change.
+            # Outgoing is context because revising a behavior does not by itself
+            # change its parent story.
             return (
                 other_id,
                 ImpactCategory.POTENTIAL_IMPACT,
@@ -201,6 +220,9 @@ class ImpactAnalyzer:
                                 if other_id not in visited:
                                     visited.add(other_id)
 
+                                    # Only potential impact is expanded. A context
+                                    # record is a leaf: it is reported, but its
+                                    # neighbours are not explored.
                                     queue.append(
                                         (
                                             other_id,
