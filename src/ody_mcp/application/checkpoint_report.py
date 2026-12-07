@@ -1,0 +1,544 @@
+"""Render one checkpoint report: what was built, what ran, and what it proves.
+
+A checkpoint report is generated, not edited. It derives everything from state
+that already exists — the checkpoint plan, its append-only events, the attached
+candidate's stored scope verdict, the contract revision's freshness and
+validation, and recorded evidence for the candidate commit. It never invents an
+attribution from event prose and never reports an outcome no evidence record
+supports.
+
+The renderer validates its own output against the shared Markdown rules. Reading
+it writes nothing and never advances the graph revision. A report is not owner
+acceptance and does not approve anything.
+"""
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from uuid import UUID
+
+from ..domain.candidates import CandidateScopeSummary, ImplementationCandidate
+from ..domain.checkpoints import (
+    ImplementationCheckpoint,
+    ImplementationCheckpointEvent,
+    plan_digest,
+)
+from ..domain.evidence import RecordedEvidence, VerificationOutcome
+from ..domain.implementation import ContractBaseline, ImplementationContract
+from ..domain.knowledge import Behavior
+from ..evidence_store import decode_evidence
+from ..implementation_store import load_contract_document, load_contract_revision_status
+from ..store import ProjectStore
+from .generated_markdown import (
+    MAX_LINE_LENGTH,
+    GeneratedMarkdownError,
+    single_line_value,
+    validate_generated_markdown,
+)
+from .implementation_candidates import _CANDIDATE_COLUMNS, _candidate_from_row
+from .implementation_checkpoints import (
+    _checkpoint_from_row,
+    _require_schema,
+    _select_checkpoint,
+    _select_events,
+)
+from .implementation_contract_freshness import (
+    ContractFreshness,
+    FreshnessSeverity,
+    evaluate_contract_freshness,
+)
+from .implementation_contract_validation import (
+    ContractIssueSeverity,
+    ImplementationContractValidation,
+    validate_implementation_contract_at_connection,
+)
+from .verification_status import record_progress
+
+_REPORT_NOTE = "Generated file. Editing it changes nothing. This is not acceptance."
+_PROOF_BULLETS = (
+    "- Observations are what was recorded, not an independent audit.",
+    "- Coverage is per acceptance criterion as recorded.",
+    "- Acceptance is an owner decision that does not exist in this release.",
+    "- A completed checkpoint is not acceptance.",
+    "- This generated file changes nothing and approves nothing.",
+)
+
+
+class CheckpointReportError(GeneratedMarkdownError):
+    """A checkpoint report cannot be rendered honestly."""
+
+
+@dataclass(frozen=True)
+class UncoveredCriterion:
+    """One acceptance criterion with no passing observation at the candidate."""
+
+    behavior_title: str
+    criterion_id: UUID
+    statement: str
+
+
+@dataclass(frozen=True)
+class CheckpointReportData:
+    """Everything the report is allowed to render, gathered inside one snapshot."""
+
+    checkpoint: ImplementationCheckpoint
+    contract: ImplementationContract
+    events: tuple[ImplementationCheckpointEvent, ...]
+    candidate: ImplementationCandidate | None
+    evidence: tuple[RecordedEvidence, ...]
+    baseline: ContractBaseline | None
+    freshness: ContractFreshness
+    validation: ImplementationContractValidation
+    uncovered: tuple[UncoveredCriterion, ...]
+    ordinal: int
+
+
+def _value(value: str, field: str) -> str:
+    return single_line_value(value, field, error_type=CheckpointReportError)
+
+
+def _fit(prefix: str, value: str, suffix: str, field: str) -> str:
+    """Return ``value`` escaped and shortened so the whole line is at most 100."""
+    escaped = _value(value, field)
+    room = MAX_LINE_LENGTH - len(prefix) - len(suffix)
+
+    if len(escaped) <= room:
+        return escaped
+    if room <= 1:
+        return "…"
+    return escaped[: room - 1].rstrip() + "…"
+
+
+def _built_block(data: CheckpointReportData) -> list[str]:
+    block = ["## What was built"]
+    plan_paths = [file.path for file in data.checkpoint.plan.files]
+
+    if not plan_paths:
+        block.append("- The plan names no files.")
+        return block
+
+    rows: list[str] = []
+    if data.candidate is not None:
+        for path in plan_paths:
+            matching = [
+                evidence
+                for evidence in data.evidence
+                if path in evidence.implementation_paths
+                or (evidence.verification is not None and path in evidence.verification.test_paths)
+            ]
+            if not matching:
+                continue
+            first = matching[0]
+            if len(matching) == 1:
+                label = f"evidence {str(first.id)[:12]}…"
+            else:
+                label = f"{len(matching)} evidence records (first {str(first.id)[:12]}…)"
+            prefix = "- "
+            suffix = f": {label}"
+            block_path = _fit(prefix, path, suffix, "plan.files.path")
+            rows.append(prefix + block_path + suffix)
+
+    if not rows:
+        block.append(
+            "- No recorded evidence attributes a change to a plan file. Events do not name files."
+        )
+    else:
+        block.extend(rows)
+    return block
+
+
+def _outcome_counts(observations: list[RecordedEvidence]) -> tuple[int, int, int]:
+    passed = sum(
+        1 for item in observations if item.verification.outcome is VerificationOutcome.PASSED
+    )
+    failed = sum(
+        1 for item in observations if item.verification.outcome is VerificationOutcome.FAILED
+    )
+    blocked = sum(
+        1 for item in observations if item.verification.outcome is VerificationOutcome.BLOCKED
+    )
+    return passed, failed, blocked
+
+
+def _ran_block(data: CheckpointReportData) -> list[str]:
+    block = ["## What ran"]
+    observations = [item for item in data.evidence if item.verification is not None]
+    passed, failed, blocked = _outcome_counts(observations)
+    block.append(f"- Recorded outcomes: passed {passed}, failed {failed}, blocked {blocked}.")
+
+    if data.candidate is None:
+        block.append("- No candidate is attached, so no observation can be derived.")
+        return block
+
+    if not observations:
+        block.append(
+            f"- No verification observation is recorded for candidate "
+            f"{data.candidate.candidate_commit}."
+        )
+
+    for item in observations:
+        verification = item.verification
+        prefix = (
+            f"- {_value(verification.method, 'evidence.verification.method')}: "
+            f"{_value(verification.outcome.value, 'evidence.verification.outcome')} — "
+        )
+        suffix = f" (evidence {item.id})."
+        summary = _fit(prefix, verification.summary, suffix, "evidence.verification.summary")
+        block.append(prefix + summary + suffix)
+
+    unverified = [item for item in data.evidence if item.verification is None]
+    if unverified:
+        block.append(
+            f"- {len(unverified)} implementation evidence record(s) have no verification "
+            "observation."
+        )
+    return block
+
+
+def _observed_outcome(
+    evidence: tuple[RecordedEvidence, ...],
+    criterion_id: UUID | None,
+) -> str:
+    if criterion_id is None:
+        return "no observation recorded"
+    outcomes = {
+        item.verification.outcome
+        for item in evidence
+        if item.verification is not None
+        and criterion_id in item.verification.acceptance_criterion_ids
+    }
+    if VerificationOutcome.FAILED in outcomes:
+        return "failed"
+    if VerificationOutcome.BLOCKED in outcomes:
+        return "blocked"
+    if VerificationOutcome.PASSED in outcomes:
+        return "passed"
+    return "no observation recorded"
+
+
+def _results_block(data: CheckpointReportData) -> list[str]:
+    block = ["## Results against the plan"]
+    checks = data.checkpoint.plan.checks
+
+    if not checks:
+        block.append("- The plan records no acceptance checks.")
+        return block
+
+    if data.candidate is None:
+        block.append(
+            "- No candidate is attached, so every check is reported as no observation recorded."
+        )
+
+    statements: dict[UUID, str] = {}
+    for record in data.contract.scope.records:
+        if isinstance(record, Behavior):
+            for criterion in record.acceptance_criteria:
+                statements[criterion.id] = criterion.statement
+
+    for check in checks:
+        try:
+            criterion_id = UUID(check.criterion_id)
+        except (ValueError, AttributeError, TypeError):
+            criterion_id = None
+        statement = statements.get(criterion_id) if criterion_id is not None else None
+        label = (
+            statement if statement is not None else f"<unresolved criterion> {check.criterion_id}"
+        )
+        outcome = _observed_outcome(data.evidence, criterion_id)
+        prefix = "- "
+        suffix = f": {outcome}."
+        block.append(prefix + _fit(prefix, label, suffix, "plan.checks.criterion") + suffix)
+    return block
+
+
+def _scope_block(data: CheckpointReportData) -> list[str]:
+    block = ["## Scope"]
+
+    if data.candidate is None:
+        block.append("- No candidate is attached, so no scope verdict is stored.")
+    else:
+        summary: CandidateScopeSummary = data.candidate.scope_summary
+        block.append(f"- Verdict: {summary.verdict}.")
+        block.append(
+            f"- Changed {summary.changed_path_count}; authorized "
+            f"{summary.authorized_path_count}; unauthorized "
+            f"{summary.unauthorized_path_count}; unsupported "
+            f"{summary.unsupported_path_count}; ignored pre-existing "
+            f"{summary.ignored_pre_existing_count}."
+        )
+        if summary.unchecked_reason:
+            block.append(f"- Unchecked reason: {summary.unchecked_reason}.")
+        if summary.unauthorized_paths:
+            joined = ", ".join(summary.unauthorized_paths)
+            prefix = "- Unauthorized paths: "
+            suffix = (
+                f" ({summary.omitted_unauthorized_path_count} more omitted)."
+                if summary.omitted_unauthorized_path_count
+                else "."
+            )
+            block.append(
+                prefix
+                + _fit(prefix, joined, suffix, "candidate.scope_summary.unauthorized_paths")
+                + suffix
+            )
+        elif summary.omitted_unauthorized_path_count:
+            block.append(
+                f"- {summary.omitted_unauthorized_path_count} unauthorized path(s) were omitted."
+            )
+        else:
+            block.append("- Unauthorized paths: none recorded.")
+
+    if data.baseline is None:
+        block.append("- Pre-existing paths recorded at authorisation: not captured.")
+    elif data.baseline.dirty_paths:
+        joined = ", ".join(item.path for item in data.baseline.dirty_paths)
+        prefix = "- Pre-existing paths recorded at authorisation: "
+        suffix = "."
+        block.append(prefix + _fit(prefix, joined, suffix, "baseline.dirty_paths") + suffix)
+    else:
+        block.append("- Pre-existing paths recorded at authorisation: none.")
+    return block
+
+
+def _unresolved_blockers(events: tuple[ImplementationCheckpointEvent, ...]):
+    stack: list[ImplementationCheckpointEvent] = []
+    for event in events:
+        if event.kind == "blocker":
+            stack.append(event)
+        elif event.kind == "blocker_resolved" and stack:
+            stack.pop()
+    return stack
+
+
+def _open_block(data: CheckpointReportData) -> list[str]:
+    block = ["## What is still open"]
+
+    blockers = _unresolved_blockers(data.events)
+    if blockers:
+        for event in blockers:
+            prefix = f"- Checkpoint blocker (event {event.sequence}): "
+            block.append(prefix + _fit(prefix, event.body, "", "checkpoint.event.body"))
+    else:
+        block.append("- No unresolved checkpoint blocker is recorded.")
+
+    stale = [
+        reason for reason in data.freshness.reasons if reason.severity is FreshnessSeverity.STALE
+    ]
+    if stale:
+        for reason in stale:
+            prefix = f"- Stale contract ({reason.code.value}): "
+            block.append(prefix + _fit(prefix, reason.message, "", "contract.freshness.reason"))
+    else:
+        block.append("- The contract is not stale.")
+
+    errors = [
+        issue for issue in data.validation.issues if issue.severity is ContractIssueSeverity.ERROR
+    ]
+    if errors:
+        for issue in errors:
+            prefix = f"- Blocking validation ({issue.code.value}): "
+            block.append(prefix + _fit(prefix, issue.message, "", "contract.validation.issue"))
+    else:
+        block.append("- No blocking contract-validation error is recorded.")
+
+    if data.candidate is None:
+        block.append("- No candidate is attached, so coverage and scope cannot be derived.")
+    elif data.uncovered:
+        for item in data.uncovered:
+            prefix = f"- Uncovered criterion {item.criterion_id}: "
+            block.append(prefix + _fit(prefix, item.statement, "", "criterion.statement"))
+    else:
+        block.append("- No acceptance criterion is uncovered at the candidate commit.")
+
+    not_checked = [
+        issue
+        for issue in data.validation.issues
+        if issue.severity is ContractIssueSeverity.NOT_CHECKED
+    ]
+    if not_checked:
+        for issue in not_checked:
+            prefix = f"- Not checked ({issue.code.value}): "
+            block.append(
+                prefix + _fit(prefix, issue.message, "", "contract.validation.not_checked")
+            )
+    else:
+        block.append("- No contract-validation boundary was left unchecked.")
+    return block
+
+
+def render_checkpoint_report(data: CheckpointReportData, *, generated: datetime) -> str:
+    """Render one checkpoint report from already gathered data."""
+    checkpoint = data.checkpoint
+    candidate_commit = data.candidate.candidate_commit if data.candidate is not None else "none"
+    digest = plan_digest(checkpoint.plan)
+
+    front = [
+        "---",
+        "kind: checkpoint-report",
+        f"checkpoint: {_value(str(checkpoint.id), 'checkpoint.id')}",
+        f"contract: {_value(str(data.contract.id), 'contract.id')}",
+        "contract_revision: "
+        f"{_value(str(checkpoint.contract_revision), 'checkpoint.contract_revision')}",
+        f"candidate: {_value(candidate_commit, 'candidate.commit')}",
+        f"plan_digest: {_value(digest, 'plan_digest')}",
+        f"generated: {_value(generated.isoformat(), 'generated')}",
+        f"note: {_value(_REPORT_NOTE, 'note')}",
+        "---",
+    ]
+
+    blocks: list[list[str]] = [
+        [f"# Checkpoint {data.ordinal} — {_value(checkpoint.title, 'checkpoint.title')} — report"],
+        ["**Generated file.** This records what happened. It is not acceptance."],
+        _built_block(data),
+        _ran_block(data),
+        _results_block(data),
+        _scope_block(data),
+        _open_block(data),
+        ["## What this does not prove", *_PROOF_BULLETS],
+    ]
+
+    document = "\n\n".join("\n".join(block) for block in [front, *blocks]) + "\n"
+    validate_generated_markdown(document, error_type=CheckpointReportError)
+    return document
+
+
+def _attached_candidate(connection: sqlite3.Connection, checkpoint: ImplementationCheckpoint):
+    if checkpoint.candidate_id is None:
+        return None
+    row = connection.execute(
+        f"""
+        SELECT {", ".join(_CANDIDATE_COLUMNS)}
+        FROM implementation_candidates
+        WHERE id = ?
+        """,
+        (str(checkpoint.candidate_id),),
+    ).fetchone()
+    if row is None:
+        return None
+    return _candidate_from_row(row)
+
+
+def _evidence_for_commit(
+    connection: sqlite3.Connection,
+    commit: str,
+) -> tuple[RecordedEvidence, ...]:
+    rows = connection.execute(
+        """
+        SELECT payload, id, record_id, record_revision, source_commit, contract_id
+        FROM implementation_evidence
+        WHERE source_commit = ?
+        ORDER BY recorded_at DESC, id DESC
+        """,
+        (commit,),
+    ).fetchall()
+    return tuple(decode_evidence(row["payload"], row=row) for row in rows)
+
+
+def _uncovered_criteria(
+    connection: sqlite3.Connection,
+    contract: ImplementationContract,
+    candidate,
+) -> tuple[UncoveredCriterion, ...]:
+    if candidate is None:
+        return ()
+
+    uncovered: list[UncoveredCriterion] = []
+    for record in contract.scope.records:
+        progress = record_progress(
+            connection,
+            record,
+            candidate.candidate_commit,
+            True,
+            contract_id=contract.id,
+        )
+        if not isinstance(record, Behavior):
+            continue
+        for criterion in progress.uncovered_criteria:
+            uncovered.append(
+                UncoveredCriterion(
+                    behavior_title=record.title,
+                    criterion_id=criterion.id,
+                    statement=criterion.statement,
+                )
+            )
+    return tuple(uncovered)
+
+
+def _ordinal(connection: sqlite3.Connection, row: sqlite3.Row) -> int:
+    return (
+        connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM implementation_checkpoints
+            WHERE contract_id = ? AND contract_revision = ?
+              AND (created_at < ? OR (created_at = ? AND id < ?))
+            """,
+            (
+                row["contract_id"],
+                row["contract_revision"],
+                row["created_at"],
+                row["created_at"],
+                row["id"],
+            ),
+        ).fetchone()[0]
+        + 1
+    )
+
+
+def render_checkpoint_report_for(
+    store: ProjectStore,
+    checkpoint_id: UUID,
+    *,
+    generated: datetime | None = None,
+) -> str:
+    """Render one stored checkpoint report without writing anything."""
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        _require_schema(connection)
+        row = _select_checkpoint(connection, checkpoint_id)
+        _value(row["title"], "checkpoint.title")
+        _value(row["objective"], "checkpoint.objective")
+        checkpoint = _checkpoint_from_row(row)
+        contract = load_contract_document(
+            connection,
+            checkpoint.contract_id,
+            checkpoint.contract_revision,
+        )
+        status = load_contract_revision_status(
+            connection,
+            checkpoint.contract_id,
+            checkpoint.contract_revision,
+        )
+        events = _select_events(connection, checkpoint.id)
+        candidate = _attached_candidate(connection, checkpoint)
+        evidence = (
+            _evidence_for_commit(connection, candidate.candidate_commit)
+            if candidate is not None
+            else ()
+        )
+        freshness = evaluate_contract_freshness(connection, contract, status=status)
+        validation = validate_implementation_contract_at_connection(
+            connection,
+            contract.id,
+            status.revision,
+        )
+        uncovered = _uncovered_criteria(connection, contract, candidate)
+        ordinal = _ordinal(connection, row)
+
+        data = CheckpointReportData(
+            checkpoint=checkpoint,
+            contract=contract,
+            events=events,
+            candidate=candidate,
+            evidence=evidence,
+            baseline=status.baseline,
+            freshness=freshness,
+            validation=validation,
+            uncovered=uncovered,
+            ordinal=ordinal,
+        )
+
+    return render_checkpoint_report(
+        data,
+        generated=generated if generated is not None else datetime.now(UTC),
+    )

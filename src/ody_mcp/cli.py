@@ -21,7 +21,6 @@ import getpass
 import os
 import re
 import sys
-import tempfile
 import traceback
 from collections.abc import Sequence
 from pathlib import Path
@@ -36,7 +35,9 @@ from .application.checkpoint_brief import (
     render_checkpoint_brief_for,
     verify_brief_matches_checkpoint,
 )
+from .application.checkpoint_report import render_checkpoint_report_for
 from .application.engineering_handoff import get_engineering_handoff
+from .application.generated_markdown import write_atomically
 from .application.implementation_baseline import BaselineInspection, inspect_baseline
 from .application.implementation_checkpoint_approval import (
     CheckpointApprovalPreview,
@@ -54,12 +55,14 @@ from .application.implementation_contract_revocation import (
     preview_contract_revision_revocation,
     revoke_contract_revision,
 )
+from .application.project_status import render_project_status_for
 from .application.proposal_approval import (
     ProposalPreview,
     approve_proposal,
     preview_proposal,
 )
 from .application.story_graph import get_story_graph
+from .application.traceability_document import render_traceability_document_for
 from .domain.checkpoints import ImplementationPlan
 from .domain.evidence import SourceCommit
 from .domain.implementation import (
@@ -160,6 +163,58 @@ def _build_parser() -> argparse.ArgumentParser:
         "--out",
         type=Path,
         help="Write the brief to this path instead of the default .ody path.",
+    )
+
+    report_parser = commands.add_parser(
+        "report",
+        help="Render one checkpoint report of what was built and observed.",
+        description=(
+            "Render the recorded facts of one checkpoint as a generated Markdown "
+            "report: what was built, what ran, results against the plan, scope, "
+            "what is still open and what the report does not prove. Read-only: no "
+            "prompt and no database writes. The default path is "
+            ".ody/reports/checkpoint-<id>-report.md under the project root."
+        ),
+    )
+    report_parser.add_argument("--state", type=Path, required=True)
+    report_parser.add_argument("--checkpoint", type=UUID, required=True)
+    report_parser.add_argument(
+        "--out",
+        type=Path,
+        help="Write the report to this path instead of the default .ody path.",
+    )
+
+    status_report_parser = commands.add_parser(
+        "status-report",
+        help="Render the engineering handoff as a generated project status document.",
+        description=(
+            "Render the existing engineering handoff as a generated Markdown status "
+            "document: where the work stands, what is blocking, what can happen next "
+            "and what is not implemented yet. Read-only. The default path is "
+            ".ody/status.md under the project root."
+        ),
+    )
+    status_report_parser.add_argument("--state", type=Path, required=True)
+    status_report_parser.add_argument(
+        "--out",
+        type=Path,
+        help="Write the status document to this path instead of the default .ody path.",
+    )
+
+    traceability_parser = commands.add_parser(
+        "traceability-report",
+        help="Render the traceability report as a generated Markdown document.",
+        description=(
+            "Render the existing traceability report as a generated Markdown "
+            "document: broken references, incomplete knowledge and how to read it. "
+            "Read-only. The default path is .ody/traceability.md under the project root."
+        ),
+    )
+    traceability_parser.add_argument("--state", type=Path, required=True)
+    traceability_parser.add_argument(
+        "--out",
+        type=Path,
+        help="Write the traceability document to this path instead of the default .ody path.",
     )
 
     graph_parser = commands.add_parser(
@@ -1179,27 +1234,8 @@ def _render_checkpoint_approval(preview: CheckpointApprovalPreview) -> None:
 
 
 def _write_brief_atomically(path: Path, document: str) -> None:
-    """Write the brief through a flushed temporary file and os.replace."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=".checkpoint-brief-",
-        suffix=".tmp",
-    )
-    temporary = Path(temporary_name)
-
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(document)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
-        raise
+    """Write the brief through the shared atomic Markdown writer."""
+    write_atomically(path, document, prefix=".checkpoint-brief-")
 
 
 def _run_brief(store: ProjectStore, args: argparse.Namespace) -> None:
@@ -1217,6 +1253,48 @@ def _run_brief(store: ProjectStore, args: argparse.Namespace) -> None:
     # Render before touching the filesystem so a broken plan writes nothing.
     document = render_checkpoint_brief_for(store, args.checkpoint)
     _write_brief_atomically(target, document)
+    print(target)
+
+
+def _run_report(store: ProjectStore, args: argparse.Namespace) -> None:
+    if args.out is not None:
+        target = args.out.expanduser().resolve()
+    else:
+        summary = store.get_summary()
+        target = (
+            Path(summary.repository_root)
+            / ".ody"
+            / "reports"
+            / f"checkpoint-{str(args.checkpoint)[:12]}-report.md"
+        ).resolve()
+
+    # Render fully before writing anything so a broken report writes nothing.
+    document = render_checkpoint_report_for(store, args.checkpoint)
+    write_atomically(target, document)
+    print(target)
+
+
+def _run_status_report(store: ProjectStore, args: argparse.Namespace) -> None:
+    if args.out is not None:
+        target = args.out.expanduser().resolve()
+    else:
+        summary = store.get_summary()
+        target = (Path(summary.repository_root) / ".ody" / "status.md").resolve()
+
+    document = render_project_status_for(store)
+    write_atomically(target, document)
+    print(target)
+
+
+def _run_traceability_report(store: ProjectStore, args: argparse.Namespace) -> None:
+    if args.out is not None:
+        target = args.out.expanduser().resolve()
+    else:
+        summary = store.get_summary()
+        target = (Path(summary.repository_root) / ".ody" / "traceability.md").resolve()
+
+    document = render_traceability_document_for(store)
+    write_atomically(target, document)
     print(target)
 
 
@@ -1355,6 +1433,15 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         elif args.command == "brief":
             _run_brief(store, args)
+
+        elif args.command == "report":
+            _run_report(store, args)
+
+        elif args.command == "status-report":
+            _run_status_report(store, args)
+
+        elif args.command == "traceability-report":
+            _run_traceability_report(store, args)
 
         elif args.command == "story-graph":
             print(get_story_graph(store, args.story, args.source_commit).mermaid)

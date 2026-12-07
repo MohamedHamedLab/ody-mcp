@@ -30,15 +30,16 @@ from ..domain.implementation import (
 from ..domain.knowledge import AcceptanceCriterion, Behavior
 from ..implementation_store import load_contract
 from ..store import ProjectStore
+from .generated_markdown import (
+    single_line_value,
+    validate_generated_markdown,
+)
 from .implementation_checkpoints import (
     _checkpoint_from_row,
     _require_schema,
     _select_checkpoint,
 )
 
-_MAX_LINE_LENGTH = 100
-_MIN_BODY_LINES = 30
-_MAX_BODY_LINES = 90
 _CONCEPT_PREFIX = "## New in this checkpoint — "
 _GENERATED_NOTE = (
     "note: Generated file. Editing it changes nothing. Approval binds to the plan digest."
@@ -93,26 +94,16 @@ class BriefHeader(BaseModel):
     note: str
 
 
-def _escape(value: str) -> str:
-    """Escape a substituted value so it can never start a Markdown table."""
-    return value.replace("|", "\\|")
-
-
 def _value(value: str, field: str) -> str:
     """Refuse a substituted value containing any control character, then escape it.
 
     Model validation rejects control characters in our own structured content,
     but a stored value may predate that validation. The renderer is the last
     line of defence: it refuses the whole document rather than emitting a value
-    that could fabricate a heading or table.
+    that could fabricate a heading or table. The shared rule is reused so every
+    generated document applies the same guard.
     """
-    for character in value:
-        code = ord(character)
-        if code < 0x20 or 0x7F <= code <= 0x9F:
-            raise BriefRenderError(
-                f"The brief cannot render {field}: it contains a control character."
-            )
-    return _escape(value)
+    return single_line_value(value, field, error_type=BriefRenderError)
 
 
 def _objective_fragments(objective: str) -> list[str]:
@@ -239,66 +230,9 @@ def _concept_blocks(plan) -> list[list[str]]:
     return blocks
 
 
-def _is_table_separator(line: str) -> bool:
-    stripped = line.strip()
-    return bool(stripped) and "|" in stripped and set(stripped) <= set("-|: ")
-
-
 def _validate_brief(document: str) -> None:
-    front = re.match(r"\A---\n.*?\n---\n", document, re.DOTALL)
-    if front is None:
-        raise BriefRenderError("The brief must start with front matter delimited by '---'.")
-
-    for character in document:
-        code = ord(character)
-        if (code < 0x20 and code != 0x0A) or 0x7F <= code <= 0x9F:
-            raise BriefRenderError(
-                "The brief contains a control character that cannot be rendered."
-            )
-
-    for number, line in enumerate(document.splitlines(), start=1):
-        if len(line) > _MAX_LINE_LENGTH:
-            raise BriefRenderError(
-                f"The brief violates the {_MAX_LINE_LENGTH}-character line limit on line "
-                f"{number}: {line!r}."
-            )
-        if line != line.rstrip():
-            raise BriefRenderError(f"The brief has trailing whitespace on line {number}.")
-
-    if not document.endswith("\n") or document.endswith("\n\n"):
-        raise BriefRenderError("The brief must end with exactly one trailing newline.")
-
-    body = document[front.end() :]
+    body = validate_generated_markdown(document, error_type=BriefRenderError)
     lines = body.splitlines()
-
-    if not (_MIN_BODY_LINES <= len(lines) <= _MAX_BODY_LINES):
-        raise BriefRenderError(
-            f"The brief body is {len(lines)} lines; the body must be {_MIN_BODY_LINES} to "
-            f"{_MAX_BODY_LINES} lines."
-        )
-
-    plain_run = 0
-    for number, line in enumerate(lines, start=1):
-        if not line:
-            plain_run = 0
-            continue
-        if line.startswith("|"):
-            raise BriefRenderError(
-                f"The brief has a table row beginning with '|' on body line {number}: {line!r}."
-            )
-        if _is_table_separator(line):
-            raise BriefRenderError(
-                f"The brief has a table separator on body line {number}: {line!r}."
-            )
-        if line.startswith("#") or line.startswith("- ") or re.match(r"\d+\. ", line):
-            plain_run = 0
-            continue
-        plain_run += 1
-        if plain_run > 2:
-            raise BriefRenderError(
-                f"The brief has more than two consecutive plain text lines on body line "
-                f"{number}: {line!r}."
-            )
 
     non_blank = [line for line in lines if line.strip()]
     if not non_blank or not non_blank[0].startswith("# Checkpoint "):
