@@ -35,9 +35,16 @@ _ENVIRONMENT_OVERRIDES = {
     "GIT_TERMINAL_PROMPT": "0",
 }
 # Global options must precede the subcommand. The empty hooks path disables
-# hooks for these read commands, and --literal-pathspecs stops caller-supplied
-# paths from being interpreted as pathspec magic.
-_GLOBAL_ARGUMENTS = ("-c", "core.hooksPath=", "--literal-pathspecs")
+# hooks for these read commands, core.fsmonitor=false stops repository config
+# from running a configured command during status, and --literal-pathspecs
+# stops caller-supplied paths from being interpreted as pathspec magic.
+_GLOBAL_ARGUMENTS = (
+    "-c",
+    "core.hooksPath=",
+    "-c",
+    "core.fsmonitor=false",
+    "--literal-pathspecs",
+)
 
 TreeObjectType = Literal["blob", "tree", "commit"]
 ChangedPathStatus = Literal[
@@ -360,9 +367,23 @@ def working_tree_status(root: str | Path) -> WorkingTreeStatus:
 
 
 def changed_paths(
-    root: str | Path, base: str, target: str | None = None
+    root: str | Path,
+    base: str,
+    target: str | None = None,
+    include_untracked: bool = True,
 ) -> tuple[ChangedPath, ...]:
-    """Return path-level changes from ``base`` to ``target`` or the worktree."""
+    """Return path-level changes from ``base`` to ``target`` or the worktree.
+
+    When ``target`` is a commit, the comparison is commit-to-commit: every
+    tracked path is covered, so ``include_untracked`` has no effect. When
+    ``target`` is None, the comparison is against the working tree; because
+    ``git diff`` omits files that Git has never tracked, ``include_untracked``
+    (default True) also reports them as ``added``. Pass ``include_untracked=False``
+    to compare only paths Git already tracks.
+
+    Ordering is deterministic: tracked changes keep Git's diff order, followed
+    by untracked paths sorted lexically.
+    """
     _require_revision(base)
     if target is not None:
         _require_revision(target)
@@ -427,6 +448,17 @@ def changed_paths(
             )
         )
 
+    if target_commit is None and include_untracked:
+        # Reuse working_tree_status semantics (--untracked-files=all) so a new
+        # nested directory reports its files, not the directory. The set guard
+        # keeps the merge idempotent even though an untracked path cannot also
+        # appear in a commit-to-worktree diff.
+        reported = {change.target_path for change in changes}
+        for path in sorted(working_tree_status(root).untracked):
+            if path in reported:
+                continue
+            changes.append(ChangedPath(status="added", source_path=None, target_path=path))
+
     return tuple(changes)
 
 
@@ -436,7 +468,13 @@ def diff_text(
     target: str | None = None,
     paths: Sequence[str] | None = None,
 ) -> str:
-    """Return a unified diff from ``base`` to ``target`` or the worktree."""
+    """Return a unified diff from ``base`` to ``target`` or the worktree.
+
+    Untracked files are not included: when ``target`` is None this renders only
+    changes to paths Git already tracks. Untracked paths and their content are
+    reachable through ``working_tree_status`` and
+    ``changed_paths(..., include_untracked=True)``.
+    """
     _require_revision(base)
     if target is not None:
         _require_revision(target)

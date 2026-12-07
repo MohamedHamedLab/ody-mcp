@@ -239,6 +239,58 @@ def test_changed_paths_classifies_changes(tmp_path: Path) -> None:
     assert ("type_changed", None, "swap.txt") in changed
 
 
+def test_changed_paths_includes_untracked_files_for_worktree(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+
+    changes = {
+        (entry.status, entry.source_path, entry.target_path) for entry in changed_paths(repo, base)
+    }
+
+    assert ("added", None, "untracked.txt") in changes
+
+
+def test_changed_paths_reports_untracked_files_inside_new_directories(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    nested = repo / "newdir" / "deeper"
+    nested.mkdir(parents=True)
+    (nested / "file.txt").write_text("nested\n", encoding="utf-8")
+
+    paths = {entry.target_path for entry in changed_paths(repo, base)}
+
+    assert "newdir/deeper/file.txt" in paths
+    assert "newdir" not in paths
+    assert "newdir/deeper" not in paths
+
+
+def test_changed_paths_can_exclude_untracked_files(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "tracked.txt").write_text("changed\n", encoding="utf-8")
+    (repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+
+    changes = changed_paths(repo, base, include_untracked=False)
+
+    assert [(entry.status, entry.target_path) for entry in changes] == [("modified", "tracked.txt")]
+
+
+def test_changed_paths_reports_tracked_modification_once(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "tracked.txt").write_text("changed\n", encoding="utf-8")
+
+    changes = changed_paths(repo, base)
+
+    assert [entry.target_path for entry in changes] == ["tracked.txt"]
+    assert changes[0].status == "modified"
+
+
 def test_diff_text_contains_expected_hunk(sample_repo) -> None:
     repo, first, second = sample_repo
 
@@ -254,6 +306,62 @@ def test_diff_text_is_empty_for_identical_commits(sample_repo) -> None:
     repo, first, _ = sample_repo
 
     assert diff_text(repo, first, first) == ""
+
+
+def test_diff_text_omits_untracked_files(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    (repo / "untracked.txt").write_text("brand new content\n", encoding="utf-8")
+
+    text = diff_text(repo, base)
+
+    # Untracked content is deliberately excluded; changed_paths exposes it.
+    assert "brand new content" not in text
+    assert "untracked.txt" not in text
+
+
+def _has_adjacent(command: list[str], expected: list[str]) -> bool:
+    width = len(expected)
+    return any(
+        command[index : index + width] == expected for index in range(len(command) - width + 1)
+    )
+
+
+def test_fsmonitor_disabled_on_every_invocation(tmp_path: Path, monkeypatch) -> None:
+    captured: list[list[str]] = []
+
+    def capture(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        captured.append(list(command))
+        return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(git_module.subprocess, "run", capture)
+
+    working_tree_status(tmp_path)
+    resolve_repository_root(tmp_path)
+
+    assert len(captured) == 2
+    for command in captured:
+        assert _has_adjacent(command, ["-c", "core.fsmonitor=false"])
+
+
+def test_working_tree_status_does_not_run_fsmonitor_hook(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    _commit(repo, "initial")
+
+    marker = tmp_path / "fsmonitor-ran"
+    hook = tmp_path / "fsmonitor.sh"
+    hook.write_text(f'#!/bin/sh\n: > "{marker}"\nexit 0\n', encoding="utf-8")
+    hook.chmod(0o755)
+    _git(repo, "config", "core.fsmonitor", str(hook))
+
+    (repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+    status = working_tree_status(repo)
+
+    assert status.untracked == ("untracked.txt",)
+    assert status.unstaged == ()
+    assert marker.exists() is False
 
 
 def test_unusual_paths_work(tmp_path: Path) -> None:
