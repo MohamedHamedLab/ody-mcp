@@ -283,11 +283,11 @@ def test_genuine_v12_database_backfills_revision_one_attribution(tmp_path):
 
     store = ProjectStore(database)
 
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 16
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 17
 
     after = _snapshot(database, manifest["contract_id"])
 
-    assert get_schema_version(sqlite3.connect(database)) == 16
+    assert get_schema_version(sqlite3.connect(database)) == 17
     assert len(after["rows"]) == 2
 
     first, second = after["rows"]
@@ -319,5 +319,5 @@ def test_genuine_v12_database_backfills_revision_one_attribution(tmp_path):
     assert after["graph_revision"] == manifest["graph_revision"]
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 16
+    assert store.migrate_schema() == 17
     assert _snapshot(database, manifest["contract_id"]) == after

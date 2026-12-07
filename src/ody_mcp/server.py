@@ -19,6 +19,24 @@ from .application.implementation_candidates import (
 from .application.implementation_candidates import (
     register_implementation_candidate as register_candidate,
 )
+from .application.implementation_checkpoints import (
+    attach_implementation_candidate as attach_candidate_to_checkpoint,
+)
+from .application.implementation_checkpoints import (
+    complete_implementation_checkpoint as finish_checkpoint,
+)
+from .application.implementation_checkpoints import (
+    get_implementation_checkpoint as read_implementation_checkpoint,
+)
+from .application.implementation_checkpoints import (
+    list_implementation_checkpoints as read_implementation_checkpoints,
+)
+from .application.implementation_checkpoints import (
+    record_implementation_checkpoint_update as record_checkpoint_update,
+)
+from .application.implementation_checkpoints import (
+    start_implementation_checkpoint as start_checkpoint,
+)
 from .application.implementation_contract_validation import (
     ImplementationContractValidation,
 )
@@ -83,6 +101,12 @@ from .application.traceability import (
     get_traceability_report as read_traceability_report,
 )
 from .domain.candidates import ImplementationCandidate
+from .domain.checkpoints import (
+    CheckpointStatus,
+    CheckpointUpdateKind,
+    ImplementationCheckpoint,
+    ImplementationCheckpointDetail,
+)
 from .domain.evidence import (
     EvidencePage,
     ImplementationEvidence,
@@ -619,6 +643,91 @@ def build_server(store: ProjectStore) -> MCPServer:
         not as a refusal.
         """
         return read_implementation_candidate(store, candidate_id)
+
+    @_register_tool()
+    def start_implementation_checkpoint(
+        contract_id: UUID,
+        revision: Annotated[int, Field(ge=1)],
+        title: str,
+        objective: str,
+        created_by: str,
+    ) -> ImplementationCheckpoint:
+        """Start one coherent unit of authorised work under an exact contract revision.
+
+        The revision must be authorized, not revoked or superseded, and must
+        have a captured repository baseline. Only one checkpoint per contract
+        revision may be non-terminal at a time; starting a second is refused and
+        names the active checkpoint. Completion is not acceptance.
+        """
+        return start_checkpoint(store, contract_id, revision, title, objective, created_by)
+
+    @_register_tool()
+    def record_implementation_checkpoint_update(
+        checkpoint_id: UUID,
+        kind: CheckpointUpdateKind,
+        body: str,
+        created_by: str,
+    ) -> ImplementationCheckpointDetail:
+        """Append one lifecycle event and perform its status transition atomically.
+
+        kind is progress, blocker, blocker_resolved, verification_recorded or
+        note. Events are append-only: no public operation edits or deletes one,
+        and sequence numbers are assigned by the server from 1. A completed
+        checkpoint accepts no further events. Completion is not acceptance.
+        """
+        return record_checkpoint_update(store, checkpoint_id, kind, body, created_by)
+
+    @_register_tool()
+    def attach_implementation_candidate(
+        checkpoint_id: UUID,
+        candidate_id: UUID,
+        created_by: str,
+    ) -> ImplementationCheckpointDetail:
+        """Attach a candidate that belongs to the checkpoint's contract revision.
+
+        The candidate must belong to the same contract and contract revision;
+        otherwise the mismatch is refused. A valid attachment moves an
+        in_progress checkpoint to candidate_ready and appends one
+        candidate_attached event. There is no body parameter.
+        """
+        return attach_candidate_to_checkpoint(store, checkpoint_id, candidate_id, created_by)
+
+    @_register_tool()
+    def complete_implementation_checkpoint(
+        checkpoint_id: UUID,
+        created_by: str,
+        summary: str,
+    ) -> ImplementationCheckpointDetail:
+        """Record that the implementer finished the unit of work.
+
+        Completion requires a non-empty summary, sets the status to completed
+        and appends the summary as a final note event. A second completion is
+        refused. Completion is not owner acceptance: no acceptance record
+        exists, and the owner has not approved the work by this act.
+        """
+        return finish_checkpoint(store, checkpoint_id, created_by, summary)
+
+    @_register_tool()
+    def get_implementation_checkpoint(checkpoint_id: UUID) -> ImplementationCheckpointDetail:
+        """Read one checkpoint with its ordered, append-only events.
+
+        Reading never edits an event, the checkpoint or any other row. A
+        completed checkpoint reports that the implementer finished; it does not
+        report owner acceptance.
+        """
+        return read_implementation_checkpoint(store, checkpoint_id)
+
+    @_register_tool()
+    def list_implementation_checkpoints(
+        contract_id: UUID,
+        status: CheckpointStatus | None = None,
+    ) -> list[ImplementationCheckpoint]:
+        """List checkpoints for a contract, optionally filtered by status.
+
+        Status is one of open, in_progress, blocked, candidate_ready or
+        completed. Completion is not acceptance.
+        """
+        return read_implementation_checkpoints(store, contract_id, status)
 
     @_register_tool()
     def draft_change(

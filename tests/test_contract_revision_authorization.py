@@ -476,5 +476,5 @@ def test_no_mcp_tool_authorises_a_contract_revision(project_store):
 
     names = anyio.run(inventory)
 
-    assert len(names) == 29
+    assert len(names) == 35
     assert not any("authoriz" in name for name in names)

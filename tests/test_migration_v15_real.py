@@ -299,12 +299,12 @@ def test_genuine_v14_database_backfills_only_the_payload_baseline(tmp_path):
     )
 
     store = ProjectStore(database)
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 16
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 17
 
     after = _snapshot(database, manifest["contract_id"])
 
     with sqlite3.connect(database) as connection:
-        assert get_schema_version(connection) == 16
+        assert get_schema_version(connection) == 17
         columns = {
             row[1]
             for row in connection.execute("PRAGMA table_info(implementation_contract_revisions)")
@@ -350,7 +350,7 @@ def test_genuine_v14_database_backfills_only_the_payload_baseline(tmp_path):
     assert after["graph_revision"] == manifest["graph_revision"]
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 16
+    assert store.migrate_schema() == 17
     assert _snapshot(database, manifest["contract_id"]) == after
 
 
@@ -361,7 +361,7 @@ def test_fresh_schema_fifteen_database_has_the_baseline_columns(tmp_path):
     store.initialize(repository, "Fresh Project")
 
     with sqlite3.connect(store.database_path) as connection:
-        assert get_schema_version(connection) == CURRENT_SCHEMA_VERSION == 16
+        assert get_schema_version(connection) == CURRENT_SCHEMA_VERSION == 17
         columns = {
             row[1]
             for row in connection.execute("PRAGMA table_info(implementation_contract_revisions)")
