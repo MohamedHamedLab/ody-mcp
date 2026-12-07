@@ -10,9 +10,14 @@ from ..implementation_store import (
     ContractRevisionSummary,
     ImplementationContractError,
     load_contract_revision,
-    superseded_records,
 )
 from ..store import ProjectStore, require_schema_version
+from .implementation_contract_freshness import (
+    ContractFreshness,
+    FreshnessReasonCode,
+    FreshnessState,
+    evaluate_contract_freshness,
+)
 from .proposal_workflow import current_graph_revision
 from .verification_status import (
     RecordProgress,
@@ -37,6 +42,7 @@ class ImplementationContractReport(BaseModel):
     revision: int
     is_current: bool
     superseded_record_ids: list[UUID]
+    freshness: ContractFreshness
     verification: ContractVerification | None = None
 
 
@@ -73,7 +79,7 @@ def get_implementation_contract(
         contract, selected_revision, is_current = load_contract_revision(
             connection, contract_id, revision
         )
-        superseded = superseded_records(connection, contract.scope)
+        freshness = evaluate_contract_freshness(connection, contract)
         graph_revision = current_graph_revision(connection)
         verification = None
         if source_commit is not None:
@@ -85,12 +91,18 @@ def get_implementation_contract(
 
     return ImplementationContractReport(
         contract=contract,
-        state="stale" if superseded else "authorized",
+        state="stale" if freshness.state is FreshnessState.STALE else "authorized",
         scope_recorded=contract.scope.scope_recorded,
         graph_revision=graph_revision,
         revision=selected_revision,
         is_current=is_current,
-        superseded_record_ids=[record.id for record in superseded],
+        superseded_record_ids=[
+            reason.subject_id
+            for reason in freshness.reasons
+            if reason.code is FreshnessReasonCode.SCOPED_RECORD_SUPERSEDED
+            and reason.subject_id is not None
+        ],
+        freshness=freshness,
         verification=verification,
     )
 

@@ -414,6 +414,16 @@ def build_server(store: ProjectStore) -> MCPServer:
         authorize work and is refused. is_current reports whether the
         returned revision is the contract's latest revision.
 
+        freshness.state is fresh, review_required or stale and is derived
+        from the current graph on every read; it is never stored and does not
+        change the graph revision or any row. Structured reasons name the
+        affected record, decision or relationship in a deterministic order.
+        Only changes connected to the contract's scoped records, constraining
+        decisions and incident relationships affect freshness; unrelated
+        graph activity is ignored. Checks that need the Git adapter or
+        verification coverage are reported as not_checked and never change
+        the state.
+
         Verification status is derived using the same vocabulary and
         arithmetic as the story graph: not_verified, partially_verified,
         failed, blocked, stale or verified. A record is verified only when
@@ -463,6 +473,12 @@ def build_server(store: ProjectStore) -> MCPServer:
         and repository identity, diff scope and path enforcement, verification
         specification coverage, and symbol-level restrictions are not checked.
         eligible means no known blocker, not verified safety.
+
+        The result also carries the same derived freshness object reported by
+        get_implementation_contract for the same revision, so review-level
+        findings such as changed acceptance criteria, retired incident
+        relationships or legacy graph attribution stay visible without
+        blocking eligibility.
         """
         return validate_contract(store, contract_id, revision)
 
