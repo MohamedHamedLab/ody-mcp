@@ -994,7 +994,12 @@ Check sub-headings use the check's own name when supplied, otherwise a
 reported as `<unresolved criterion>` with its id rather than failing the render.
 Plan text is validated when the plan is created: a newline, tab, or other C0/C1
 control character is rejected, so a plan value cannot fabricate Markdown
-structure in the generated document. The brief's front matter records the
+structure in the generated document. Every value substituted into the document
+is single-line: checkpoint title and objective are validated when created and
+re-checked when rendering, and owner-supplied scope statements (exclusions,
+assumptions, open questions) are validated when the scope is recorded. A stored
+value that predates this validation is refused at render time rather than
+rendered. The brief's front matter records the
 sha256 digest of the canonical plan JSON. Once a brief exists,
 `approve-checkpoint --file <path>` refuses to prompt when the file's digest no
 longer matches the stored plan, naming both digests, so approval binds to the

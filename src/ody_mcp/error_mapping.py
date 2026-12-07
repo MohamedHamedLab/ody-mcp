@@ -20,6 +20,7 @@ from .application.proposal_withdrawal import ProposalWithdrawalError
 from .application.proposal_workflow import ProposalExecutionError
 from .application.queries import QueryError
 from .domain.implementation import ImplementationScopeArgumentError
+from .domain.text import SingleLineTextError
 from .errors import AuthorizationRequiredError, ErrorCode, PublicFailure
 from .evidence_store import EvidenceIntegrityError, EvidenceStoreError
 from .implementation_store import (
@@ -126,6 +127,7 @@ _MAPPINGS: tuple[tuple[type[BaseException], ErrorCode], ...] = (
     ),
     (AuthorizationRequiredError, ErrorCode.AUTHORIZATION_REQUIRED),
     (ImplementationScopeArgumentError, ErrorCode.INVALID_ARGUMENT),
+    (SingleLineTextError, ErrorCode.INVALID_ARGUMENT),
     (ImplementationCandidateConflictError, ErrorCode.REQUEST_CONFLICT),
     (ImplementationContractError, ErrorCode.CONTRACT_STALE),
     (ProposalExecutionError, ErrorCode.INVALID_ARGUMENT),

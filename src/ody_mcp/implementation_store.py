@@ -28,6 +28,7 @@ from .domain.implementation import (
 )
 from .domain.knowledge import Behavior, Requirement
 from .domain.proposals import CreateRecord, ProposalStatus, ReviseRecord
+from .domain.text import ensure_single_line
 from .errors import AuthorizationRequiredError
 from .knowledge_store import load_record
 from .proposal_store import get_approval, load_proposal, load_revision, proposal_digest
@@ -100,6 +101,19 @@ def _execution_scope(scope: ImplementationScope) -> dict[str, Any]:
         "open_questions": scope.open_questions,
         "work_type": scope.work_type,
     }
+
+
+def _ensure_scope_statements(execution_scope: Mapping[str, Any]) -> None:
+    """Reject control characters in owner-supplied scope statements at creation."""
+    for field in ("exclusions", "assumptions", "open_questions"):
+        statements = execution_scope.get(field)
+        if statements is None:
+            continue
+        for statement in statements:
+            # Blank statements keep their existing rejection path; the single-line
+            # rule only applies to a statement that actually carries text.
+            if isinstance(statement, str) and statement.strip():
+                ensure_single_line(statement, field)
 
 
 def _load_scope(
@@ -204,6 +218,7 @@ def preview_implementation_scope(
         "open_questions": open_questions,
         "work_type": work_type,
     }
+    _ensure_scope_statements(execution_scope)
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
         return _current_scope(connection, proposal_id, revision, record_ids, execution_scope)
@@ -238,6 +253,7 @@ def authorize_implementation(
         "open_questions": scope.open_questions if open_questions is UNSET else open_questions,
         "work_type": scope.work_type if work_type is UNSET else work_type,
     }
+    _ensure_scope_statements(execution_scope)
 
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -769,6 +785,7 @@ def revise_implementation_contract(
         "open_questions": open_questions,
         "work_type": work_type,
     }
+    _ensure_scope_statements(execution_scope)
 
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")

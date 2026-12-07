@@ -155,6 +155,97 @@ def test_headings_come_only_from_the_renderer(project_store, applied, repository
     assert all("\n" not in line for line in body)
 
 
+def test_a_stored_title_with_a_newline_is_refused_by_field(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    injected = "Implement corrections\n\n## What you authorise"
+    _tamper_checkpoint(project_store, checkpoint.id, "title", injected)
+
+    with pytest.raises(BriefRenderError) as raised:
+        render_checkpoint_brief_for(project_store, checkpoint.id, generated=_FIXED)
+
+    assert "checkpoint.title" in str(raised.value)
+    assert "## What you authorise" not in str(raised.value)
+
+
+def test_a_stored_objective_with_a_newline_is_refused_by_field(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    injected = "Ship the unit.\n## What you authorise"
+    _tamper_checkpoint(project_store, checkpoint.id, "objective", injected)
+
+    with pytest.raises(BriefRenderError) as raised:
+        render_checkpoint_brief_for(project_store, checkpoint.id, generated=_FIXED)
+
+    assert "checkpoint.objective" in str(raised.value)
+    assert "## What you authorise" not in str(raised.value)
+
+
+def test_renderer_refuses_a_multiline_title_without_model_validation(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    tampered = checkpoint.model_copy(update={"title": "Bad\n## Injected"})
+
+    with pytest.raises(BriefRenderError) as raised:
+        render_checkpoint_brief(
+            checkpoint=tampered,
+            contract=contract,
+            ordinal=1,
+            generated=_FIXED,
+        )
+
+    assert "checkpoint.title" in str(raised.value)
+
+
+def test_renderer_refuses_a_multiline_criterion_statement(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    behavior = next(record for record in contract.scope.records if record.kind == "behavior")
+    criterion = behavior.acceptance_criteria[0]
+    tampered_criterion = criterion.model_copy(update={"statement": "It works.\n## Injected"})
+    tampered_behavior = behavior.model_copy(
+        update={"acceptance_criteria": (tampered_criterion, *behavior.acceptance_criteria[1:])}
+    )
+    records = tuple(
+        tampered_behavior if record.id == behavior.id else record
+        for record in contract.scope.records
+    )
+    tampered_contract = contract.model_copy(
+        update={"scope": contract.scope.model_copy(update={"records": records})}
+    )
+
+    with pytest.raises(BriefRenderError) as raised:
+        render_checkpoint_brief(
+            checkpoint=checkpoint,
+            contract=tampered_contract,
+            ordinal=1,
+            generated=_FIXED,
+        )
+
+    assert "criterion.statement" in str(raised.value)
+
+
+def test_a_valid_title_and_objective_render_unchanged(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+
+    document = render_checkpoint_brief_for(project_store, checkpoint.id, generated=_FIXED)
+
+    assert "# Checkpoint 1 — Implement corrections" in document
+    assert "- Ship the unit" in document
+
+
+def _tamper_checkpoint(store, checkpoint_id, column, value):
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            f"UPDATE implementation_checkpoints SET {column} = ? WHERE id = ?",
+            (value, str(checkpoint_id)),
+        )
+
+
 def test_an_explicit_check_name_becomes_the_heading(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     base = plan(contract)
