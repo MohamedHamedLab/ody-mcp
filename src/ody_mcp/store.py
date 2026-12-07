@@ -44,6 +44,7 @@ def _capabilities_for(schema_version: int) -> dict[str, bool]:
         "implementation_evidence": schema_version >= 6,
         "implementation_contracts": schema_version >= 7,
         "contract_revisions": schema_version >= 12,
+        "contract_validation": schema_version >= 12,
         "proposal_withdrawal": schema_version >= 10,
         "unicode_search": True,
     }
