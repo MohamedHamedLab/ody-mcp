@@ -17,9 +17,7 @@ def _repository_path(value: str) -> str:
 
 
 RepositoryPath = Annotated[NonEmptyText, AfterValidator(_repository_path)]
-SourceCommit = Annotated[
-    str, StringConstraints(pattern=r"^([a-f0-9]{40}|[a-f0-9]{64})$")
-]
+SourceCommit = Annotated[str, StringConstraints(pattern=r"^([a-f0-9]{40}|[a-f0-9]{64})$")]
 
 
 class VerificationOutcome(StrEnum):
@@ -50,9 +48,7 @@ class ImplementationEvidence(BaseModel):
     source_commit: SourceCommit
     implementation_paths: tuple[RepositoryPath, ...] = Field(min_length=1)
     verification: VerificationEvidence | None = None
-    contract_id: UUID | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    contract_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RecordedEvidence(ImplementationEvidence):

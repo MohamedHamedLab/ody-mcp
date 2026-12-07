@@ -146,22 +146,17 @@ def engineering_state(store) -> dict:
             ).fetchone()[0],
             "records": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM engineering_records ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM engineering_records ORDER BY id")
             ],
             "revisions": [
                 tuple(row)
                 for row in connection.execute(
-                    "SELECT * FROM engineering_record_revisions "
-                    "ORDER BY record_id, revision"
+                    "SELECT * FROM engineering_record_revisions ORDER BY record_id, revision"
                 )
             ],
             "relationships": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM engineering_relationships ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM engineering_relationships ORDER BY id")
             ],
         }
 
@@ -174,41 +169,31 @@ def full_state(store) -> dict:
             ).fetchone()[0],
             "records": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM engineering_records ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM engineering_records ORDER BY id")
             ],
             "revisions": [
                 tuple(row)
                 for row in connection.execute(
-                    "SELECT * FROM engineering_record_revisions "
-                    "ORDER BY record_id, revision"
+                    "SELECT * FROM engineering_record_revisions ORDER BY record_id, revision"
                 )
             ],
             "relationships": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM engineering_relationships ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM engineering_relationships ORDER BY id")
             ],
             "proposals": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM change_proposals ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM change_proposals ORDER BY id")
             ],
             "proposal_revisions": [
                 tuple(row)
                 for row in connection.execute(
-                    "SELECT * FROM change_proposal_revisions "
-                    "ORDER BY proposal_id, revision"
+                    "SELECT * FROM change_proposal_revisions ORDER BY proposal_id, revision"
                 )
             ],
             "approvals": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM proposal_approvals ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM proposal_approvals ORDER BY id")
             ],
         }
 
@@ -237,18 +222,14 @@ async def test_all_tools_are_discovered(store):
 @pytest.mark.anyio
 async def test_compare_revisions_matches_by_identity_and_reports_reordering(store):
     kept, edited, removed, added = (create_record_operation() for _ in range(4))
-    changed = create_record_operation(
-        edited["record"]["id"], title="Refined requirement"
-    )
+    changed = create_record_operation(edited["record"]["id"], title="Refined requirement")
     question = {"id": str(uuid4()), "question": "Is approval needed?", "blocking": True}
     obsolete = {"id": str(uuid4()), "question": "Is this in scope?", "blocking": False}
     new_question = {"id": str(uuid4()), "question": "Who approves?", "blocking": False}
     provenance = {"owner_decisions": ["The owner approves changes."]}
 
     async with Client(build_server(store)) as client:
-        first = await draft(
-            client, [kept, edited, removed], open_questions=[question, obsolete]
-        )
+        first = await draft(client, [kept, edited, removed], open_questions=[question, obsolete])
         proposal_id = first.structured_content["proposal_id"]
         second = await revise(
             client,
@@ -278,12 +259,8 @@ async def test_compare_revisions_matches_by_identity_and_reports_reordering(stor
     assert comparison.metadata["provenance"].after.owner_decisions == tuple(
         provenance["owner_decisions"]
     )
-    assert [str(op.record.id) for op in comparison.operations.added] == [
-        added["record"]["id"]
-    ]
-    assert [str(op.record.id) for op in comparison.operations.removed] == [
-        removed["record"]["id"]
-    ]
+    assert [str(op.record.id) for op in comparison.operations.added] == [added["record"]["id"]]
+    assert [str(op.record.id) for op in comparison.operations.removed] == [removed["record"]["id"]]
     (change,) = comparison.operations.changed
     assert str(change.before.record.id) == edited["record"]["id"]
     assert change.after.record.title == "Refined requirement"
@@ -302,9 +279,7 @@ async def test_record_provenance_uses_applied_revision_and_preserves_owner_inten
     store, project_root, capsys
 ):
     record_id = uuid4()
-    legacy = Requirement.model_validate(
-        record_payload(record_id, title="Legacy requirement")
-    )
+    legacy = Requirement.model_validate(record_payload(record_id, title="Legacy requirement"))
     KnowledgeStore(store).append_revision(legacy, expected_revision=0)
     provenance = {
         "original_owner_intent": "  Keep the owner in control.\nKeep this wording.  ",
@@ -356,9 +331,7 @@ async def test_record_provenance_uses_applied_revision_and_preserves_owner_inten
         assert not draft_only.is_error
 
         before = full_state(store)
-        result = await client.call_tool(
-            "get_record_provenance", {"record_id": str(record_id)}
-        )
+        result = await client.call_tool("get_record_provenance", {"record_id": str(record_id)})
         historical = await client.call_tool(
             "get_record_provenance", {"record_id": str(record_id), "revision": 1}
         )
@@ -366,9 +339,9 @@ async def test_record_provenance_uses_applied_revision_and_preserves_owner_inten
             "get_record_provenance", {"record_id": str(record_id), "revision": 3}
         )
 
-    assert result.structured_content == get_record_provenance(
-        store, record_id, 2
-    ).model_dump(mode="json")
+    assert result.structured_content == get_record_provenance(store, record_id, 2).model_dump(
+        mode="json"
+    )
     origin = result.structured_content["origin"]
     assert origin["provenance"] == provenance
     assert origin["approval"] == outcome.approval.model_dump(mode="json")
@@ -449,9 +422,7 @@ async def test_draft_and_revise_from_proposal_files(store, project_root):
             "validate_proposal", {"proposal_id": proposal_id, "revision": 2}
         )
 
-    assert (
-        historical.structured_content["digest"] == created.structured_content["digest"]
-    )
+    assert historical.structured_content["digest"] == created.structured_content["digest"]
     assert revised.structured_content["revision"] == 2
     payload = revised.structured_content["payload"]
     assert [op["record"]["id"] for op in payload["operations"]] == [
@@ -837,9 +808,9 @@ async def test_validation_reports_applicable_inapplicable_and_stale(store):
 
     assert not inapplicable_result.structured_content["structurally_applicable"]
     assert not inapplicable_result.structured_content["eligible_for_approval"]
-    assert [
-        issue["code"] for issue in inapplicable_result.structured_content["issues"]
-    ] == ["record_revision_conflict"]
+    assert [issue["code"] for issue in inapplicable_result.structured_content["issues"]] == [
+        "record_revision_conflict"
+    ]
 
     assert stale_result.structured_content["stale"]
     assert not stale_result.structured_content["structurally_applicable"]
@@ -866,9 +837,7 @@ async def test_tool_outputs_round_trip_through_json(store):
             {"proposal_id": proposal_id, "revision": 1},
         )
 
-    detail_model = ProposalDetail.model_validate(
-        json.loads(json.dumps(detail.structured_content))
-    )
+    detail_model = ProposalDetail.model_validate(json.loads(json.dumps(detail.structured_content)))
     validation_model = ProposalValidationResult.model_validate(
         json.loads(json.dumps(validation.structured_content))
     )

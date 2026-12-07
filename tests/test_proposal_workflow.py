@@ -149,8 +149,7 @@ def snapshot(project_store) -> dict:
 
         def rows(table: str, order: str):
             return [
-                tuple(row)
-                for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
+                tuple(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
             ]
 
         graph_revision = connection.execute(

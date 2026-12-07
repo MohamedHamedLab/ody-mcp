@@ -60,9 +60,7 @@ def test_evidence_round_trip_and_retry_preserve_graph(store):
     with pytest.raises(EvidenceStoreError, match="different content"):
         reopened.record(candidate.model_copy(update={"source_commit": "b" * 40}))
 
-    assert reopened.list(
-        requirement.id, None, candidate.source_commit, 20, 0
-    ).evidence == [saved]
+    assert reopened.list(requirement.id, None, candidate.source_commit, 20, 0).evidence == [saved]
     assert reopened.list(requirement.id, None, "b" * 40, 20, 0).total == 0
     assert store.get_summary() == before
 
@@ -71,9 +69,7 @@ def test_evidence_defaults_to_current_revision_and_preserves_history(store):
     original = add_requirement(store)
     evidence = EvidenceStore(store)
     recorded = evidence.record(evidence_for(original))
-    updated = original.model_copy(
-        update={"revision": 2, "statement": "Revised behavior."}
-    )
+    updated = original.model_copy(update={"revision": 2, "statement": "Revised behavior."})
     KnowledgeStore(store).append_revision(updated, expected_revision=1)
 
     latest = evidence.list(original.id, None, None, 20, 0)
@@ -83,9 +79,7 @@ def test_evidence_defaults_to_current_revision_and_preserves_history(store):
     assert historical.record_revision == 1 and historical.current_record_revision == 2
     assert historical.evidence == [recorded]
     with pytest.raises(EvidenceStoreError, match="does not exist"):
-        evidence.record(
-            evidence_for(original).model_copy(update={"record_revision": 7})
-        )
+        evidence.record(evidence_for(original).model_copy(update={"record_revision": 7}))
 
 
 @pytest.mark.anyio
@@ -93,9 +87,7 @@ async def test_evidence_tools_require_confirmation_and_filter_source_commit(stor
     requirement = add_requirement(store)
     payload = evidence_for(requirement).model_dump(mode="json")
     async with Client(build_server(store)) as client:
-        before = await client.call_tool(
-            "record_implementation_evidence", {"evidence": payload}
-        )
+        before = await client.call_tool("record_implementation_evidence", {"evidence": payload})
         assert before.is_error
         written = await client.call_tool(
             "record_implementation_evidence", {"evidence": payload, "confirmed": True}

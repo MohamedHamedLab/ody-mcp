@@ -84,9 +84,7 @@ def test_story_graph_shows_real_links_and_excludes_external_nodes(project_store,
     assert result.context.story == revised
     assert result.context.graph_revision == before.graph_revision
     assert len(result.context.relationships) == 4
-    assert (
-        result.context.behaviors[0].acceptance_criteria == behavior.acceptance_criteria
-    )
+    assert result.context.behaviors[0].acceptance_criteria == behavior.acceptance_criteria
     assert result.status == "not_verified"
     assert result.record_counts == {"not_verified": 2}
     assert result.mermaid.startswith("flowchart LR\n")
@@ -112,20 +110,12 @@ def test_story_graph_evidence_must_match_revision_and_commit(project_store, grap
     mixed = get_story_graph(project_store, story.id, COMMIT)
     assert mixed.status == "failed"
     assert mixed.record_counts == {"failed": 1, "blocked": 1}
-    assert (
-        failed
-        in progress_for(mixed, requirement).observations_by_method["acceptance tests"]
-    )
-    assert (
-        blocked
-        in progress_for(mixed, behavior).observations_by_method["acceptance tests"]
-    )
+    assert failed in progress_for(mixed, requirement).observations_by_method["acceptance tests"]
+    assert blocked in progress_for(mixed, behavior).observations_by_method["acceptance tests"]
 
     assert get_story_graph(project_store, story.id).status == "not_verified"
 
-    revised = requirement.model_copy(
-        update={"revision": 2, "statement": "Revised requirement."}
-    )
+    revised = requirement.model_copy(update={"revision": 2, "statement": "Revised requirement."})
     KnowledgeStore(project_store).append_revision(revised, expected_revision=1)
     changed = get_story_graph(project_store, story.id, COMMIT)
     requirement_progress = progress_for(changed, revised)
@@ -154,9 +144,7 @@ def test_story_graph_handles_missing_specification_and_schema_v5(project_store, 
     assert project_store.get_summary().schema_version == 5
 
 
-def test_passing_observation_without_criteria_does_not_verify_behavior(
-    project_store, graph
-):
+def test_passing_observation_without_criteria_does_not_verify_behavior(project_store, graph):
     _, story, behavior, _ = graph
     record_evidence(project_store, behavior, "passed")
 
@@ -229,9 +217,7 @@ def test_evidence_for_another_commit_is_stale(project_store, graph):
 def test_evidence_for_another_revision_is_stale(project_store, graph):
     _, story, behavior, _ = graph
     criterion = behavior.acceptance_criteria[0]
-    recorded = record_evidence(
-        project_store, behavior, "passed", criteria=(criterion.id,)
-    )
+    recorded = record_evidence(project_store, behavior, "passed", criteria=(criterion.id,))
     revised = revise_behavior(project_store, behavior, (criterion,))
 
     result = get_story_graph(project_store, story.id, COMMIT)
@@ -270,9 +256,7 @@ async def test_story_graph_mcp_and_cli_share_the_diagram(project_store, graph, c
         report = await client.call_tool(
             "get_story_graph", {"story_id": str(story.id), "source_commit": COMMIT}
         )
-        wrong_kind = await client.call_tool(
-            "get_story_graph", {"story_id": str(requirement.id)}
-        )
+        wrong_kind = await client.call_tool("get_story_graph", {"story_id": str(requirement.id)})
         wrong_commit = await client.call_tool(
             "get_story_graph", {"story_id": str(story.id), "source_commit": "abc"}
         )

@@ -134,9 +134,7 @@ def test_migrate_reports_a_missing_migration_step(tmp_path, monkeypatch):
     stamp_schema_version(database, 5)
     monkeypatch.delitem(MIGRATIONS, 5)
 
-    with pytest.raises(
-        SchemaMigrationMissingError, match="Repair the Ody installation"
-    ):
+    with pytest.raises(SchemaMigrationMissingError, match="Repair the Ody installation"):
         store.migrate_schema()
 
 
@@ -144,10 +142,7 @@ def test_fresh_v8_database_requires_a_request_id(tmp_path):
     _store, database = initialized_store(tmp_path)
 
     with sqlite3.connect(database) as connection:
-        columns = {
-            row[1]: row
-            for row in connection.execute("PRAGMA table_info(request_receipts)")
-        }
+        columns = {row[1]: row for row in connection.execute("PRAGMA table_info(request_receipts)")}
 
         assert columns["request_id"][3] == 1
 

@@ -60,9 +60,7 @@ def _load_scope(
         approval.proposal_digest != proposal_digest(saved)
         or approval.base_graph_revision != saved.base_graph_revision
     ):
-        raise ImplementationContractError(
-            "The proposal revision does not match its approval."
-        )
+        raise ImplementationContractError("The proposal revision does not match its approval.")
 
     candidates: dict[UUID, ImplementationRecord] = {
         operation.record.id: operation.record
@@ -84,9 +82,7 @@ def _load_scope(
         {
             "approval_id": str(approval.id),
             "proposal_digest": approval.proposal_digest,
-            "record_revisions": [
-                (str(record.id), record.revision) for record in records
-            ],
+            "record_revisions": [(str(record.id), record.revision) for record in records],
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -102,11 +98,7 @@ def _load_scope(
 def superseded_records(
     connection: sqlite3.Connection, scope: ImplementationScope
 ) -> list[ImplementationRecord]:
-    return [
-        record
-        for record in scope.records
-        if load_record(connection, record.id) != record
-    ]
+    return [record for record in scope.records if load_record(connection, record.id) != record]
 
 
 def _current_scope(
@@ -189,18 +181,14 @@ def authorize_implementation(
         return contract
 
 
-def load_contract(
-    connection: sqlite3.Connection, contract_id: UUID
-) -> ImplementationContract:
+def load_contract(connection: sqlite3.Connection, contract_id: UUID) -> ImplementationContract:
     _require_contract_schema(connection)
     row = connection.execute(
         "SELECT proposal_id, scope_digest, payload FROM implementation_contracts WHERE id = ?",
         (str(contract_id),),
     ).fetchone()
     if row is None:
-        raise ImplementationContractError(
-            f"Implementation contract not found: {contract_id}"
-        )
+        raise ImplementationContractError(f"Implementation contract not found: {contract_id}")
     contract = ImplementationContract.model_validate_json(row["payload"])
     scope = contract.scope
     if (
@@ -215,9 +203,7 @@ def load_contract(
             tuple(record.id for record in scope.records),
         )
     ):
-        raise ImplementationContractError(
-            "Stored contract does not match its approved scope."
-        )
+        raise ImplementationContractError("Stored contract does not match its approved scope.")
     return contract
 
 

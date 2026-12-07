@@ -141,22 +141,17 @@ def snapshot(database) -> dict:
             "graph_revision": graph_revision,
             "records": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM engineering_records ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM engineering_records ORDER BY id")
             ],
             "revisions": [
                 tuple(row)
                 for row in connection.execute(
-                    "SELECT * FROM engineering_record_revisions "
-                    "ORDER BY record_id, revision"
+                    "SELECT * FROM engineering_record_revisions ORDER BY record_id, revision"
                 )
             ],
             "relationships": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM engineering_relationships ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM engineering_relationships ORDER BY id")
             ],
         }
 
@@ -216,9 +211,7 @@ def test_migrate_v3_to_current_preserves_engineering_knowledge(tmp_path):
     with sqlite3.connect(database) as connection:
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
 
     assert "change_proposals" in tables
@@ -372,9 +365,7 @@ def test_create_proposal_reports_non_duplicate_constraint_failures(
     assert "SQLITE_CONSTRAINT_TRIGGER" in str(error.value)
 
     with project_store.connect() as connection:
-        count = connection.execute("SELECT COUNT(*) FROM change_proposals").fetchone()[
-            0
-        ]
+        count = connection.execute("SELECT COUNT(*) FROM change_proposals").fetchone()[0]
 
     assert count == 0
 
@@ -534,9 +525,7 @@ def test_failed_append_rolls_back_atomically(project_store, proposal_store):
     assert proposal_store.get_history(first.proposal_id) == [first]
 
     with project_store.connect() as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM change_proposal_revisions"
-        ).fetchone()[0]
+        count = connection.execute("SELECT COUNT(*) FROM change_proposal_revisions").fetchone()[0]
 
     assert count == 1
 
@@ -579,9 +568,7 @@ def test_optional_provenance_preserves_legacy_payload_and_changes_digest_when_pr
     restored = ProposalRevision.model_validate_json(legacy_payload)
     assert restored.provenance is None
     assert canonical_payload(restored) == legacy_payload
-    assert (
-        proposal_digest(restored) == hashlib.sha256(legacy_payload.encode()).hexdigest()
-    )
+    assert proposal_digest(restored) == hashlib.sha256(legacy_payload.encode()).hexdigest()
 
     traced = restored.model_copy(
         update={"provenance": ProposalProvenance(original_owner_intent="Exact wording")}
@@ -646,9 +633,7 @@ def test_missing_proposal_is_reported(proposal_store):
         proposal_store.get_history(missing)
 
 
-def test_list_proposals_filters_and_orders_deterministically(
-    project_store, proposal_store
-):
+def test_list_proposals_filters_and_orders_deterministically(project_store, proposal_store):
     first = proposal_revision(created_at=CREATED_AT)
     second = proposal_revision(created_at=LATER)
 
@@ -670,14 +655,13 @@ def test_list_proposals_filters_and_orders_deterministically(
         proposal_store.get_proposal(second.proposal_id),
     ]
 
-    assert [
-        proposal.id for proposal in proposal_store.list_proposals(ProposalStatus.DRAFT)
-    ] == [first.proposal_id]
+    assert [proposal.id for proposal in proposal_store.list_proposals(ProposalStatus.DRAFT)] == [
+        first.proposal_id
+    ]
 
-    assert [
-        proposal.id
-        for proposal in proposal_store.list_proposals(ProposalStatus.APPLIED)
-    ] == [second.proposal_id]
+    assert [proposal.id for proposal in proposal_store.list_proposals(ProposalStatus.APPLIED)] == [
+        second.proposal_id
+    ]
 
     assert proposal_store.list_proposals(ProposalStatus.WITHDRAWN) == []
 

@@ -109,8 +109,7 @@ def _revision_from_row(row, *, proposal_id: UUID) -> ProposalRevision:
 
     if hashlib.sha256(payload.encode("utf-8")).hexdigest() != row["digest"]:
         raise ProposalIntegrityError(
-            f"Stored proposal payload does not match its digest: "
-            f"{proposal_id}@{row['revision']}"
+            f"Stored proposal payload does not match its digest: {proposal_id}@{row['revision']}"
         )
 
     try:
@@ -170,9 +169,7 @@ def load_revision(
     ).fetchone()
 
     if row is None:
-        raise ProposalNotFoundError(
-            f"Proposal revision not found: {proposal_id}@{revision}"
-        )
+        raise ProposalNotFoundError(f"Proposal revision not found: {proposal_id}@{revision}")
 
     return _revision_from_row(row, proposal_id=proposal_id)
 
@@ -342,9 +339,7 @@ class ProposalStore:
         revision: ProposalRevision,
     ) -> ProposalRevision:
         if revision.revision != 1:
-            raise ProposalRevisionConflictError(
-                "New proposals must start at revision 1."
-            )
+            raise ProposalRevisionConflictError("New proposals must start at revision 1.")
 
         with self.project_store.connect(require_schema=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -438,14 +433,10 @@ class ProposalStore:
                 )
 
             except sqlite3.IntegrityError as error:
-                raise ProposalRevisionConflictError(
-                    "Optimistic proposal update failed."
-                ) from error
+                raise ProposalRevisionConflictError("Optimistic proposal update failed.") from error
 
             if updated != 1:
-                raise ProposalRevisionConflictError(
-                    "Proposal revision changed concurrently."
-                )
+                raise ProposalRevisionConflictError("Proposal revision changed concurrently.")
 
             return revision
 

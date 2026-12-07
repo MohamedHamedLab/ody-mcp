@@ -37,9 +37,7 @@ def _verification_report(
     progress: list[RecordProgress],
 ) -> ContractVerification:
     uncovered = {
-        item.record_id: item.uncovered_criteria
-        for item in progress
-        if item.uncovered_criteria
+        item.record_id: item.uncovered_criteria for item in progress if item.uncovered_criteria
     }
     return ContractVerification(
         source_commit=commit,
@@ -60,9 +58,7 @@ def get_implementation_contract(
         verification = None
         if source_commit is not None:
             progress = [
-                record_progress(
-                    connection, record, source_commit, True, contract_id=contract_id
-                )
+                record_progress(connection, record, source_commit, True, contract_id=contract_id)
                 for record in contract.scope.records
             ]
             verification = _verification_report(contract, source_commit, progress)

@@ -63,9 +63,7 @@ def instrument(
     return probe
 
 
-def short_busy_timeout(
-    monkeypatch, store: ProjectStore, milliseconds: int = 50
-) -> None:
+def short_busy_timeout(monkeypatch, store: ProjectStore, milliseconds: int = 50) -> None:
     """Give ``store`` a short lock wait so contention surfaces quickly."""
 
     original_connect = store.connect
@@ -121,9 +119,7 @@ def codes(result) -> list[str]:
     return [issue.code.value for issue in result.issues]
 
 
-def test_interleaved_revision_append_cannot_produce_inconsistent_eligibility(
-    stores, monkeypatch
-):
+def test_interleaved_revision_append_cannot_produce_inconsistent_eligibility(stores, monkeypatch):
     """A revision appended mid-decision must never be silently ignored.
 
     The faithful guarantee is *single-state consistency*: either the
@@ -219,9 +215,7 @@ def test_validation_holds_write_lock_for_the_entire_decision(stores, monkeypatch
     assert "locked" in str(outcome["error"]).lower()
 
 
-def test_graph_change_during_validation_is_blocked_then_reported_stale(
-    stores, monkeypatch
-):
+def test_graph_change_during_validation_is_blocked_then_reported_stale(stores, monkeypatch):
     """A graph write cannot commit mid-decision; a later validation is stale."""
 
     reader, writer = stores
@@ -273,8 +267,7 @@ def snapshot(store: ProjectStore) -> dict:
 
         def rows(table: str, order: str):
             return [
-                tuple(row)
-                for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
+                tuple(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
             ]
 
         graph_revision = connection.execute(
@@ -313,9 +306,7 @@ def test_validation_is_rollback_only(project_store):
     assert snapshot(project_store) == before
 
 
-def test_validation_uses_one_connection_for_reads_and_simulation(
-    project_store, monkeypatch
-):
+def test_validation_uses_one_connection_for_reads_and_simulation(project_store, monkeypatch):
     first = draft(project_store)
     probe = instrument(monkeypatch, project_store)
 

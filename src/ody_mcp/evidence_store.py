@@ -110,13 +110,9 @@ class EvidenceStore:
             (revision, str(record_id)),
         ).fetchone()
         if row is None or (revision is not None and not row["has_revision"]):
-            raise EvidenceStoreError(
-                "The referenced engineering record revision does not exist."
-            )
+            raise EvidenceStoreError("The referenced engineering record revision does not exist.")
         if row["kind"] not in (RecordKind.REQUIREMENT, RecordKind.BEHAVIOR):
-            raise EvidenceStoreError(
-                "Evidence must reference a requirement or behavior."
-            )
+            raise EvidenceStoreError("Evidence must reference a requirement or behavior.")
         current_revision = row["current_revision"]
         return revision if revision is not None else current_revision, current_revision
 
@@ -131,39 +127,28 @@ class EvidenceStore:
             ).fetchone()
             if existing is not None:
                 recorded = decode_evidence(existing["payload"], row=existing)
-                if (
-                    recorded.model_dump(exclude={"recorded_at"})
-                    != evidence.model_dump()
-                ):
+                if recorded.model_dump(exclude={"recorded_at"}) != evidence.model_dump():
                     raise EvidenceConflictError(
                         "This evidence ID is already bound to different content."
                     )
                 return recorded
 
-            self._record_revision(
-                connection, evidence.record_id, evidence.record_revision
-            )
+            self._record_revision(connection, evidence.record_id, evidence.record_revision)
             if evidence.contract_id is not None:
                 try:
                     contract = load_contract(connection, evidence.contract_id)
                 except ImplementationContractError as error:
                     raise EvidenceStoreError(str(error)) from error
                 if not any(
-                    record.id == evidence.record_id
-                    and record.revision == evidence.record_revision
+                    record.id == evidence.record_id and record.revision == evidence.record_revision
                     for record in contract.scope.records
                 ):
                     raise EvidenceStoreError(
                         "The referenced record revision is outside the implementation contract."
                     )
 
-            if (
-                evidence.verification is not None
-                and evidence.verification.acceptance_criterion_ids
-            ):
-                record = load_record(
-                    connection, evidence.record_id, evidence.record_revision
-                )
+            if evidence.verification is not None and evidence.verification.acceptance_criterion_ids:
+                record = load_record(connection, evidence.record_id, evidence.record_revision)
                 if not isinstance(record, Behavior) or not set(
                     evidence.verification.acceptance_criterion_ids
                 ) <= {criterion.id for criterion in record.acceptance_criteria}:
@@ -172,12 +157,8 @@ class EvidenceStore:
                     )
 
             recorded_at = datetime.now(UTC)
-            recorded = RecordedEvidence(
-                **evidence.model_dump(), recorded_at=recorded_at
-            )
-            columns = (
-                "id, record_id, record_revision, source_commit, payload, recorded_at"
-            )
+            recorded = RecordedEvidence(**evidence.model_dump(), recorded_at=recorded_at)
+            columns = "id, record_id, record_revision, source_commit, payload, recorded_at"
             values = (
                 str(evidence.id),
                 str(evidence.record_id),
@@ -216,9 +197,7 @@ class EvidenceStore:
                   AND (? IS NULL OR source_commit = ?)
             """
             parameters = (str(record_id), record_revision, source_commit, source_commit)
-            total = connection.execute(
-                "SELECT COUNT(*) " + scope, parameters
-            ).fetchone()[0]
+            total = connection.execute("SELECT COUNT(*) " + scope, parameters).fetchone()[0]
             rows = connection.execute(
                 "SELECT "
                 + _evidence_identity_columns(connection)

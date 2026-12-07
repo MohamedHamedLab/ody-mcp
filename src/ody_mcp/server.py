@@ -107,9 +107,7 @@ def _proposal_input(
     relative_path = Path(operations_file)
     staging_directory = Path(".ody/proposals")
     if relative_path.parent != staging_directory or relative_path.suffix != ".json":
-        raise ValueError(
-            "operations_file must be a project-relative .ody/proposals/*.json file."
-        )
+        raise ValueError("operations_file must be a project-relative .ody/proposals/*.json file.")
 
     project_root = Path(store.get_summary().repository_root)
     file_path = (project_root / relative_path).resolve()
@@ -339,9 +337,7 @@ def build_server(store: ProjectStore) -> MCPServer:
     ) -> RecordedEvidence:
         """Append confirmed source and verification references for an exact engineering revision."""
         if not confirmed:
-            raise ToolError(
-                "Set confirmed=true only when recording evidence is authorized."
-            )
+            raise ToolError("Set confirmed=true only when recording evidence is authorized.")
         return evidence_store.record(evidence)
 
     @_register_tool()

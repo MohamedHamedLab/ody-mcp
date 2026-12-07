@@ -228,8 +228,7 @@ def snapshot(project_store) -> dict:
 
         def rows(table: str, order: str):
             return [
-                tuple(row)
-                for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
+                tuple(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
             ]
 
         graph_revision = connection.execute(
@@ -306,8 +305,7 @@ def raw_snapshot(database) -> dict:
 
         def rows(table: str, order: str):
             return [
-                tuple(row)
-                for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
+                tuple(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
             ]
 
         return {
@@ -408,9 +406,7 @@ def test_migrate_v4_to_current_preserves_knowledge_and_proposals(tmp_path):
     with sqlite3.connect(database) as connection:
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
 
     assert "proposal_approvals" in tables
@@ -907,9 +903,7 @@ def test_concurrent_approvals_apply_at_most_once(
     assert project_store.get_summary().graph_revision == 1
 
     with project_store.connect() as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM proposal_approvals"
-        ).fetchone()[0]
+        count = connection.execute("SELECT COUNT(*) FROM proposal_approvals").fetchone()[0]
 
     assert count == 1
 
@@ -1400,10 +1394,7 @@ def test_cli_confirmation_applies_the_previewed_revision(
         )
     )
 
-    assert (
-        proposal_store.get_proposal(revision.proposal_id).status
-        == ProposalStatus.APPLIED
-    )
+    assert proposal_store.get_proposal(revision.proposal_id).status == ProposalStatus.APPLIED
     assert knowledge.get_record(created.id) == created
     assert project_store.get_summary().graph_revision == 1
 
@@ -1952,9 +1943,7 @@ def test_preview_holds_no_write_lock_while_prompting(
         connection = sqlite3.connect(project_store.database_path, timeout=0.2)
         try:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "UPDATE metadata SET value = value WHERE key = 'graph_revision'"
-            )
+            connection.execute("UPDATE metadata SET value = value WHERE key = 'graph_revision'")
             connection.commit()
             observed["wrote"] = True
         finally:

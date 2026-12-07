@@ -277,9 +277,7 @@ def revise_proposal(
         )
 
         if updated != 1:
-            raise ProposalRevisionConflictError(
-                "Proposal revision changed concurrently."
-            )
+            raise ProposalRevisionConflictError("Proposal revision changed concurrently.")
 
         if request_id is not None:
             insert_receipt(

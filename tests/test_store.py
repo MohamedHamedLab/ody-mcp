@@ -70,9 +70,7 @@ def test_initialize_rejects_other_project(store, project_root, tmp_path):
         store.initialize(other_root, "ODyseAI")
 
 
-def test_initialize_raises_project_mismatch_for_other_root(
-    store, project_root, tmp_path
-):
+def test_initialize_raises_project_mismatch_for_other_root(store, project_root, tmp_path):
     store.initialize(project_root, "ODyseAI")
 
     other_root = tmp_path / "other"
@@ -100,37 +98,27 @@ def test_get_summary_requires_initialized_database(store):
         store.get_summary()
 
 
-def test_get_summary_rejects_unsupported_schema_version(
-    store, project_root, database_path
-):
+def test_get_summary_rejects_unsupported_schema_version(store, project_root, database_path):
     store.initialize(project_root, "ODyseAI")
 
     with sqlite3.connect(database_path) as connection:
-        connection.execute(
-            "UPDATE metadata SET value = 999 WHERE key = 'schema_version'"
-        )
+        connection.execute("UPDATE metadata SET value = 999 WHERE key = 'schema_version'")
 
     with pytest.raises(ProjectStoreError, match="schema version"):
         store.get_summary()
 
 
-def test_get_summary_raises_unsupported_for_future_schema(
-    store, project_root, database_path
-):
+def test_get_summary_raises_unsupported_for_future_schema(store, project_root, database_path):
     store.initialize(project_root, "ODyseAI")
 
     with sqlite3.connect(database_path) as connection:
-        connection.execute(
-            "UPDATE metadata SET value = 999 WHERE key = 'schema_version'"
-        )
+        connection.execute("UPDATE metadata SET value = 999 WHERE key = 'schema_version'")
 
     with pytest.raises(SchemaVersionUnsupportedError, match="schema version"):
         store.get_summary()
 
 
-def test_get_summary_raises_unsupported_for_old_schema(
-    store, project_root, database_path
-):
+def test_get_summary_raises_unsupported_for_old_schema(store, project_root, database_path):
     store.initialize(project_root, "ODyseAI")
 
     with sqlite3.connect(database_path) as connection:
@@ -148,15 +136,11 @@ def test_get_summary_raises_unsupported_for_old_schema(
     assert "Run the Ody migration command" not in message
 
 
-def test_future_schema_advises_upgrade_without_migrating(
-    store, project_root, database_path
-):
+def test_future_schema_advises_upgrade_without_migrating(store, project_root, database_path):
     store.initialize(project_root, "ODyseAI")
 
     with sqlite3.connect(database_path) as connection:
-        connection.execute(
-            "UPDATE metadata SET value = 99 WHERE key = 'schema_version'"
-        )
+        connection.execute("UPDATE metadata SET value = 99 WHERE key = 'schema_version'")
 
     with pytest.raises(SchemaVersionUnsupportedError) as error:
         store.get_summary()
@@ -221,9 +205,7 @@ def test_non_integer_schema_version_is_reported_as_metadata_invalid(
     store.initialize(project_root, "ODyseAI")
 
     with sqlite3.connect(database_path) as connection:
-        connection.execute(
-            "UPDATE metadata SET value = 'seven' WHERE key = 'schema_version'"
-        )
+        connection.execute("UPDATE metadata SET value = 'seven' WHERE key = 'schema_version'")
 
     for tolerate_incompatible in (True, False):
         with pytest.raises(SchemaMetadataInvalidError):
@@ -260,15 +242,11 @@ def test_in_range_schema_without_a_migration_step_is_reported(
     assert "Repair the Ody installation" in str(error.value)
 
 
-def test_migrate_refuses_a_newer_database_without_writing(
-    store, project_root, database_path
-):
+def test_migrate_refuses_a_newer_database_without_writing(store, project_root, database_path):
     store.initialize(project_root, "ODyseAI")
 
     with sqlite3.connect(database_path) as connection:
-        connection.execute(
-            "UPDATE metadata SET value = 99 WHERE key = 'schema_version'"
-        )
+        connection.execute("UPDATE metadata SET value = 99 WHERE key = 'schema_version'")
 
     before = database_path.read_bytes()
 
@@ -288,9 +266,7 @@ def test_migrate_refuses_a_newer_database_without_writing(
     assert stored == 99
 
 
-def test_migrate_reports_a_missing_migration_step(
-    store, project_root, database_path, monkeypatch
-):
+def test_migrate_reports_a_missing_migration_step(store, project_root, database_path, monkeypatch):
     store.initialize(project_root, "ODyseAI")
 
     with sqlite3.connect(database_path) as connection:
@@ -298,15 +274,11 @@ def test_migrate_reports_a_missing_migration_step(
 
     monkeypatch.delitem(MIGRATIONS, 5)
 
-    with pytest.raises(
-        SchemaMigrationMissingError, match="Repair the Ody installation"
-    ):
+    with pytest.raises(SchemaMigrationMissingError, match="Repair the Ody installation"):
         store.migrate_schema()
 
 
-def test_require_schema_version_reports_missing_metadata_as_invalid(
-    store, project_root
-):
+def test_require_schema_version_reports_missing_metadata_as_invalid(store, project_root):
     store.initialize(project_root, "ODyseAI")
 
     with store.connect() as connection:

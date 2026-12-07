@@ -128,8 +128,7 @@ def governed_snapshot(database):
     with sqlite3.connect(database) as connection:
         snapshot = {
             table: [
-                tuple(row)
-                for row in connection.execute(f"SELECT * FROM {table} ORDER BY rowid")
+                tuple(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY rowid")
             ]
             for table in GOVERNED_TABLES
         }
@@ -175,12 +174,8 @@ async def test_draft_replay_returns_identical_result(project_store):
     request_id = str(uuid4())
 
     async with Client(build_server(project_store)) as client:
-        first = await client.call_tool(
-            "draft_change", {**arguments, "request_id": request_id}
-        )
-        second = await client.call_tool(
-            "draft_change", {**arguments, "request_id": request_id}
-        )
+        first = await client.call_tool("draft_change", {**arguments, "request_id": request_id})
+        second = await client.call_tool("draft_change", {**arguments, "request_id": request_id})
 
     assert not first.is_error, first.content
     assert not second.is_error, second.content
@@ -195,9 +190,7 @@ async def test_reused_request_id_with_changed_title_conflicts(project_store):
     request_id = str(uuid4())
 
     async with Client(build_server(project_store)) as client:
-        first = await client.call_tool(
-            "draft_change", {**arguments, "request_id": request_id}
-        )
+        first = await client.call_tool("draft_change", {**arguments, "request_id": request_id})
         assert not first.is_error, first.content
         before = table_counts(project_store)
 
@@ -217,9 +210,7 @@ async def test_reused_request_id_across_operations_conflicts(project_store):
     request_id = str(uuid4())
 
     async with Client(build_server(project_store)) as client:
-        drafted = await client.call_tool(
-            "draft_change", {**arguments, "request_id": request_id}
-        )
+        drafted = await client.call_tool("draft_change", {**arguments, "request_id": request_id})
         assert not drafted.is_error, drafted.content
         proposal_id = drafted.structured_content["proposal_id"]
         before = table_counts(project_store)
@@ -239,19 +230,12 @@ async def test_distinct_request_ids_allow_identical_payloads(project_store):
     arguments = draft_arguments()
 
     async with Client(build_server(project_store)) as client:
-        first = await client.call_tool(
-            "draft_change", {**arguments, "request_id": str(uuid4())}
-        )
-        second = await client.call_tool(
-            "draft_change", {**arguments, "request_id": str(uuid4())}
-        )
+        first = await client.call_tool("draft_change", {**arguments, "request_id": str(uuid4())})
+        second = await client.call_tool("draft_change", {**arguments, "request_id": str(uuid4())})
 
     assert not first.is_error, first.content
     assert not second.is_error, second.content
-    assert (
-        first.structured_content["proposal_id"]
-        != second.structured_content["proposal_id"]
-    )
+    assert first.structured_content["proposal_id"] != second.structured_content["proposal_id"]
     assert table_counts(project_store) == (2, 2, 2)
 
 
@@ -261,16 +245,12 @@ async def test_replay_survives_reopening_the_store(project_store):
     request_id = str(uuid4())
 
     async with Client(build_server(project_store)) as client:
-        first = await client.call_tool(
-            "draft_change", {**arguments, "request_id": request_id}
-        )
+        first = await client.call_tool("draft_change", {**arguments, "request_id": request_id})
 
     reopened = ProjectStore(project_store.database_path)
 
     async with Client(build_server(reopened)) as client:
-        replay = await client.call_tool(
-            "draft_change", {**arguments, "request_id": request_id}
-        )
+        replay = await client.call_tool("draft_change", {**arguments, "request_id": request_id})
 
     assert not first.is_error, first.content
     assert not replay.is_error, replay.content
@@ -295,9 +275,7 @@ async def test_revision_replay_returns_original_append(project_store):
         first = await client.call_tool("revise_proposal", revise_request)
         second = await client.call_tool("revise_proposal", revise_request)
 
-        history = await client.call_tool(
-            "get_proposal_history", {"proposal_id": proposal_id}
-        )
+        history = await client.call_tool("get_proposal_history", {"proposal_id": proposal_id})
 
     assert not first.is_error, first.content
     assert not second.is_error, second.content
@@ -327,9 +305,7 @@ def test_evidence_replay_uses_evidence_identity(project_store, graph):
 async def test_evidence_conflict_is_reported_as_request_conflict(project_store, graph):
     candidate = evidence_for(graph[0])
     EvidenceStore(project_store).record(candidate)
-    conflicting = candidate.model_copy(update={"source_commit": "b" * 40}).model_dump(
-        mode="json"
-    )
+    conflicting = candidate.model_copy(update={"source_commit": "b" * 40}).model_dump(mode="json")
 
     async with Client(build_server(project_store)) as client:
         result = await client.call_tool(
@@ -373,27 +349,13 @@ def test_v7_to_v8_preserves_governed_state_and_digests(project_store, graph):
 
     before = governed_snapshot(database)
     with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM proposal_approvals").fetchone()[0] == 1
         assert (
-            connection.execute("SELECT COUNT(*) FROM proposal_approvals").fetchone()[0]
-            == 1
+            connection.execute("SELECT COUNT(*) FROM implementation_contracts").fetchone()[0] == 1
         )
+        assert connection.execute("SELECT COUNT(*) FROM implementation_evidence").fetchone()[0] == 1
         assert (
-            connection.execute(
-                "SELECT COUNT(*) FROM implementation_contracts"
-            ).fetchone()[0]
-            == 1
-        )
-        assert (
-            connection.execute(
-                "SELECT COUNT(*) FROM implementation_evidence"
-            ).fetchone()[0]
-            == 1
-        )
-        assert (
-            connection.execute(
-                "SELECT COUNT(*) FROM change_proposal_revisions"
-            ).fetchone()[0]
-            == 1
+            connection.execute("SELECT COUNT(*) FROM change_proposal_revisions").fetchone()[0] == 1
         )
 
     assert project_store.migrate_schema() == CURRENT_SCHEMA_VERSION
@@ -410,10 +372,7 @@ def test_v7_to_v8_preserves_governed_state_and_digests(project_store, graph):
             ).fetchone()[0]
             == CURRENT_SCHEMA_VERSION
         )
-        assert (
-            connection.execute("SELECT COUNT(*) FROM request_receipts").fetchone()[0]
-            == 0
-        )
+        assert connection.execute("SELECT COUNT(*) FROM request_receipts").fetchone()[0] == 0
         rows = connection.execute(
             "SELECT payload, digest FROM change_proposal_revisions"
         ).fetchall()
@@ -434,9 +393,7 @@ def test_lower_version_migration_to_v8(project_store, version):
             connection.execute("DROP TABLE implementation_evidence")
         else:
             connection.execute("DROP INDEX idx_implementation_evidence_contract")
-            connection.execute(
-                "ALTER TABLE implementation_evidence DROP COLUMN contract_id"
-            )
+            connection.execute("ALTER TABLE implementation_evidence DROP COLUMN contract_id")
         connection.execute("DROP TABLE implementation_contracts")
         connection.execute("DROP TABLE request_receipts")
         connection.execute(
@@ -453,9 +410,7 @@ def test_lower_version_migration_to_v8(project_store, version):
     with sqlite3.connect(database) as connection:
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
 
     assert {
@@ -525,9 +480,7 @@ async def test_reused_request_id_with_changed_operations_conflicts(project_store
     request_id = str(uuid4())
 
     async with Client(build_server(project_store)) as client:
-        first = await client.call_tool(
-            "draft_change", {**arguments, "request_id": request_id}
-        )
+        first = await client.call_tool("draft_change", {**arguments, "request_id": request_id})
         assert not first.is_error, first.content
         before = table_counts(project_store)
         assert before == (1, 1, 1)
@@ -556,16 +509,12 @@ async def test_operation_order_is_part_of_the_request_identity(project_store):
     request_id = str(uuid4())
 
     async with Client(build_server(project_store)) as client:
-        first = await client.call_tool(
-            "draft_change", {**arguments, "request_id": request_id}
-        )
+        first = await client.call_tool("draft_change", {**arguments, "request_id": request_id})
         assert not first.is_error, first.content
         before = table_counts(project_store)
         assert before == (1, 1, 1)
 
-        conflict = await client.call_tool(
-            "draft_change", {**reordered, "request_id": request_id}
-        )
+        conflict = await client.call_tool("draft_change", {**reordered, "request_id": request_id})
 
     assert conflict.is_error
     assert "REQUEST_CONFLICT" in conflict.content[0].text
@@ -604,9 +553,7 @@ def test_failed_v8_migration_rolls_back_ddl_and_version(project_store, monkeypat
         ).fetchone()[0]
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
 
     assert schema_version == 7
