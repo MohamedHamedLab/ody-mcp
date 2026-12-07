@@ -97,6 +97,10 @@ def _head(repository):
     return _git(repository, "rev-parse", "HEAD")
 
 
+def _blob(repository, relative_path):
+    return _git(repository, "hash-object", "--no-filters", "--", relative_path)
+
+
 def _repository_state(repository):
     return (_git(repository, "status", "--porcelain"), _head(repository))
 
@@ -207,9 +211,21 @@ def test_allow_dirty_records_exactly_the_preexisting_paths(project_store, pendin
     assert row["baseline_commit"] == head
     assert row["baseline_dirty"] == 1
     assert _recorded_paths(row) == [
-        {"category": "staged", "path": "staged.txt"},
-        {"category": "unstaged", "path": "tracked.txt"},
-        {"category": "untracked", "path": "untracked.txt"},
+        {
+            "category": "staged",
+            "path": "staged.txt",
+            "blob_id": _blob(repository, "staged.txt"),
+        },
+        {
+            "category": "unstaged",
+            "path": "tracked.txt",
+            "blob_id": _blob(repository, "tracked.txt"),
+        },
+        {
+            "category": "untracked",
+            "path": "untracked.txt",
+            "blob_id": _blob(repository, "untracked.txt"),
+        },
     ]
     assert row["baseline_captured_at"] is not None
 
@@ -411,9 +427,21 @@ def test_contract_authorization_refuses_dirty_tree_and_keeps_draft(
     assert row["state"] == "authorized"
     assert row["baseline_dirty"] == 1
     assert _recorded_paths(row) == [
-        {"category": "staged", "path": "staged.txt"},
-        {"category": "unstaged", "path": "tracked.txt"},
-        {"category": "untracked", "path": "untracked.txt"},
+        {
+            "category": "staged",
+            "path": "staged.txt",
+            "blob_id": _blob(repository, "staged.txt"),
+        },
+        {
+            "category": "unstaged",
+            "path": "tracked.txt",
+            "blob_id": _blob(repository, "tracked.txt"),
+        },
+        {
+            "category": "untracked",
+            "path": "untracked.txt",
+            "blob_id": _blob(repository, "untracked.txt"),
+        },
     ]
 
     (repository / "after.txt").write_text("later work\n", encoding="utf-8")

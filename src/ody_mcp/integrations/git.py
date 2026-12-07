@@ -149,6 +149,7 @@ def _run(
     arguments: Sequence[str],
     *,
     subcommand: str,
+    input_bytes: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     command = ["git", "-C", os.fspath(root), *_GLOBAL_ARGUMENTS, *arguments]
     environment = os.environ.copy()
@@ -161,7 +162,8 @@ def _run(
             check=False,
             capture_output=True,
             timeout=_GIT_TIMEOUT_SECONDS,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if input_bytes is None else None,
+            input=input_bytes,
             env=environment,
         )
     except FileNotFoundError as exc:
@@ -436,6 +438,40 @@ def _parse_raw_diff_entries(
         )
 
     return entries
+
+
+def working_tree_blob_id(root: str | Path, path: str) -> str | None:
+    """Return the working-tree blob id for ``path``, without writing objects.
+
+    Regular files are hashed with ``git hash-object --no-filters -- <path>``.
+    Symlinks are hashed from their link target bytes through ``--stdin`` because
+    Git stores the link target as the blob content. Nothing is written: the
+    adapter never passes ``-w``. Returns ``None`` when the path has no hashable
+    working-tree content (missing, a directory, or another non-regular type).
+    """
+    _require_path(path)
+    candidate = Path(root) / path
+
+    if not os.path.lexists(candidate):
+        return None
+
+    input_bytes: bytes | None = None
+    if candidate.is_symlink():
+        arguments = ("hash-object", "--no-filters", "--stdin")
+        input_bytes = os.fsencode(os.readlink(candidate))
+    elif candidate.is_file():
+        arguments = ("hash-object", "--no-filters", "--", path)
+    else:
+        return None
+
+    completed = _run(
+        root,
+        arguments,
+        subcommand="hash-object",
+        input_bytes=input_bytes,
+    )
+    _require_success(completed, "hash-object")
+    return _decode(completed.stdout).strip()
 
 
 def changed_entries(

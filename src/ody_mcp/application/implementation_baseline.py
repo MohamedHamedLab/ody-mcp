@@ -12,6 +12,7 @@ DB-API-compatible connection and discovers schema 15 by inspecting the table.
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -27,6 +28,7 @@ from ..integrations.git import (
     WorkingTreeStatus,
     resolve_commit,
     resolve_repository_root,
+    working_tree_blob_id,
     working_tree_status,
 )
 
@@ -59,13 +61,24 @@ class BaselineInspection(BaseModel):
     reason: BaselineInspectionReason | None = None
 
 
-def _categorised_paths(status: WorkingTreeStatus) -> tuple[DirtyPath, ...]:
+def _categorised_paths(
+    status: WorkingTreeStatus,
+    repository_root: str | Path,
+) -> tuple[DirtyPath, ...]:
     paths = [
         *(DirtyPath(category="staged", path=path) for path in status.staged),
         *(DirtyPath(category="unstaged", path=path) for path in status.unstaged),
         *(DirtyPath(category="untracked", path=path) for path in status.untracked),
     ]
-    return tuple(sorted(paths, key=lambda item: (item.category, item.path)))
+    with_blob_ids = [
+        path.model_copy(
+            update={
+                "blob_id": working_tree_blob_id(repository_root, path.path),
+            }
+        )
+        for path in paths
+    ]
+    return tuple(sorted(with_blob_ids, key=lambda item: (item.category, item.path)))
 
 
 def inspect_baseline(
@@ -103,7 +116,7 @@ def inspect_baseline(
         verified=True,
         resolved_commit=resolved_commit,
         dirty=status.dirty,
-        dirty_paths=_categorised_paths(status),
+        dirty_paths=_categorised_paths(status, repository_root),
         reason=reason,
     )
 

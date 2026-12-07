@@ -182,12 +182,21 @@ class ImplementationContract(BaseModel):
 
 
 class DirtyPath(BaseModel):
-    """One working-tree path recorded at authorization time."""
+    """One working-tree path recorded at authorization time.
+
+    ``blob_id`` is the working-tree content identifier captured without
+    writing objects. ``None`` means no working-tree content was hashable at
+    capture (missing path, directory, submodule or non-regular file). Rows
+    written before this field existed load with ``None``, so an old
+    pre-existing path is reported rather than silently excluded because its
+    content identity is unknown.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     category: DirtyPathCategory
     path: str
+    blob_id: str | None = None
 
 
 class ContractBaseline(BaseModel):

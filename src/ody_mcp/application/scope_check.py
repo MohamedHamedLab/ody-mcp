@@ -26,13 +26,19 @@ from ..integrations.git import (
     is_ancestor,
     resolve_commit,
     resolve_repository_root,
+    working_tree_blob_id,
     working_tree_status,
 )
 from ..store import ProjectStore
 from .implementation_baseline import load_contract_baseline
 
 ScopePathSide = Literal["source", "target"]
-ScopeUnauthorizedReason = Literal["prohibited", "not_allowed"]
+ScopeUnauthorizedReason = Literal[
+    "prohibited",
+    "not_allowed",
+    "pre_existing_modified",
+    "pre_existing_missing",
+]
 ScopeMatchReason = Literal["allowed", "prohibited", "not_allowed"]
 
 
@@ -182,23 +188,22 @@ def _current_categories(root) -> dict[str, set[str]]:
 
 def _is_ignored_pre_existing(
     path: str,
-    recorded: dict[str, set[str]],
+    recorded: dict[str, tuple[set[str], str | None]],
     current: dict[str, set[str]],
+    current_blob_id: str | None,
 ) -> bool:
-    """A path is ignored only when its current dirt is a subset of the recorded dirt.
+    """A path is ignored only when both its dirt and its content are unchanged.
 
-    The baseline records paths and dirty categories, not blob content. A
-    further content-only edit inside the same category is therefore
-    indistinguishable from the authorised dirty state and stays excluded. Any
-    new category, such as an untracked file becoming staged, is reported.
+    Current dirty categories must be a non-empty subset of the recorded
+    categories, and the working-tree content identifier must equal the one
+    captured at authorisation. Comparing content, not mtime, keeps an identical
+    rewrite excluded while reporting any real edit to a previously dirty path.
     """
-    recorded_categories = recorded.get(path)
-    if not recorded_categories:
-        return False
+    recorded_categories, recorded_blob_id = recorded[path]
     current_categories = current.get(path)
-    if not current_categories:
+    if not current_categories or not current_categories <= recorded_categories:
         return False
-    return current_categories <= recorded_categories
+    return current_blob_id == recorded_blob_id
 
 
 def _unchecked(
@@ -361,15 +366,26 @@ def check_scope(
         )
         resolved_candidate_label = "worktree"
 
-    recorded_categories: dict[str, set[str]] = {}
+    recorded: dict[str, tuple[set[str], str | None]] = {}
     for dirty in baseline.dirty_paths if baseline is not None else ():
-        recorded_categories.setdefault(dirty.path, set()).add(dirty.category)
+        categories, _ = recorded.get(dirty.path, (set(), None))
+        categories.add(dirty.category)
+        recorded[dirty.path] = (categories, dirty.blob_id)
 
     # The dirty facts describe the working tree, so they are applied only when
     # the candidate is the working tree. A commit is the candidate artifact:
     # committing a path that was dirty at authorisation is a change relative to
     # the baseline.
     current_categories = _current_categories(resolved_root) if compare_worktree else {}
+
+    blob_cache: dict[str, str | None] = {}
+
+    def current_blob_id(path: str) -> str | None:
+        if not compare_worktree:
+            return None
+        if path not in blob_cache:
+            blob_cache[path] = working_tree_blob_id(resolved_root, path)
+        return blob_cache[path]
 
     changed_paths: list[ScopeCheckedPath] = []
     authorized_paths: list[ScopeCheckedPath] = []
@@ -403,14 +419,8 @@ def check_scope(
                 ScopeCheckedPath(path=normalised_path, change_type=entry.status, side=side)
             )
 
-            if compare_worktree and _is_ignored_pre_existing(
-                normalised_path,
-                recorded_categories,
-                current_categories,
-            ):
-                ignored.add(normalised_path)
-                continue
-
+            # Unsupported modes take precedence over pre-existing exclusion: a
+            # submodule pointer or unusual mode is never silently excluded.
             if unsupported_modes:
                 unsupported.append(
                     ScopeUnsupportedPath(
@@ -421,6 +431,44 @@ def check_scope(
                             f"Git modes {entry.old_mode!r} -> {entry.new_mode!r} include a "
                             "submodule pointer or an unusual mode that cannot be judged."
                         ),
+                    )
+                )
+                continue
+
+            is_pre_existing = normalised_path in recorded
+
+            if compare_worktree and is_pre_existing:
+                if _is_ignored_pre_existing(
+                    normalised_path,
+                    recorded,
+                    current_categories,
+                    current_blob_id(normalised_path),
+                ):
+                    ignored.add(normalised_path)
+                    continue
+
+            if is_pre_existing:
+                recorded_blob_id = recorded[normalised_path][1]
+                prohibited = any(
+                    path_matches(pattern, normalised_path)
+                    for pattern in contract.scope.prohibited_paths
+                )
+                if prohibited:
+                    reason: ScopeUnauthorizedReason = "prohibited"
+                elif (
+                    compare_worktree
+                    and current_blob_id(normalised_path) is None
+                    and recorded_blob_id is not None
+                ):
+                    reason = "pre_existing_missing"
+                else:
+                    reason = "pre_existing_modified"
+                unauthorized_paths.append(
+                    ScopeUnauthorizedPath(
+                        path=normalised_path,
+                        change_type=entry.status,
+                        reason=reason,
+                        side=side,
                     )
                 )
                 continue
@@ -448,6 +496,37 @@ def check_scope(
                         side=side,
                     )
                 )
+
+    # A recorded path that had content at authorisation but is absent now must
+    # be reported even when Git lists no entry for it, such as a deleted
+    # untracked file. A path already absent at authorisation and still absent is
+    # unchanged pre-existing dirt and stays excluded.
+    if compare_worktree:
+        represented = {item.path for item in changed_paths}
+        for recorded_path, (_, recorded_blob_id) in recorded.items():
+            if recorded_path in represented:
+                continue
+            normalised_path = _normalise_or_none(recorded_path)
+            if normalised_path is None:
+                continue
+            if current_blob_id(normalised_path) is not None:
+                continue
+            if recorded_blob_id is None:
+                ignored.add(normalised_path)
+                continue
+
+            changed_paths.append(ScopeCheckedPath(path=normalised_path, change_type="deleted"))
+            prohibited = any(
+                path_matches(pattern, normalised_path)
+                for pattern in contract.scope.prohibited_paths
+            )
+            unauthorized_paths.append(
+                ScopeUnauthorizedPath(
+                    path=normalised_path,
+                    change_type="deleted",
+                    reason="prohibited" if prohibited else "pre_existing_missing",
+                )
+            )
 
     def _checked_key(item: ScopeCheckedPath) -> tuple[str, str, str]:
         return (item.path, item.change_type, item.side or "")

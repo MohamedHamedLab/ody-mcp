@@ -27,6 +27,7 @@ from ody_mcp.integrations.git import (
     list_tree,
     resolve_commit,
     resolve_repository_root,
+    working_tree_blob_id,
     working_tree_status,
 )
 
@@ -420,6 +421,66 @@ def test_unusual_paths_work(tmp_path: Path) -> None:
     text = diff_text(repo, first, second, paths=names)
     for name in names:
         assert f"+changed {name}" in text
+
+
+def test_working_tree_blob_id_matches_git_hash_object(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "regular.txt").write_text("regular\n", encoding="utf-8")
+    _commit(repo, "initial")
+    (repo / "regular.txt").write_text("changed\n", encoding="utf-8")
+    (repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+    (repo / "directory").mkdir()
+
+    expected = _git(repo, "hash-object", "--no-filters", "--", "regular.txt").stdout.strip()
+    expected_untracked = _git(
+        repo, "hash-object", "--no-filters", "--", "untracked.txt"
+    ).stdout.strip()
+
+    assert working_tree_blob_id(repo, "regular.txt") == expected
+    assert working_tree_blob_id(repo, "untracked.txt") == expected_untracked
+    assert working_tree_blob_id(repo, "missing.txt") is None
+    assert working_tree_blob_id(repo, "directory") is None
+
+
+def test_working_tree_blob_id_hashes_symlink_target(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "regular.txt").write_text("regular\n", encoding="utf-8")
+    _commit(repo, "initial")
+    os.symlink("regular.txt", repo / "link")
+
+    expected = _git(
+        repo, "hash-object", "--no-filters", "--stdin", input_text="regular.txt"
+    ).stdout.strip()
+
+    assert working_tree_blob_id(repo, "link") == expected
+
+
+def test_working_tree_blob_id_is_read_only_and_never_writes(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "regular.txt").write_text("regular\n", encoding="utf-8")
+    _commit(repo, "initial")
+    (repo / "regular.txt").write_text("changed\n", encoding="utf-8")
+    before_objects = _git(repo, "count-objects", "-v").stdout
+    before_status = _git(repo, "status", "--porcelain").stdout
+    before_head = _git(repo, "rev-parse", "HEAD").stdout
+
+    commands: list[list[str]] = []
+    original_run = git_module.subprocess.run
+
+    def capture(command, **kwargs):
+        commands.append(list(command))
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(git_module.subprocess, "run", capture)
+
+    working_tree_blob_id(repo, "regular.txt")
+
+    hash_commands = [command for command in commands if "hash-object" in command]
+    assert hash_commands
+    assert all("-w" not in command for command in hash_commands)
+    assert _git(repo, "count-objects", "-v").stdout == before_objects
+    assert _git(repo, "status", "--porcelain").stdout == before_status
+    assert _git(repo, "rev-parse", "HEAD").stdout == before_head
 
 
 def test_revisions_starting_with_dash_are_rejected_before_subprocess(
