@@ -17,10 +17,56 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 from .implementation import normalise_repository_path
 from .knowledge import NonEmptyText
+
+
+class PlanTextError(ValueError):
+    """Plan text that cannot be rendered as one safe Markdown line."""
+
+
+def _reject_control(value: str) -> str:
+    """Reject C0, DEL/C1 and tab characters so plan text cannot add structure.
+
+    The brief renders plan values into generated Markdown. A newline inside a
+    value could fabricate a heading or a fake authorisation section, so plan
+    text is restricted to a single line at plan validation, not at rendering.
+    The message names the character class and never echoes the whole value.
+    """
+    for character in value:
+        code = ord(character)
+        if code == 0x09:
+            raise PlanTextError("Plan text must be a single line; it contains a tab.")
+        if code < 0x20:
+            raise PlanTextError(
+                "Plan text must be a single line; it contains a C0 control character."
+            )
+        if 0x7F <= code <= 0x9F:
+            raise PlanTextError(
+                "Plan text must be a single line; it contains a C1 control character."
+            )
+    return value
+
+
+PlanText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1),
+    AfterValidator(_reject_control),
+]
+PlanTextAllowEmpty = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True),
+    AfterValidator(_reject_control),
+]
 
 CheckpointStatus = Literal[
     "proposed",
@@ -60,9 +106,9 @@ class PlanResponsibility(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    name: NonEmptyText
-    what: NonEmptyText
-    why: NonEmptyText
+    name: PlanText
+    what: PlanText
+    why: PlanText
 
 
 class PlanFile(BaseModel):
@@ -70,9 +116,9 @@ class PlanFile(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    path: NonEmptyText
+    path: PlanText
     change: Literal["new", "modified"]
-    purpose: NonEmptyText
+    purpose: PlanText
 
     @field_validator("path")
     @classmethod
@@ -85,10 +131,10 @@ class PlanFunction(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    name: NonEmptyText
-    file: NonEmptyText
-    purpose: NonEmptyText
-    proves: str
+    name: PlanText
+    file: PlanText
+    purpose: PlanText
+    proves: PlanTextAllowEmpty
 
     @field_validator("file")
     @classmethod
@@ -114,11 +160,11 @@ class PlanConcept(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    name: NonEmptyText
-    what: NonEmptyText
-    why: NonEmptyText
-    cost: NonEmptyText
-    alternative_rejected: NonEmptyText
+    name: PlanText
+    what: PlanText
+    why: PlanText
+    cost: PlanText
+    alternative_rejected: PlanText
 
 
 class PlanCheck(BaseModel):
@@ -126,11 +172,12 @@ class PlanCheck(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    criterion_id: NonEmptyText
-    given: NonEmptyText
-    when: NonEmptyText
-    then: NonEmptyText
-    command: NonEmptyText
+    criterion_id: PlanText
+    given: PlanText
+    when: PlanText
+    then: PlanText
+    command: PlanText
+    name: PlanText | None = None
 
     @field_validator("criterion_id")
     @classmethod
@@ -150,15 +197,15 @@ class ImplementationPlan(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    approach: NonEmptyText
+    approach: PlanText
     responsibilities: tuple[PlanResponsibility, ...]
     files: tuple[PlanFile, ...]
     functions: tuple[PlanFunction, ...]
     new_concepts: tuple[PlanConcept, ...]
-    exclusions: tuple[NonEmptyText, ...]
-    decisions_needed: tuple[NonEmptyText, ...]
+    exclusions: tuple[PlanText, ...]
+    decisions_needed: tuple[PlanText, ...]
     checks: tuple[PlanCheck, ...]
-    risks: tuple[NonEmptyText, ...]
+    risks: tuple[PlanText, ...]
 
 
 def canonical_plan_json(plan: ImplementationPlan) -> str:

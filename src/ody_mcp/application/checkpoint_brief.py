@@ -27,6 +27,7 @@ from ..domain.implementation import (
     ImplementationContract,
     ImplementationScopeArgumentError,
 )
+from ..domain.knowledge import AcceptanceCriterion, Behavior
 from ..implementation_store import load_contract
 from ..store import ProjectStore
 from .implementation_checkpoints import (
@@ -54,8 +55,7 @@ _FRONT_KEYS = (
 )
 _FIXED_SECTIONS = (
     "## What this does",
-    "## How it behaves",
-    "## What proves it",
+    "## How it behaves and how we prove it",
     "## How this becomes code",
     "## What we do not build",
     "## What you authorise",
@@ -116,30 +116,38 @@ def _function_bullet(function) -> str:
     return f"- **{_escape(function.name)}:** {_escape(function.purpose)} (proves {criterion})"
 
 
-def _check_blocks(plan) -> list[list[str]]:
+def _resolved_criteria(contract: ImplementationContract) -> dict[UUID, AcceptanceCriterion]:
+    criteria: dict[UUID, AcceptanceCriterion] = {}
+    for record in contract.scope.records:
+        if isinstance(record, Behavior):
+            for criterion in record.acceptance_criteria:
+                criteria[criterion.id] = criterion
+    return criteria
+
+
+def _check_heading(check, index: int, criterion: AcceptanceCriterion | None) -> str:
+    if check.name:
+        return check.name
+    title = getattr(criterion, "title", None)
+    if title:
+        return title
+    return f"Check {index}"
+
+
+def _check_blocks(plan, contract: ImplementationContract) -> list[list[str]]:
     blocks: list[list[str]] = []
+    criteria = _resolved_criteria(contract)
+
     for index, check in enumerate(plan.checks, start=1):
+        criterion = criteria.get(UUID(check.criterion_id))
+        proves = criterion.statement if criterion is not None else "<unresolved criterion>"
         blocks.append(
             [
-                f"### Check {index}",
+                f"### {_escape(_check_heading(check, index, criterion))}",
                 f"- **Given:** {_escape(check.given)}",
                 f"- **When:** {_escape(check.when)}",
                 f"- **Then:** {_escape(check.then)}",
-            ]
-        )
-    return blocks
-
-
-def _proves_blocks(plan) -> list[list[str]]:
-    blocks: list[list[str]] = []
-    for check in plan.checks:
-        blocks.append(
-            [
-                f"### {_escape(check.criterion_id)}",
-                f"- **Given:** {_escape(check.given)}",
-                f"- **When:** {_escape(check.when)}",
-                f"- **Then:** {_escape(check.then)}",
-                f"- **Proves:** {_escape(check.criterion_id)}",
+                f"- **Proves:** {_escape(proves)} ({_escape(check.criterion_id)})",
                 f"- **Runs as:** `{_escape(check.command)}`",
             ]
         )
@@ -314,11 +322,8 @@ def render_checkpoint_brief(
         objective_bullets.append("- Scope is limited to this checkpoint plan.")
     blocks.append(["## What this does", *objective_bullets])
 
-    blocks.append(["## How it behaves"])
-    blocks.extend(_check_blocks(plan))
-
-    blocks.append(["## What proves it"])
-    blocks.extend(_proves_blocks(plan))
+    blocks.append(["## How it behaves and how we prove it"])
+    blocks.extend(_check_blocks(plan, contract))
 
     blocks.extend(_code_blocks(plan))
     blocks.extend(_concept_blocks(plan))

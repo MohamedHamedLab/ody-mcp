@@ -29,6 +29,7 @@ from ody_mcp.application.checkpoint_brief import (
     BriefRenderError,
     CheckpointBriefError,
     read_brief_header,
+    render_checkpoint_brief,
     render_checkpoint_brief_for,
     verify_brief_matches_checkpoint,
 )
@@ -43,8 +44,7 @@ _FIXED = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 _REQUIRED_HEADINGS = [
     "## What this does",
-    "## How it behaves",
-    "## What proves it",
+    "## How it behaves and how we prove it",
     "## How this becomes code",
     "## What we do not build",
     "## What you authorise",
@@ -120,6 +120,107 @@ def test_pipe_in_plan_text_is_escaped_and_creates_no_table(project_store, applie
     body = _body(document).splitlines()
     assert all(not line.startswith("|") for line in body)
     assert all(not _is_table_separator(line) for line in body)
+
+
+def test_each_check_is_printed_exactly_once(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    given = plan(contract).checks[0].given
+
+    document = render_checkpoint_brief_for(project_store, checkpoint.id, generated=_FIXED)
+
+    assert document.count(given) == 1
+    assert "## What proves it" not in document
+    assert "## How it behaves and how we prove it" in document
+
+
+def test_headings_come_only_from_the_renderer(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+
+    document = render_checkpoint_brief_for(project_store, checkpoint.id, generated=_FIXED)
+
+    allowed = {
+        "# Checkpoint 1 — Implement corrections",
+        *_REQUIRED_HEADINGS,
+        "### src/api/x.py",
+        "### How the pieces connect",
+        "### Check 1",
+    }
+    headings = [line for line in document.splitlines() if line.startswith("#")]
+    assert headings
+    assert set(headings) <= allowed
+    body = _body(document).splitlines()
+    assert "\r" not in _body(document)
+    assert all("\n" not in line for line in body)
+
+
+def test_an_explicit_check_name_becomes_the_heading(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    base = plan(contract)
+    criterion = base.checks[0].criterion_id
+    named = base.checks[0].model_copy(update={"name": "Preserves provenance"})
+    submitted = base.model_copy(update={"checks": (named,)})
+    checkpoint = _start(project_store, contract, plan_value=submitted)
+
+    document = render_checkpoint_brief_for(project_store, checkpoint.id, generated=_FIXED)
+
+    assert "### Preserves provenance" in document
+    assert f"### {criterion}" not in document
+    assert "### Preserves provenance\n- **Given:** an inaccurate value" in document
+
+
+def _render_with_checks(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    first = checkpoint.plan.checks[0].model_copy(update={"criterion_id": str(uuid4())})
+    second = checkpoint.plan.checks[0].model_copy(
+        update={"criterion_id": str(uuid4()), "given": "another value"}
+    )
+    plan_value = checkpoint.plan.model_copy(update={"checks": (first, second)})
+    return contract, checkpoint, plan_value
+
+
+def test_unnamed_checks_without_resolvable_criteria_use_ordinals(
+    project_store, applied, repository
+):
+    contract, checkpoint, plan_value = _render_with_checks(project_store, applied, repository)
+
+    document = render_checkpoint_brief(
+        checkpoint=checkpoint.model_copy(update={"plan": plan_value}),
+        contract=contract,
+        ordinal=1,
+        generated=_FIXED,
+    )
+
+    assert "### Check 1" in document
+    assert "### Check 2" in document
+    assert document.index("### Check 1") < document.index("### Check 2")
+
+
+def test_a_resolvable_criterion_renders_its_statement_and_id(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract, plan_value=plan(contract))
+    behavior = next(record for record in contract.scope.records if record.kind == "behavior")
+    criterion = behavior.acceptance_criteria[0]
+
+    document = render_checkpoint_brief_for(project_store, checkpoint.id, generated=_FIXED)
+
+    assert f"- **Proves:** {criterion.statement} ({criterion.id})" in document
+
+
+def test_an_unresolvable_criterion_renders_without_raising(project_store, applied, repository):
+    contract, checkpoint, plan_value = _render_with_checks(project_store, applied, repository)
+    stranger = plan_value.checks[0].criterion_id
+
+    document = render_checkpoint_brief(
+        checkpoint=checkpoint.model_copy(update={"plan": plan_value}),
+        contract=contract,
+        ordinal=1,
+        generated=_FIXED,
+    )
+
+    assert f"- **Proves:** <unresolved criterion> ({stranger})" in document
 
 
 def test_minimal_plan_stays_within_the_body_length_bound(project_store, applied, repository):
