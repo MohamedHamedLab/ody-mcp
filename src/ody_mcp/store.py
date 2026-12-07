@@ -61,6 +61,10 @@ class ProjectStoreError(Exception):
     pass
 
 
+class ReadOnlyStoreError(ProjectStoreError):
+    pass
+
+
 class ProjectNotFoundError(ProjectStoreError):
     pass
 
@@ -86,8 +90,9 @@ class SchemaMetadataInvalidError(ProjectStoreError):
 
 
 class ProjectStore:
-    def __init__(self, database_path: Path):
+    def __init__(self, database_path: Path, read_only: bool = False):
         self.database_path = database_path.expanduser().resolve()
+        self.read_only = read_only
 
     @contextmanager
     def connect(
@@ -96,8 +101,18 @@ class ProjectStore:
         create: bool = False,
         require_schema: bool = False,
     ):
+        if create and self.read_only:
+            raise ReadOnlyStoreError(
+                "This store is read-only and cannot create or write to the database."
+            )
+
         if create:
             connection = sqlite3.connect(self.database_path)
+        elif self.read_only:
+            connection = sqlite3.connect(
+                f"{self.database_path.as_uri()}?mode=ro",
+                uri=True,
+            )
         else:
             connection = sqlite3.connect(
                 f"{self.database_path.as_uri()}?mode=rw",
@@ -111,11 +126,21 @@ class ProjectStore:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA busy_timeout = 5000")
 
+            if self.read_only:
+                connection.execute("PRAGMA query_only = ON")
+
             with connection:
                 if require_schema:
                     self._validate_schema(connection)
 
                 yield connection
+        except sqlite3.OperationalError as error:
+            message = str(error).lower()
+            if "readonly" in message or "read-only" in message:
+                raise ReadOnlyStoreError(
+                    "This store is read-only and cannot write to the database."
+                ) from error
+            raise
         finally:
             connection.close()
 

@@ -9,6 +9,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import profiles
 from .application.acceptance import (
     AcceptanceReadiness,
 )
@@ -234,7 +235,24 @@ def _translates_public_failures(tool: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
-def build_server(store: ProjectStore) -> MCPServer:
+def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
+    if profile not in profiles.PROFILE_NAMES:
+        raise profiles.UnknownProfileError(
+            f"Unknown profile '{profile}'. Choose one of: {', '.join(profiles.PROFILE_NAMES)}."
+        )
+
+    if profile == "reader" and not store.read_only:
+        raise profiles.StoreProfileMismatchError(
+            "Profile 'reader' requires a read-only store; the supplied store is read-write."
+        )
+
+    if profile != "reader" and store.read_only:
+        raise profiles.StoreProfileMismatchError(
+            f"Profile '{profile}' requires a read-write store; the supplied store is read-only."
+        )
+
+    exposed_tool_names = set(profiles.tools_for_profile(profile))
+
     server = MCPServer("ody", version=application_version())
 
     queries = EngineeringQueries(store)
@@ -242,12 +260,16 @@ def build_server(store: ProjectStore) -> MCPServer:
     evidence_store = EvidenceStore(store)
 
     tool_names: list[str] = []
+    registered_names: list[str] = []
 
     def _register_tool() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         def decorator(tool: Callable[..., Any]) -> Callable[..., Any]:
             wrapped = _translates_public_failures(tool)
-            server.tool()(wrapped)
-            tool_names.append(wrapped.__name__)
+            name = wrapped.__name__
+            registered_names.append(name)
+            if name in exposed_tool_names:
+                server.tool()(wrapped)
+                tool_names.append(name)
             return wrapped
 
         return decorator
@@ -266,6 +288,7 @@ def build_server(store: ProjectStore) -> MCPServer:
         return summary.model_copy(
             update={
                 "mcp_protocol_version": context.protocol_version,
+                "profile": profile,
                 "tool_inventory": sorted(tool_names),
             }
         )
@@ -1107,5 +1130,27 @@ def build_server(store: ProjectStore) -> MCPServer:
             withdrawn_by=withdrawn_by,
             reason=reason,
         )
+
+    manifest_names = set(profiles.TOOL_PROFILES)
+    registered = set(registered_names)
+    missing_from_manifest = registered - manifest_names
+    unregistered_manifest = manifest_names - registered
+
+    if missing_from_manifest or unregistered_manifest:
+        problems: list[str] = []
+
+        if missing_from_manifest:
+            problems.append(
+                "registered tool(s) missing from the manifest: "
+                + ", ".join(sorted(missing_from_manifest))
+            )
+
+        if unregistered_manifest:
+            problems.append(
+                "manifest entries with no registered tool: "
+                + ", ".join(sorted(unregistered_manifest))
+            )
+
+        raise profiles.ToolManifestDriftError("; ".join(problems))
 
     return server

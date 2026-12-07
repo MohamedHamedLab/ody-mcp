@@ -375,7 +375,7 @@ for another focused change. [Verification guidance](.opencode/skills/verificatio
 | `status-report` | Render the engineering handoff as a generated project status document. |
 | `traceability-report` | Render the traceability report as a generated Markdown document. |
 | `migrate` | Upgrade an existing database explicitly. |
-| `serve` | Launch a local stdio MCP server from a configured client. |
+| `serve` | Launch a local stdio MCP server from a configured client; `--profile` selects `reader`, `drafter`, `implementer`, `reviewer` or `full` (default). |
 | `story-graph` | Export a story graph for a Git commit as Mermaid. |
 | `approve` | Preview and apply an exact proposal revision in the owner’s terminal. |
 | `approve-checkpoint` | Preview a proposed checkpoint and its plan, then approve it to start work. |
@@ -563,6 +563,30 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 Ody exposes **42 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
+
+### Operating profiles
+
+`serve --profile` selects how much of the tool surface the server exposes.
+`full` is the default and exposes all 42 tools. The other profiles are
+cumulative over `reader`:
+
+| Profile | Tools | Adds |
+| --- | --- | --- |
+| `reader` | 28 | Read-only tools only. Excludes `validate_proposal`, which runs `BEGIN IMMEDIATE`. |
+| `drafter` | 32 | `draft_change`, `revise_proposal`, `withdraw_proposal`, `validate_proposal`. |
+| `implementer` | 35 | `record_implementation_evidence`, `revise_implementation_contract`, `register_implementation_candidate`, `start_implementation_checkpoint`, `record_implementation_checkpoint_update`, `attach_implementation_candidate`, `complete_implementation_checkpoint`. |
+| `reviewer` | 31 | `record_implementation_review`, `record_review_finding`, `update_review_finding`. |
+| `full` | 42 | Every registered tool. |
+
+The store mode must match the profile: `reader` requires a read-only store and
+every other profile requires a read-write store. A mismatch is a startup error
+that names both the profile and the supplied store mode. A read-only store
+opens SQLite with `mode=ro` and `PRAGMA query_only=ON`, and a write attempt
+raises `ReadOnlyStoreError`.
+
+Profiles restrict which tools the server exposes; they do **not** stop the same
+OS account opening the database or editing files directly. This is a
+cooperative boundary, not a security sandbox.
 
 ### Version and capability reporting
 
@@ -1300,7 +1324,9 @@ should be read as claiming they are:
   supported. Detection is not prevention.
 - Record retirement. The `retire_record` change operation is not implemented;
   no supported path retires an engineering record today.
-- Role and profile management.
+- Managed role administration beyond the built-in launch profiles. The five
+  profiles are selected at launch with `serve --profile`; there is no persistent
+  role store or per-tool identity check beyond that cooperative boundary.
 
 ## Development
 
@@ -1325,8 +1351,11 @@ uv run ruff check .
 
 1. Implement the query or operation in the appropriate application or storage
    module.
-2. Register it inside `build_server(store)` with type hints and a concise
+2. Add the new tool name to `src/ody_mcp/profiles.py` and include it in the
+   profiles that should expose it. Startup refuses a tool that is registered but
+   missing from the manifest, or a manifest entry with no registered tool.
+3. Register it inside `build_server(store)` with type hints and a concise
    docstring. Return a Pydantic model for structured results.
-3. Test the behavior on a temporary project database and check registration
+4. Test the behavior on a temporary project database and check registration
    with the MCP client's `list_tools()`. Restart the server to test the updated
    tool catalog in the client.

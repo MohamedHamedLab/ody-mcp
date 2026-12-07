@@ -29,5 +29,6 @@ class ProjectSummary(BaseModel):
     ody_version: str
     build_identity: str | None = None
     mcp_protocol_version: str | None = None
+    profile: str | None = None
     capabilities: dict[str, bool]
     tool_inventory: list[str] = Field(default_factory=list)
