@@ -29,6 +29,7 @@ from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
 
+from .application.implementation_baseline import BaselineInspection, inspect_baseline
 from .application.implementation_contract_authorization import (
     ContractRevisionAuthorizationPreview,
     authorize_contract_revision,
@@ -150,8 +151,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--baseline-commit",
         type=_baseline_commit,
         help=(
-            "Commit the implementation starts from. Recorded, not verified against "
-            "Git in this phase."
+            "Full commit hash the implementation starts from. It must resolve in the "
+            "project repository at authorization."
+        ),
+    )
+    contract_parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help=(
+            "Authorize even when the working tree has uncommitted changes, recording "
+            "those paths as pre-existing at authorization."
         ),
     )
     contract_parser.add_argument(
@@ -541,8 +550,75 @@ def _run_approval(
         print(f"Proposal was already applied; existing approval returned ({outcome.approval.id}).")
 
 
+def _render_baseline_inspection(
+    inspection: BaselineInspection | None,
+    *,
+    allow_dirty: bool,
+) -> None:
+    if inspection is None:
+        print(
+            "Baseline facts: not captured on schema versions below 15; "
+            "run `ody-mcp migrate` to record them at authorization."
+        )
+        return
+
+    print(f"Repository: {inspection.repository_root or 'not a Git repository'}")
+
+    if not inspection.verified:
+        print("Baseline: not verified (the registered project root is not a Git repository).")
+        print("Working tree: not inspected")
+        return
+
+    if inspection.resolved_commit is not None:
+        print(f"Baseline commit: {inspection.resolved_commit}")
+    elif inspection.reason == "commit_not_found":
+        print("Baseline commit: not found in the project repository")
+    else:
+        print("Baseline commit: not recorded")
+
+    if not inspection.dirty:
+        print("Working tree: clean")
+        return
+
+    print(f"Working tree: dirty ({len(inspection.dirty_paths)} path(s))")
+    for item in inspection.dirty_paths:
+        print(f"- {item.category}: {item.path}")
+
+    if allow_dirty:
+        print("These pre-existing paths will be recorded as pre-existing at authorization.")
+    else:
+        print("Authorization will be refused unless --allow-dirty is supplied.")
+
+
+def _render_recorded_baseline(preview: ContractRevisionAuthorizationPreview) -> None:
+    if not preview.baseline_capture_supported:
+        print(
+            "Recorded baseline: unavailable until `ody-mcp migrate` upgrades the "
+            "database to schema 15."
+        )
+        return
+
+    recorded = preview.recorded_baseline
+    if recorded is None or not recorded.captured:
+        print("Recorded baseline: not captured yet; the snapshot is captured at authorization.")
+        return
+
+    print(f"Recorded repository: {recorded.repository_root or 'not a Git repository'}")
+    print(f"Recorded baseline commit: {recorded.baseline_commit or 'not verified'}")
+    if recorded.dirty is None:
+        print("Recorded working tree: not inspected")
+    elif not recorded.dirty:
+        print("Recorded working tree: clean")
+    else:
+        print(f"Recorded working tree: dirty ({len(recorded.dirty_paths)} path(s))")
+        for item in recorded.dirty_paths:
+            print(f"- {item.category}: {item.path}")
+
+
 def _render_contract_revision_authorization(
     preview: ContractRevisionAuthorizationPreview,
+    *,
+    allow_dirty: bool = False,
 ) -> None:
     print(f"Implementation contract: {preview.contract_id}")
     print(f"Requested revision: {preview.requested_revision}")
@@ -589,6 +665,10 @@ def _render_contract_revision_authorization(
 
         print(f"Work type: {scope.work_type}")
 
+    print("Baseline snapshot:")
+    _render_baseline_inspection(preview.baseline_inspection, allow_dirty=allow_dirty)
+    _render_recorded_baseline(preview)
+
     validation = preview.validation
     print(f"Eligible: {'yes' if validation.eligible else 'no'}")
     print(f"Checked at graph revision: {validation.checked_at_graph_revision}")
@@ -623,10 +703,10 @@ def _run_contract_revision_authorization(
     except ImplementationContractError as error:
         parser.exit(1, f"{error}\nNothing was changed.\n")
 
-    _render_contract_revision_authorization(preview)
+    _render_contract_revision_authorization(preview, allow_dirty=args.allow_dirty)
     print(
-        "Authorising records scope and does not verify the commit, check a diff "
-        "or restrict symbols."
+        "Authorising captures the repository, resolved baseline commit and "
+        "working-tree state; it does not check a diff or restrict symbols."
     )
 
     if preview.digest is None:
@@ -655,6 +735,7 @@ def _run_contract_revision_authorization(
                 args.revision,
                 _resolve_approver(args.approver),
                 expected_digest=preview.digest,
+                allow_dirty=args.allow_dirty,
             )
         except ImplementationContractError as error:
             parser.exit(1, f"{error}\nNothing was changed.\n")
@@ -700,6 +781,7 @@ def _run_contract_revision_authorization(
             args.revision,
             authorized_by,
             expected_digest=preview.digest,
+            allow_dirty=args.allow_dirty,
         )
     except ImplementationContractError as error:
         parser.exit(1, f"{error}\nNothing was changed.\n")
@@ -892,10 +974,19 @@ def _run_implementation_authorization(store: ProjectStore, args: argparse.Namesp
     print(f"Allowed paths: {', '.join(scope.allowed_paths) or 'none recorded'}")
     print(f"Prohibited paths: {', '.join(scope.prohibited_paths) or 'none recorded'}")
     print(f"Exclusions: {'; '.join(scope.exclusions) or 'none recorded'}")
+
+    summary = store.get_summary()
+    inspection = (
+        inspect_baseline(summary.repository_root, baseline_commit=args.baseline_commit)
+        if summary.schema_version >= 15
+        else None
+    )
+    print("Baseline snapshot:")
+    _render_baseline_inspection(inspection, allow_dirty=args.allow_dirty)
+
     print(
-        "Execution scope is recorded, not enforced: Ody does not check that the "
-        "baseline commit exists, that edits stay inside the allowed paths, or "
-        "restrict changes to specific symbols."
+        "Execution scope is recorded, not enforced: Ody does not check that edits "
+        "stay inside the allowed paths or restrict changes to specific symbols."
     )
     for record in scope.records:
         print(
@@ -911,7 +1002,7 @@ def _run_implementation_authorization(store: ProjectStore, args: argparse.Namesp
     if not _confirm(f"Authorize implementation as {authorized_by}? [y/N]: "):
         print("Implementation authorization cancelled.")
         return
-    contract = authorize_implementation(store, scope, authorized_by)
+    contract = authorize_implementation(store, scope, authorized_by, allow_dirty=args.allow_dirty)
     print(f"Implementation contract {contract.id} recorded for the selected scope.")
 
 

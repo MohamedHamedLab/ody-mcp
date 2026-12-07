@@ -76,15 +76,15 @@ _NOT_CHECKED_REASONS = (
         severity=FreshnessSeverity.NOT_CHECKED,
         subject_id=None,
         message=(
-            "Repository baseline compatibility was not checked; it requires the Git "
-            "adapter (Phase 4)."
+            "Repository baseline compatibility was not checked while evaluating "
+            "freshness; the authorization snapshot is not re-inspected here."
         ),
     ),
     FreshnessReason(
         code=FreshnessReasonCode.BASELINE_COMMIT_EXISTENCE_UNCHECKED,
         severity=FreshnessSeverity.NOT_CHECKED,
         subject_id=None,
-        message=("Whether the recorded baseline commit still exists was not checked (Phase 4)."),
+        message=("Whether the recorded baseline commit still exists was not checked."),
     ),
     FreshnessReason(
         code=FreshnessReasonCode.VERIFICATION_COVERAGE_UNCHECKED,

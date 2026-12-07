@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from ..domain.evidence import SourceCommit
 from ..domain.implementation import (
+    ContractBaseline,
     ContractRevisionState,
     ContractRevisionStatus,
     ContractState,
@@ -18,6 +19,7 @@ from ..implementation_store import (
     load_contract_revision_status,
 )
 from ..store import ProjectStore, require_schema_version
+from .implementation_baseline import load_contract_baseline
 from .implementation_contract_freshness import (
     ContractFreshness,
     FreshnessReasonCode,
@@ -54,6 +56,7 @@ class ImplementationContractReport(BaseModel):
     revoked_at: datetime.datetime | None = None
     revocation_reason: str | None = None
     superseded_by_revision: int | None = None
+    baseline: ContractBaseline | None = None
     verification: ContractVerification | None = None
 
 
@@ -131,6 +134,7 @@ def get_implementation_contract(
         revoked_at=status.revoked_at,
         revocation_reason=status.revocation_reason,
         superseded_by_revision=status.superseded_by_revision,
+        baseline=status.baseline,
         verification=verification,
     )
 
@@ -215,6 +219,7 @@ def get_implementation_contract_history(
                 superseded_by_revision=(
                     revision["superseded_by_revision"] if schema_version >= 14 else None
                 ),
+                baseline=load_contract_baseline(connection, contract_id, revision["revision"]),
             )
             for revision in rows
         ]

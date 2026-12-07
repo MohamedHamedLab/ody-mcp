@@ -18,6 +18,7 @@ from .proposals import Approval
 ImplementationRecord = Annotated[Requirement | Behavior, Field(discriminator="kind")]
 ContractState = Literal["authorized", "stale"]
 ContractRevisionState = Literal["draft", "authorized", "revoked", "superseded"]
+DirtyPathCategory = Literal["staged", "unstaged", "untracked"]
 WorkType = Literal[
     "behavior_implementation",
     "refactor",
@@ -152,7 +153,8 @@ def require_owner_execution_scope(
     if baseline_commit is None:
         raise ImplementationScopeArgumentError(
             "Behavior implementation authorization requires a baseline commit. "
-            "The baseline is recorded, not verified against Git until a later phase."
+            "The baseline must resolve in the project repository when authorization "
+            "captures it."
         )
 
     if not allowed_paths:
@@ -171,6 +173,40 @@ class ImplementationContract(BaseModel):
     authorized_graph_revision: int = Field(ge=1)
 
 
+class DirtyPath(BaseModel):
+    """One working-tree path recorded at authorization time."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    category: DirtyPathCategory
+    path: str
+
+
+class ContractBaseline(BaseModel):
+    """The repository baseline facts captured when a revision was authorized.
+
+    These facts describe the authorization, not the draft. ``captured_at`` is
+    None for rows written before schema 15 and for drafts, so an unknown
+    baseline is never presented as a verified clean one.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    repository_root: str | None = None
+    baseline_commit: str | None = None
+    dirty: bool | None = None
+    dirty_paths: tuple[DirtyPath, ...] = ()
+    captured_at: datetime | None = None
+
+    @property
+    def captured(self) -> bool:
+        return self.captured_at is not None
+
+    @property
+    def verified(self) -> bool:
+        return self.captured_at is not None and self.repository_root is not None
+
+
 class ContractRevisionStatus(BaseModel):
     """The lifecycle and revocation facts recorded for one contract revision.
 
@@ -186,3 +222,4 @@ class ContractRevisionStatus(BaseModel):
     revoked_at: datetime | None = None
     revocation_reason: str | None = None
     superseded_by_revision: int | None = None
+    baseline: ContractBaseline | None = None

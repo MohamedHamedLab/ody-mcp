@@ -79,7 +79,12 @@ to draft/authorized/revoked/superseded and adds nullable `revoked_by`,
 `revoked_at`, `revocation_reason` and `superseded_by_revision` columns. SQLite
 cannot widen a CHECK constraint in place, so the table is rebuilt with every
 row, payload and digest preserved; the new columns stay NULL because nothing
-was revoked or superseded before this schema existed.
+was revoked or superseded before this schema existed. The v14 to v15 upgrade
+adds nullable `repository_root`, `baseline_commit`, `baseline_dirty`,
+`baseline_dirty_paths` and `baseline_captured_at` columns to contract
+revisions. `baseline_commit` is backfilled only from a payload that recorded
+one; repository identity, dirty state and capture time stay NULL because no
+authorization captured them before this schema existed.
 Run an explicit migration when upgrading an existing database:
 
 ```bash
@@ -421,17 +426,29 @@ uv run ody-mcp authorize-implementation \
   --exclude "Does not cover the MCP transport."
 ```
 
-`--baseline-commit` records the commit the work starts from. `--allow` and
-`--prohibit` record relative repository paths the work may and must not touch;
-repeat either flag for multiple paths. `--prohibit` is the path-level control
-and takes precedence over `--allow`. `--exclude` records a human-readable
-statement of what the contract does not cover; it is not a path pattern,
-receives no path validation or normalisation and is stored as supplied.
-`--work-type` selects `behavior_implementation` (the default), `refactor`,
-`infrastructure` or `investigation`. A behavior implementation
+`--baseline-commit` records the commit the work starts from. At authorization
+Ody resolves that commit in the project repository and fails if it does not
+exist; a commit records committed content only, never uncommitted edits.
+`--allow` and `--prohibit` record relative repository paths the work may and
+must not touch; repeat either flag for multiple paths. `--prohibit` is the
+path-level control and takes precedence over `--allow`. `--exclude` records a
+human-readable statement of what the contract does not cover; it is not a path
+pattern, receives no path validation or normalisation and is stored as
+supplied. `--work-type` selects `behavior_implementation` (the default),
+`refactor`, `infrastructure` or `investigation`. A behavior implementation
 contract requires a baseline commit and at least one allowed path. Paths must
 be relative, use forward slashes and cannot traverse upward; Ody normalises
 them and refuses duplicates or a path listed as both allowed and prohibited.
+
+Every authorization path captures the repository root, the resolved baseline
+commit and the working-tree dirty state on the contract revision row (schema
+15). A dirty working tree is refused by default; `--allow-dirty` authorizes
+anyway and records the staged, unstaged and untracked paths as pre-existing at
+authorization. That snapshot is the mechanism a later scope check uses to
+separate the owner's pre-existing edits from the implementer's. Drafting and
+revising a contract while the tree is dirty remain allowed: refusal belongs to
+authorization, not drafting. Rows written before schema 15 keep an unknown
+baseline rather than a fabricated one.
 
 A contract records the selected record revisions, the baseline commit, allowed
 and prohibited paths, exclusion statements, assumptions, open questions and
@@ -458,11 +475,13 @@ creation time, rationale and revision digest; the proposal ID, approval ID,
 proposal revision and digest; the baseline commit, allowed and prohibited
 paths, exclusion statements, assumptions, open questions, work type and every
 scoped record with its kind, revision, title, statement and acceptance
-criteria; and the full validation result, including `eligible`, the graph
-revision it checked, every issue with its category, severity, code and
-message, and a separate **Not checked** section. It prints explicitly:
-"Authorising records scope and does not verify the commit, check a diff or
-restrict symbols."
+criteria; the repository root, resolved baseline and current working-tree
+state, plus any baseline already recorded on the revision row; and the full
+validation result, including `eligible`, the graph revision it checked, every
+issue with its category, severity, code and message, and a separate **Not
+checked** section. It prints explicitly:
+"Authorising captures the repository, resolved baseline commit and
+working-tree state; it does not check a diff or restrict symbols."
 
 The owner must confirm in an interactive terminal; the prompt defaults to
 cancel and nothing is written on an empty answer, anything other than `y` or
@@ -478,13 +497,15 @@ authorisation applies to the exact revision that was displayed and records the
 graph revision without changing it. Re-authorising the same revision and
 digest is an idempotent no-op; a different digest is an explicit mismatch.
 
-The execution scope is **recorded, not enforced**. Ody does not check that the
-recorded commit exists, does not compare a diff against the allowed and
-prohibited paths, and does not support symbol-level restrictions; none of those
-actions are claimed. Contrast that with *authorising* a revision, which records
-the owner's scope decision but still does not verify the commit, check a diff
-or restrict symbols. Contracts authorized before schema v11 report
-`scope_recorded: false` and keep their original scope digest.
+The execution scope is **recorded, not enforced**. Authorization captures and
+resolves the baseline and records the working tree, including pre-existing
+paths when `--allow-dirty` is used, but Ody does not compare a diff against the
+allowed and prohibited paths and does not support symbol-level restrictions;
+none of those actions are claimed. Contract capture is a snapshot at
+authorization: it does not continuously verify the commit or the working tree
+afterwards. Contracts authorized before schema v11 report `scope_recorded:
+false` and keep their original scope digest; revisions authorized before schema
+v15 report no captured repository, dirty state or capture time.
 
 ### Governance limitations
 
@@ -676,12 +697,14 @@ unresolved open questions. Open questions carry no blocking flag, so every
 entry is treated as blocking.
 
 Every result also lists what was not checked: baseline commit existence and
-repository identity (Phase 4 Git adapter), diff scope and allowed/prohibited
-path enforcement (Phase 4), required verification specifications and
-per-criterion coverage by checks (Phase 5), and symbol-level restrictions,
-which are not supported. These `not_checked` findings never make a contract
-ineligible. `eligible` means that no known blocker was found, not that the
-contract has been verified as safe to proceed.
+repository identity at validation time, diff scope and allowed/prohibited path
+enforcement, required verification specifications and per-criterion coverage
+by checks, and symbol-level restrictions, which are not supported. These
+`not_checked` findings never make a contract ineligible. `eligible` means that
+no known blocker was found, not that the contract has been verified as safe to
+proceed. The structural baseline checks read the captured column first and
+fall back to the payload only where no captured baseline exists, such as rows
+written before schema 15.
 
 #### Contract freshness
 
@@ -733,12 +756,11 @@ actually references.
 Three boundaries cannot be checked yet and are always reported as
 `not_checked`:
 
-- `REPOSITORY_BASELINE_UNCHECKED`: repository baseline compatibility requires
-  the Git adapter (Phase 4).
+- `REPOSITORY_BASELINE_UNCHECKED`: repository baseline compatibility is not
+  re-inspected while evaluating freshness.
 - `BASELINE_COMMIT_EXISTENCE_UNCHECKED`: whether the recorded baseline commit
-  still exists requires Git (Phase 4).
-- `VERIFICATION_COVERAGE_UNCHECKED`: verification coverage is checked in
-  Phase 5.
+  still exists is not re-checked after authorization.
+- `VERIFICATION_COVERAGE_UNCHECKED`: verification coverage is not yet checked.
 
 `get_implementation_contract` keeps the legacy `state` field (`stale` or
 `authorized`) and `superseded_record_ids`, both derived from the same
@@ -757,10 +779,10 @@ The following capabilities are not implemented, and nothing in this README
 should be read as claiming they are:
 
 - Mechanical enforcement that edits stay inside an implementation contract
-  scope. Ody records contracts, but does not enforce them: it does not check
-  that a recorded baseline commit exists, does not verify a diff against the
-  recorded paths, and does not support symbol-level restrictions. Recording
-  execution scope is not enforcement.
+  scope. Authorization verifies that a supplied baseline commit exists and
+  captures the working tree, but Ody does not enforce scope: it does not verify
+  a diff against the recorded paths and does not support symbol-level
+  restrictions. Recording execution scope and its baseline is not enforcement.
 - Review findings and acceptance records.
 - Drift detection.
 - Record retirement. The `retire_record` change operation is not implemented;

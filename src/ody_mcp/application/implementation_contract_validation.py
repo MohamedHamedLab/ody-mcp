@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..domain.implementation import (
     BASELINE_COMMIT_PATTERN,
+    ContractBaseline,
     ContractRevisionState,
     ContractRevisionStatus,
     ImplementationContract,
@@ -33,6 +34,7 @@ from ..proposal_store import (
     proposal_digest,
 )
 from ..store import ProjectStore, require_schema_version
+from .implementation_baseline import load_contract_baseline
 from .implementation_contract_freshness import (
     ContractFreshness,
     FreshnessReasonCode,
@@ -120,15 +122,16 @@ _UNCHECKED_ISSUES = (
         code=ContractIssueCode.BASELINE_COMMIT_UNVERIFIED,
         severity=ContractIssueSeverity.NOT_CHECKED,
         message=(
-            "Baseline commit existence and repository identity were not checked; "
-            "they require the Git adapter (Phase 4)."
+            "Baseline commit existence and repository identity were not checked by this "
+            "validation; the authorization snapshot records them, but scope-time checks "
+            "are not implemented."
         ),
     ),
     ContractIssue(
         category=ContractIssueCategory.UNCHECKED,
         code=ContractIssueCode.DIFF_SCOPE_UNVERIFIED,
         severity=ContractIssueSeverity.NOT_CHECKED,
-        message=("Diff scope and allowed/prohibited path enforcement were not checked (Phase 4)."),
+        message=("Diff scope and allowed/prohibited path enforcement were not checked."),
     ),
     ContractIssue(
         category=ContractIssueCategory.UNCHECKED,
@@ -318,9 +321,16 @@ def _check_criteria(
 
 
 def _check_scope_completeness(
-    contract: ImplementationContract, issues: list[ContractIssue]
+    contract: ImplementationContract,
+    issues: list[ContractIssue],
+    baseline: ContractBaseline | None = None,
 ) -> None:
     scope = contract.scope
+    effective_baseline = (
+        baseline.baseline_commit
+        if baseline is not None and baseline.baseline_commit is not None
+        else scope.baseline_commit
+    )
 
     if scope.work_type == "behavior_implementation" and not scope.allowed_paths:
         issues.append(
@@ -331,7 +341,7 @@ def _check_scope_completeness(
             )
         )
 
-    if scope.work_type == "behavior_implementation" and scope.baseline_commit is None:
+    if scope.work_type == "behavior_implementation" and effective_baseline is None:
         issues.append(
             _issue(
                 ContractIssueCategory.SCOPE_COMPLETENESS,
@@ -339,14 +349,14 @@ def _check_scope_completeness(
                 "A behavior implementation contract records no baseline commit.",
             )
         )
-    elif scope.baseline_commit is not None and not re.fullmatch(
-        BASELINE_COMMIT_PATTERN, scope.baseline_commit
+    elif effective_baseline is not None and not re.fullmatch(
+        BASELINE_COMMIT_PATTERN, effective_baseline
     ):
         issues.append(
             _issue(
                 ContractIssueCategory.SCOPE_COMPLETENESS,
                 ContractIssueCode.BASELINE_COMMIT_INVALID,
-                f"Baseline commit {scope.baseline_commit!r} is not a valid commit hash.",
+                f"Baseline commit {effective_baseline!r} is not a valid commit hash.",
             )
         )
 
@@ -395,6 +405,7 @@ def validate_implementation_contract_at_connection(
     contract: ImplementationContract | None = None
     freshness: ContractFreshness | None = None
     status: ContractRevisionStatus | None = None
+    baseline: ContractBaseline | None = None
 
     schema_version = require_schema_version(
         connection,
@@ -464,6 +475,7 @@ def validate_implementation_contract_at_connection(
             )
         else:
             state = cast(ContractRevisionState, revision_row["state"])
+            baseline = load_contract_baseline(connection, contract_id, selected)
             status = ContractRevisionStatus(
                 revision=selected,
                 state=state,
@@ -479,6 +491,7 @@ def validate_implementation_contract_at_connection(
                 superseded_by_revision=(
                     revision_row["superseded_by_revision"] if schema_version >= 14 else None
                 ),
+                baseline=baseline,
             )
             if state != "authorized" and require_authorized:
                 issues.append(
@@ -537,7 +550,7 @@ def validate_implementation_contract_at_connection(
         _check_implementable_behavior(contract, issues)
         issues.extend(_freshness_issues(freshness))
         _check_criteria(connection, contract, issues)
-        _check_scope_completeness(contract, issues)
+        _check_scope_completeness(contract, issues, baseline)
 
     issues.extend(_UNCHECKED_ISSUES)
     issues.sort(key=_sort_key)
