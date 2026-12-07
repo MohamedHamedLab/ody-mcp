@@ -47,6 +47,9 @@ class ContractRevisionSummary(BaseModel):
     created_at: datetime
     rationale: str | None
     is_current: bool
+    authorized_by: str | None = None
+    authorized_at: datetime | None = None
+    authorized_graph_revision: int | None = None
 
 
 class ImplementationScopeConflictError(ImplementationScopeArgumentError):
@@ -276,7 +279,26 @@ def authorize_implementation(
             ),
         )
 
-        if schema_version >= 12:
+        if schema_version >= 13:
+            connection.execute(
+                """
+                INSERT INTO implementation_contract_revisions (
+                    contract_id, revision, payload, digest, state, rationale, created_at,
+                    authorized_by, authorized_at, authorized_graph_revision
+                )
+                VALUES (?, 1, ?, ?, 'authorized', NULL, ?, ?, ?, ?)
+                """,
+                (
+                    str(contract.id),
+                    payload,
+                    contract_payload_digest(payload),
+                    contract.authorized_at.isoformat(),
+                    contract.authorized_by,
+                    contract.authorized_at.isoformat(),
+                    contract.authorized_graph_revision,
+                ),
+            )
+        elif schema_version >= 12:
             connection.execute(
                 """
                 INSERT INTO implementation_contract_revisions (
@@ -299,11 +321,16 @@ def _select_contract_revision(
     connection: sqlite3.Connection,
     contract_id: UUID,
     revision: int | None,
+    schema_version: int,
 ) -> sqlite3.Row:
+    columns = "revision, payload, digest, state"
+    if schema_version >= 13:
+        columns += ", authorized_by, authorized_at, authorized_graph_revision"
+
     if revision is None:
         row = connection.execute(
-            """
-            SELECT revision, payload, digest, state
+            f"""
+            SELECT {columns}
             FROM implementation_contract_revisions
             WHERE contract_id = ? AND state = 'authorized'
             ORDER BY revision DESC
@@ -318,8 +345,8 @@ def _select_contract_revision(
         return row
 
     row = connection.execute(
-        """
-        SELECT revision, payload, digest, state
+        f"""
+        SELECT {columns}
         FROM implementation_contract_revisions
         WHERE contract_id = ? AND revision = ?
         """,
@@ -330,6 +357,35 @@ def _select_contract_revision(
             f"Implementation contract revision {revision} not found: {contract_id}"
         )
     return row
+
+
+def _overlay_authorization_attribution(
+    contract: ImplementationContract,
+    row: sqlite3.Row,
+    contract_id: UUID,
+) -> ImplementationContract:
+    if row["state"] == "authorized" and (
+        row["authorized_by"] is None
+        or row["authorized_at"] is None
+        or row["authorized_graph_revision"] is None
+    ):
+        raise ImplementationContractError(
+            f"Implementation contract {contract_id} revision {row['revision']} is "
+            "authorized without recorded authorization attribution."
+        )
+
+    updates: dict[str, Any] = {}
+    if row["authorized_by"] is not None:
+        updates["authorized_by"] = row["authorized_by"]
+    if row["authorized_at"] is not None:
+        updates["authorized_at"] = datetime.fromisoformat(row["authorized_at"])
+    if row["authorized_graph_revision"] is not None:
+        updates["authorized_graph_revision"] = row["authorized_graph_revision"]
+
+    if not updates:
+        return contract
+
+    return contract.model_copy(update=updates)
 
 
 def decode_contract_revision(
@@ -376,11 +432,13 @@ def load_contract(
         selected_revision = 1
         contract = ImplementationContract.model_validate_json(payload)
     else:
-        selected = _select_contract_revision(connection, contract_id, revision)
+        selected = _select_contract_revision(connection, contract_id, revision, schema_version)
         selected_revision = selected["revision"]
         contract = decode_contract_revision(
             contract_id, selected_revision, selected["payload"], selected["digest"]
         )
+        if schema_version >= 13:
+            contract = _overlay_authorization_attribution(contract, selected, contract_id)
         if selected["state"] != "authorized":
             raise ImplementationContractError(
                 f"Implementation contract revision {selected_revision} is a draft and does "

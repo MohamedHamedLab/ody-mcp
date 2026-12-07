@@ -433,124 +433,140 @@ def validate_implementation_contract(
     revision: int | None = None,
 ) -> ImplementationContractValidation:
     """Validate one implementation contract revision without modifying anything."""
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        return validate_implementation_contract_at_connection(connection, contract_id, revision)
+
+
+def validate_implementation_contract_at_connection(
+    connection,
+    contract_id: UUID,
+    revision: int | None = None,
+    *,
+    require_authorized: bool = True,
+) -> ImplementationContractValidation:
+    """Validate a revision inside an existing connection.
+
+    ``require_authorized=False`` omits the draft-state blocker so the
+    authorisation operation can validate the revision it is about to authorize.
+    Every other check is identical.
+    """
     issues: list[ContractIssue] = []
     selected: int | None = None
     current_revision: int | None = None
     state: ContractRevisionState | None = None
     contract: ImplementationContract | None = None
 
-    with store.connect(require_schema=True) as connection:
-        connection.execute("BEGIN")
-        require_schema_version(
-            connection,
-            feature="Implementation contract validation",
-            minimum=12,
+    require_schema_version(
+        connection,
+        feature="Implementation contract validation",
+        minimum=12,
+    )
+    checked_at_graph_revision = current_graph_revision(connection)
+
+    row = connection.execute(
+        """
+        SELECT proposal_id, current_revision
+        FROM implementation_contracts
+        WHERE id = ?
+        """,
+        (str(contract_id),),
+    ).fetchone()
+
+    if row is None:
+        issues.append(
+            _issue(
+                ContractIssueCategory.STRUCTURAL,
+                ContractIssueCode.CONTRACT_MISSING,
+                f"Implementation contract not found: {contract_id}.",
+            )
         )
-        checked_at_graph_revision = current_graph_revision(connection)
+    else:
+        proposal_id = UUID(row["proposal_id"])
+        current_revision = row["current_revision"]
+        selected = revision if revision is not None else current_revision
 
-        row = connection.execute(
-            """
-            SELECT proposal_id, current_revision
-            FROM implementation_contracts
-            WHERE id = ?
-            """,
-            (str(contract_id),),
-        ).fetchone()
-
-        if row is None:
+        if revision is not None and revision != current_revision:
             issues.append(
                 _issue(
                     ContractIssueCategory.STRUCTURAL,
-                    ContractIssueCode.CONTRACT_MISSING,
-                    f"Implementation contract not found: {contract_id}.",
+                    ContractIssueCode.CONTRACT_REVISION_NOT_CURRENT,
+                    (
+                        f"Revision {revision} is not current; the contract's current "
+                        f"revision is {current_revision}."
+                    ),
+                )
+            )
+
+        revision_row = connection.execute(
+            """
+            SELECT revision, payload, digest, state
+            FROM implementation_contract_revisions
+            WHERE contract_id = ? AND revision = ?
+            """,
+            (str(contract_id), selected),
+        ).fetchone()
+
+        if revision_row is None:
+            issues.append(
+                _issue(
+                    ContractIssueCategory.STRUCTURAL,
+                    ContractIssueCode.CONTRACT_REVISION_MISSING,
+                    f"Implementation contract revision {selected} does not exist.",
                 )
             )
         else:
-            proposal_id = UUID(row["proposal_id"])
-            current_revision = row["current_revision"]
-            selected = revision if revision is not None else current_revision
-
-            if revision is not None and revision != current_revision:
+            state = cast(ContractRevisionState, revision_row["state"])
+            if state != "authorized" and require_authorized:
                 issues.append(
                     _issue(
                         ContractIssueCategory.STRUCTURAL,
-                        ContractIssueCode.CONTRACT_REVISION_NOT_CURRENT,
+                        ContractIssueCode.CONTRACT_STATE_NOT_AUTHORIZED,
                         (
-                            f"Revision {revision} is not current; the contract's current "
-                            f"revision is {current_revision}."
+                            f"Implementation contract revision {selected} is a draft and "
+                            "does not authorize work."
                         ),
                     )
                 )
 
-            revision_row = connection.execute(
-                """
-                SELECT revision, payload, digest, state
-                FROM implementation_contract_revisions
-                WHERE contract_id = ? AND revision = ?
-                """,
-                (str(contract_id), selected),
-            ).fetchone()
-
-            if revision_row is None:
+            try:
+                contract = decode_contract_revision(
+                    contract_id,
+                    selected,
+                    revision_row["payload"],
+                    revision_row["digest"],
+                )
+            except ImplementationContractError as error:
                 issues.append(
                     _issue(
                         ContractIssueCategory.STRUCTURAL,
-                        ContractIssueCode.CONTRACT_REVISION_MISSING,
-                        f"Implementation contract revision {selected} does not exist.",
+                        ContractIssueCode.CONTRACT_DOCUMENT_INVALID,
+                        str(error),
                     )
                 )
             else:
-                state = cast(ContractRevisionState, revision_row["state"])
-                if state != "authorized":
-                    issues.append(
-                        _issue(
-                            ContractIssueCategory.STRUCTURAL,
-                            ContractIssueCode.CONTRACT_STATE_NOT_AUTHORIZED,
-                            (
-                                f"Implementation contract revision {selected} is a draft and "
-                                "does not authorize work."
-                            ),
-                        )
-                    )
-
-                try:
-                    contract = decode_contract_revision(
-                        contract_id,
-                        selected,
-                        revision_row["payload"],
-                        revision_row["digest"],
-                    )
-                except ImplementationContractError as error:
+                if (
+                    contract.id != contract_id
+                    or str(contract.scope.approval.proposal_id) != row["proposal_id"]
+                ):
                     issues.append(
                         _issue(
                             ContractIssueCategory.STRUCTURAL,
                             ContractIssueCode.CONTRACT_DOCUMENT_INVALID,
-                            str(error),
+                            (
+                                f"Implementation contract {contract_id} revision "
+                                f"{selected} does not match its recorded identity."
+                            ),
                         )
                     )
-                else:
-                    if (
-                        contract.id != contract_id
-                        or str(contract.scope.approval.proposal_id) != row["proposal_id"]
-                    ):
-                        issues.append(
-                            _issue(
-                                ContractIssueCategory.STRUCTURAL,
-                                ContractIssueCode.CONTRACT_DOCUMENT_INVALID,
-                                (
-                                    f"Implementation contract {contract_id} revision "
-                                    f"{selected} does not match its recorded identity."
-                                ),
-                            )
-                        )
-                        contract = None
+                    contract = None
 
-        if contract is not None:
-            _check_proposal_lineage(connection, contract, proposal_id, issues)
-            _check_scoped_records(connection, contract, issues)
-            _check_constraining_decisions(connection, contract, issues)
-            _check_criteria(connection, contract, issues)
-            _check_scope_completeness(contract, issues)
+    if contract is not None:
+        _check_proposal_lineage(connection, contract, proposal_id, issues)
+        _check_scoped_records(connection, contract, issues)
+        _check_constraining_decisions(connection, contract, issues)
+        _check_criteria(connection, contract, issues)
+        _check_scope_completeness(contract, issues)
 
     issues.extend(_UNCHECKED_ISSUES)
     issues.sort(key=_sort_key)

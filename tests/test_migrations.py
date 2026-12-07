@@ -30,6 +30,7 @@ from ody_mcp.migrations import (
     migrate_v9_to_v10,
     migrate_v10_to_v11,
     migrate_v11_to_v12,
+    migrate_v12_to_v13,
 )
 from ody_mcp.proposal_store import canonical_payload, proposal_digest
 from ody_mcp.store import (
@@ -371,10 +372,10 @@ def test_migration_v8_to_v9_preserves_rows_and_leaves_attribution_unknown(tmp_pa
     assert len(before["revisions"]) == 2
 
     store = ProjectStore(database)
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 12
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 13
 
     after = v8_snapshot(database)
-    assert after["schema_version"] == 12
+    assert after["schema_version"] == 13
 
     for key in ("graph_revision", "revisions", "proposals", "proposal_revisions", "approvals"):
         assert after[key] == before[key], key
@@ -412,7 +413,7 @@ def test_migration_v8_to_v9_preserves_rows_and_leaves_attribution_unknown(tmp_pa
             assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
 
     # Running the migration again must not change the schema or data.
-    assert store.migrate_schema() == 12
+    assert store.migrate_schema() == 13
     assert v8_snapshot(database) == after
 
 
@@ -506,10 +507,10 @@ def test_migration_v9_to_v10_adds_nullable_withdrawal_columns(tmp_path):
 
     store = ProjectStore(database)
     assert MIGRATIONS[9] is migrate_v9_to_v10
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 12
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 13
 
     after = v9_snapshot(database)
-    assert after["schema_version"] == 12
+    assert after["schema_version"] == 13
 
     assert set(after["tables"]) - set(before["tables"]) == {"implementation_contract_revisions"}
 
@@ -551,7 +552,7 @@ def test_migration_v9_to_v10_adds_nullable_withdrawal_columns(tmp_path):
             assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 12
+    assert store.migrate_schema() == 13
     assert v9_snapshot(database) == after
 
 
@@ -666,10 +667,10 @@ def test_migration_v10_to_v11_adds_execution_scope_columns(tmp_path):
 
     store = ProjectStore(database)
     assert MIGRATIONS[10] is migrate_v10_to_v11
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 12
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 13
 
     after = v10_snapshot(database)
-    assert after["schema_version"] == 12
+    assert after["schema_version"] == 13
 
     assert set(after["tables"]) - set(before["tables"]) == {"implementation_contract_revisions"}
 
@@ -715,7 +716,7 @@ def test_migration_v10_to_v11_adds_execution_scope_columns(tmp_path):
             assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 12
+    assert store.migrate_schema() == 13
     assert v10_snapshot(database) == after
 
 
@@ -819,10 +820,10 @@ def test_migration_v11_to_v12_backfills_contract_revisions(tmp_path):
 
     store = ProjectStore(database)
     assert MIGRATIONS[11] is migrate_v11_to_v12
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 12
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 13
 
     after = v11_snapshot(database)
-    assert after["schema_version"] == 12
+    assert after["schema_version"] == 13
 
     for key in (
         "graph_revision",
@@ -892,7 +893,7 @@ def test_migration_v11_to_v12_backfills_contract_revisions(tmp_path):
             )
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 12
+    assert store.migrate_schema() == 13
     assert v11_snapshot(database) == after
 
 
@@ -923,3 +924,119 @@ def test_migration_v11_to_v12_fails_without_a_usable_payload(tmp_path):
 
     assert "implementation_contract_revisions" not in tables
     assert "current_revision" not in columns
+
+
+def build_v12_database(database):
+    build_v11_database(database)
+
+    with sqlite3.connect(database) as connection:
+        migrate_v11_to_v12(connection)
+        connection.execute("UPDATE metadata SET value = 12 WHERE key = 'schema_version'")
+
+
+def contract_revision_snapshot(database):
+    with sqlite3.connect(database) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = [
+            dict(row)
+            for row in connection.execute(
+                """
+            SELECT *
+            FROM implementation_contract_revisions
+            ORDER BY contract_id, revision
+            """
+            )
+        ]
+        graph_revision = connection.execute(
+            "SELECT value FROM metadata WHERE key = 'graph_revision'"
+        ).fetchone()[0]
+    return rows, graph_revision
+
+
+def test_migration_v12_to_v13_backfills_revision_one_attribution(tmp_path):
+    database = tmp_path / "v12.sqlite3"
+    build_v12_database(database)
+
+    with sqlite3.connect(database) as connection:
+        connection.row_factory = sqlite3.Row
+        assert get_schema_version(connection) == 12
+        before_columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(implementation_contract_revisions)")
+        }
+
+    assert before_columns.isdisjoint(
+        {"authorized_by", "authorized_at", "authorized_graph_revision"}
+    )
+
+    before_rows, before_graph = contract_revision_snapshot(database)
+    assert len(before_rows) == 1
+    assert before_rows[0]["revision"] == 1
+
+    with sqlite3.connect(database) as connection:
+        migrate_v12_to_v13(connection)
+
+    with sqlite3.connect(database) as connection:
+        connection.row_factory = sqlite3.Row
+        columns = {
+            row[1]: row
+            for row in connection.execute("PRAGMA table_info(implementation_contract_revisions)")
+        }
+        rows = [
+            dict(row)
+            for row in connection.execute(
+                """
+            SELECT *
+            FROM implementation_contract_revisions
+            ORDER BY contract_id, revision
+            """
+            )
+        ]
+        graph_revision = connection.execute(
+            "SELECT value FROM metadata WHERE key = 'graph_revision'"
+        ).fetchone()[0]
+
+    for name, kind in (
+        ("authorized_by", "TEXT"),
+        ("authorized_at", "TEXT"),
+        ("authorized_graph_revision", "INTEGER"),
+    ):
+        assert columns[name][2] == kind
+        assert columns[name][3] == 0
+
+    assert len(rows) == len(before_rows)
+
+    before_by_key = {(row["contract_id"], row["revision"]): row for row in before_rows}
+
+    for row in rows:
+        old = before_by_key[(row["contract_id"], row["revision"])]
+        for key in ("payload", "digest", "state", "created_at"):
+            assert row[key] == old[key], key
+
+        payload = ImplementationContract.model_validate_json(row["payload"])
+        assert row["authorized_by"] == payload.authorized_by
+        assert datetime.fromisoformat(row["authorized_at"]) == payload.authorized_at
+        assert row["authorized_graph_revision"] == payload.authorized_graph_revision
+
+    assert graph_revision == before_graph
+    assert MINIMUM_SUPPORTED_SCHEMA_VERSION == 5
+
+    # Re-running the migration directly is a no-op.
+    with sqlite3.connect(database) as connection:
+        migrate_v12_to_v13(connection)
+    assert contract_revision_snapshot(database) == (rows, graph_revision)
+
+
+def test_migration_v12_to_v13_fails_without_revision_one_attribution(tmp_path):
+    database = tmp_path / "v12-broken.sqlite3"
+    build_v12_database(database)
+
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE implementation_contract_revisions SET payload = ? WHERE revision = 1",
+            ('{"id": "not-a-contract"}',),
+        )
+
+    with pytest.raises(MigrationError, match="Cannot backfill implementation contract revision"):
+        with sqlite3.connect(database) as connection:
+            migrate_v12_to_v13(connection)
