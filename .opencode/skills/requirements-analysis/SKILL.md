@@ -18,6 +18,9 @@ with solution design and implementation.
 It must not prematurely commit the product to a
 particular technical implementation.
 
+Agreed requirements are formalized into durable records through
+engineering-proposals; this skill produces the understanding, not the record.
+
 ## When to Use
 
 Use this skill when:

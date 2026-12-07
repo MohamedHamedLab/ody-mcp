@@ -178,6 +178,9 @@ affected scenarios, tests and decisions.
 Do not silently change accepted behavior to
 accommodate implementation limitations.
 
+Durable behavior and criterion records are established through
+engineering-proposals; criterion identity is the id, not the statement.
+
 ## Communication
 
 Use clear, natural language and meaningful examples.

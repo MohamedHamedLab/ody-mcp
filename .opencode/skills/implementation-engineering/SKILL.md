@@ -51,6 +51,24 @@ authorize source-code changes.
 If essential information is missing, ask the smallest
 clarifying question that unblocks the work.
 
+## Checkpoints
+
+Start a checkpoint only under an authorized, non-revoked contract revision,
+with a structured plan: approach, responsibilities, files, functions, new
+concepts, exclusions, decisions needed, checks and risks. A checkpoint begins
+`proposed`; it is not permission to work. Work begins only after the owner
+approves the plan.
+
+Read the generated brief, then implement only inside the contract's allowed
+paths. Record progress and blockers as checkpoint events. Register the
+immutable commit as the candidate; a branch, tag, `HEAD` or dirty tree is not a
+candidate. After implementation, produce the checkpoint report of what was
+built and observed.
+
+If the work needs scope the contract does not allow, stop, report it and
+request a new contract revision through the Engineering Lead. Never widen
+scope yourself.
+
 ## Investigate First
 
 Understand the current implementation before changing it.

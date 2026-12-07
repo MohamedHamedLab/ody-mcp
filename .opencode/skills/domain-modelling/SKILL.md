@@ -39,3 +39,6 @@ Keep the model as small as the current decision allows.
 A short glossary and examples can be sufficient. Add a diagram when relationships
 or state transitions are easier to inspect visually. Keep storage and implementation
 choices in architecture evaluation.
+
+Durable behaviors and decisions that encode the model are recorded through
+engineering-proposals; this skill keeps the model, not the record.

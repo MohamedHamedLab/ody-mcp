@@ -130,6 +130,9 @@ Explain:
 Do not present a recommendation as an approved
 architectural decision.
 
+Significant decisions become durable records through engineering-proposals; a
+recommendation is not a decision until the owner approves it.
+
 ## Existing Architectural Decisions
 
 Investigate relevant existing decisions.
