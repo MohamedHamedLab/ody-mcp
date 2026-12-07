@@ -70,13 +70,15 @@ def _broken_block(report: TraceabilityReport) -> list[str]:
         return block
 
     for finding in report.errors:
-        prefix = f"- [{finding.category.value}] "
+        category = _value(finding.category.value, "traceability.category")
+        prefix = f"- [{category}] "
         block.append(prefix + _fit(prefix, finding.explanation, "", "traceability.error"))
     return block
 
 
 def _advisory_bullet(finding: TraceabilityFinding) -> str:
-    prefix = f"- {finding.subject_id}: "
+    subject = _value(str(finding.subject_id), "traceability.subject_id")
+    prefix = f"- {subject}: "
     return prefix + _fit(prefix, finding.explanation, "", "traceability.advisory")
 
 
@@ -92,10 +94,11 @@ def _incomplete_block(report: TraceabilityReport) -> list[str]:
 
     for category in _ADVISORY_CATEGORIES:
         findings = grouped.get(category, [])
+        category_value = _value(category.value, "traceability.category")
         if not findings:
-            block.append(f"- {category.value}: no advisory.")
+            block.append(f"- {category_value}: no advisory.")
             continue
-        block.append(f"### {category.value}")
+        block.append(f"### {category_value}")
         block.extend(_advisory_bullet(finding) for finding in findings)
     return block
 
@@ -110,6 +113,12 @@ def render_traceability_document(
     generated: datetime,
 ) -> str:
     """Render one traceability document from an existing report."""
+    error_count = _value(str(len(report.errors)), "report.error_count")
+    advisory_count = _value(str(len(report.advisories)), "report.advisory_count")
+    evidence_available = _value(
+        "yes" if report.evidence_available else "no",
+        "report.evidence_available",
+    )
     blocks = [
         ["# Traceability"],
         ["**Generated file.** Editing it changes nothing."],
@@ -117,8 +126,8 @@ def render_traceability_document(
             f"generated: {_value(generated.isoformat(), 'generated')}",
             "- Scope: recorded records, relationships and observations only.",
             "- An empty result does not prove completeness.",
-            f"- Structural errors: {len(report.errors)}; advisories: {len(report.advisories)}.",
-            f"- Evidence observations available: {'yes' if report.evidence_available else 'no'}.",
+            f"- Structural errors: {error_count}; advisories: {advisory_count}.",
+            f"- Evidence observations available: {evidence_available}.",
         ],
         _broken_block(report),
         _incomplete_block(report),
