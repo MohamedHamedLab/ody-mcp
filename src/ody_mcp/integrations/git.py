@@ -275,6 +275,32 @@ def resolve_commit(root: str | Path, revision: str) -> str:
     return _decode(completed.stdout).strip()
 
 
+def symbolic_ref_name(root: str | Path, revision: str) -> str | None:
+    """Return the ref name a revision expression names, or None for an object name.
+
+    ``HEAD``, a branch, a tag and a fully qualified ref report their symbolic
+    name. A raw or abbreviated object name reports nothing, so this returns
+    ``None``. An expression that does not resolve also returns ``None`` rather
+    than raising, because the caller is asking a classification question.
+    """
+    _require_revision(revision)
+    completed = _run(
+        root,
+        (
+            "rev-parse",
+            "--symbolic-full-name",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            revision,
+        ),
+        subcommand="rev-parse",
+    )
+    if completed.returncode != 0:
+        return None
+    return _decode(completed.stdout).strip() or None
+
+
 def commit_exists(root: str | Path, commit: str) -> bool:
     """Return whether ``commit`` resolves to an object in this repository."""
     try:

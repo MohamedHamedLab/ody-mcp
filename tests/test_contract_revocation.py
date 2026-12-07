@@ -609,7 +609,7 @@ def test_no_mcp_tool_revokes_or_supersedes_a_contract_revision(project_store):
 
     names = anyio.run(inventory)
 
-    assert len(names) == 27
+    assert len(names) == 29
     assert not any("revoke" in name for name in names)
     assert not any("supersede" in name for name in names)
 
@@ -797,4 +797,4 @@ def test_list_shape_and_tool_count_are_unchanged(project_store, pending):
         async with Client(build_server(project_store)) as client:
             return [tool.name for tool in (await client.list_tools()).tools]
 
-    assert len(anyio.run(inventory)) == 27
+    assert len(anyio.run(inventory)) == 29

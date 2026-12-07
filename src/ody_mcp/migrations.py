@@ -3,7 +3,7 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 15
+CURRENT_SCHEMA_VERSION = 16
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -555,6 +555,29 @@ def migrate_v14_to_v15(connection: sqlite3.Connection) -> None:
     """)
 
 
+def migrate_v15_to_v16(connection: sqlite3.Connection) -> None:
+    # An implementation candidate names one immutable commit under one exact
+    # contract revision. Registration is append-only: the row stores the scope
+    # verdict computed at that commit and is never updated or deleted. Nothing
+    # is backfilled, because no candidate existed before this schema existed.
+    connection.execute("""
+        CREATE TABLE implementation_candidates (
+            id TEXT PRIMARY KEY NOT NULL,
+            contract_id TEXT NOT NULL,
+            contract_revision INTEGER NOT NULL CHECK (contract_revision >= 1),
+            baseline_commit TEXT NOT NULL,
+            candidate_commit TEXT NOT NULL,
+            scope_verdict TEXT NOT NULL CHECK (scope_verdict IN ('clean','violations','unchecked')),
+            scope_summary TEXT NOT NULL CHECK (json_valid(scope_summary)),
+            created_at TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            digest TEXT NOT NULL CHECK (length(digest) = 64),
+            UNIQUE (contract_id, contract_revision, candidate_commit),
+            FOREIGN KEY (contract_id) REFERENCES implementation_contracts(id) ON DELETE RESTRICT
+        )
+    """)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -570,6 +593,7 @@ MIGRATIONS = {
     12: migrate_v12_to_v13,
     13: migrate_v13_to_v14,
     14: migrate_v14_to_v15,
+    15: migrate_v15_to_v16,
 }
 
 
