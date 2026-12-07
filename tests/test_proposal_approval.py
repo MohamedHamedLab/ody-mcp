@@ -27,6 +27,7 @@ from ody_mcp.domain.knowledge import (
     Requirement,
     RequirementKind,
     UserStory,
+    classify_criterion_changes,
 )
 from ody_mcp.domain.proposals import (
     AddRelationship,
@@ -1724,6 +1725,48 @@ def test_preview_renders_behavior_criteria_added_removed_and_changed(
         "Added criterion text.",
     ):
         assert text in output
+
+
+def test_preview_criterion_changes_agree_with_the_shared_classifier(
+    project_store,
+    knowledge,
+    proposal_store,
+):
+    kept = AcceptanceCriterion(id=uuid4(), statement="Kept criterion text.")
+    removed = AcceptanceCriterion(id=uuid4(), statement="Removed criterion text.")
+    modified = AcceptanceCriterion(id=uuid4(), statement="Old modified text.")
+    base = behavior(criteria=(kept, removed, modified))
+    knowledge.append_revision(base, expected_revision=0)
+
+    updated_modified = AcceptanceCriterion(
+        id=modified.id,
+        statement="New modified text.",
+    )
+    added = AcceptanceCriterion(id=uuid4(), statement="Added criterion text.")
+    proposed = revise(
+        base,
+        revision=2,
+        acceptance_criteria=(kept, updated_modified, added),
+    )
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (ReviseRecord(expected_revision=1, record=proposed),),
+        ),
+    )
+
+    preview = preview_proposal(project_store, revision.proposal_id, 1)
+    changes = preview.record_revisions[0].criterion_changes
+    classified = classify_criterion_changes(base, proposed)
+
+    def identity(items):
+        return [(item.criterion_id, item.before, item.after) for item in items]
+
+    assert identity(changes.added) == identity(classified.added)
+    assert identity(changes.removed) == identity(classified.removed)
+    assert identity(changes.changed) == identity(classified.meaning_changed)
 
 
 def test_preview_renders_a_decision_question_options_selection_and_rationale(

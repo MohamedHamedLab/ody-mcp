@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..domain.knowledge import Behavior, KnowledgeRecord, RecordKind
+from ..domain.knowledge import Behavior, KnowledgeRecord, RecordKind, classify_criterion_changes
 from ..domain.proposals import (
     AddRelationship,
     Approval,
@@ -258,43 +258,28 @@ def _criterion_changes(
     current: KnowledgeRecord | None,
     proposed: KnowledgeRecord,
 ) -> PreviewCriterionChanges:
-    before = (
-        {criterion.id: criterion.statement for criterion in current.acceptance_criteria}
-        if isinstance(current, Behavior)
-        else {}
-    )
-    after = (
-        {criterion.id: criterion.statement for criterion in proposed.acceptance_criteria}
-        if isinstance(proposed, Behavior)
-        else {}
+    if not isinstance(proposed, Behavior):
+        return PreviewCriterionChanges()
+
+    classified = classify_criterion_changes(
+        current if isinstance(current, Behavior) else None,
+        proposed,
     )
 
+    def preview(changes) -> tuple[PreviewCriterionChange, ...]:
+        return tuple(
+            PreviewCriterionChange(
+                criterion_id=change.criterion_id,
+                before=change.before,
+                after=change.after,
+            )
+            for change in changes
+        )
+
     return PreviewCriterionChanges(
-        added=tuple(
-            PreviewCriterionChange(
-                criterion_id=criterion_id,
-                after=after[criterion_id],
-            )
-            for criterion_id in after
-            if criterion_id not in before
-        ),
-        removed=tuple(
-            PreviewCriterionChange(
-                criterion_id=criterion_id,
-                before=before[criterion_id],
-            )
-            for criterion_id in before
-            if criterion_id not in after
-        ),
-        changed=tuple(
-            PreviewCriterionChange(
-                criterion_id=criterion_id,
-                before=before[criterion_id],
-                after=after[criterion_id],
-            )
-            for criterion_id in after
-            if criterion_id in before and before[criterion_id] != after[criterion_id]
-        ),
+        added=preview(classified.added),
+        removed=preview(classified.removed),
+        changed=preview(classified.meaning_changed),
     )
 
 
