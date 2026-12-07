@@ -23,6 +23,7 @@ import re
 import sys
 import traceback
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import get_args
 from uuid import UUID
@@ -61,6 +62,7 @@ from .application.implementation_checkpoint_approval import (
     CheckpointApprovalPreview,
     approve_implementation_checkpoint,
     preview_checkpoint_approval,
+    withdraw_implementation_checkpoint,
 )
 from .application.implementation_checkpoints import ImplementationCheckpointArgumentError
 from .application.implementation_contract_authorization import (
@@ -87,6 +89,7 @@ from .application.proposal_document import (
 )
 from .application.story_graph import get_story_graph
 from .application.traceability_document import render_traceability_document_for
+from .board import DEFAULT_BOARD_PORT, BoardError, run_board, serve_board_in_background
 from .domain.checkpoints import ImplementationPlan
 from .domain.evidence import SourceCommit
 from .domain.implementation import (
@@ -149,9 +152,39 @@ def _build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--project", type=Path, required=True)
     serve_parser.add_argument("--state", type=Path, required=True)
     serve_parser.add_argument("--profile", choices=PROFILE_NAMES, default="full")
+    serve_parser.add_argument(
+        "--board", action="store_true", help="Serve the local read-only board alongside MCP."
+    )
+    serve_parser.add_argument(
+        "--board-port",
+        type=int,
+        default=DEFAULT_BOARD_PORT,
+        help=f"Port for --board, or 0 for a free port (default {DEFAULT_BOARD_PORT}).",
+    )
 
     status_parser = commands.add_parser("status")
     status_parser.add_argument("--state", type=Path, required=True)
+
+    board_parser = commands.add_parser(
+        "board",
+        help="Open the local, read-only engineering board.",
+        description=(
+            "View milestones, proposals, approvals, story relationships and implementation "
+            "checkpoints in your browser. Run inside your project to use its OpenCode state, "
+            "or pass --state for any initialized Ody project. Press Ctrl+C to stop."
+        ),
+    )
+    board_parser.add_argument("--project", type=Path, help="Use this project's OpenCode config.")
+    board_parser.add_argument("--state", type=Path, help="Open this Ody database directly.")
+    board_parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_BOARD_PORT,
+        help=f"Local port, or 0 for a free port (default {DEFAULT_BOARD_PORT}).",
+    )
+    board_parser.add_argument(
+        "--no-open", action="store_true", help="Print the link without opening your browser."
+    )
 
     handoff_parser = commands.add_parser(
         "handoff",
@@ -462,6 +495,14 @@ def _build_parser() -> argparse.ArgumentParser:
             "getpass.getuser(). The name is unverified local input."
         ),
     )
+
+    withdraw_checkpoint_parser = commands.add_parser(
+        "withdraw-checkpoint",
+        help="Interactively withdraw a proposed checkpoint and preserve its history.",
+    )
+    withdraw_checkpoint_parser.add_argument("--state", type=Path, required=True)
+    withdraw_checkpoint_parser.add_argument("--checkpoint", type=UUID, required=True)
+    withdraw_checkpoint_parser.add_argument("--reason", required=True)
 
     accept_implementation_parser = commands.add_parser(
         "accept-implementation",
@@ -1413,6 +1454,8 @@ def _render_checkpoint_approval(preview: CheckpointApprovalPreview) -> None:
     print(f"Title: {preview.title}")
     print(f"Objective: {preview.objective}")
     print(f"Status: {preview.status}")
+    if preview.baseline_commit is not None:
+        print(f"Checkpoint baseline: {preview.baseline_commit}")
 
     if preview.plan is None:
         print("Plan: not decodable")
@@ -1626,6 +1669,30 @@ def _run_checkpoint_approval(
     print(f"Approved at: {approved_at}")
 
 
+def _run_checkpoint_withdrawal(
+    parser: argparse.ArgumentParser, store: ProjectStore, args: argparse.Namespace
+) -> None:
+    _require_interactive_terminal()
+    preview = preview_checkpoint_approval(store, args.checkpoint)
+    reason = args.reason.strip()
+    if preview.status != "proposed" or preview.plan_digest is None or not reason:
+        parser.exit(1, "Withdrawal requires a proposed checkpoint, a plan, and a reason.\n")
+
+    owner = _resolve_approver(None)
+    print(f"Checkpoint: {preview.checkpoint_id}")
+    print(f"Title: {preview.title}")
+    print(f"Plan digest: {preview.plan_digest}")
+    print(f"Withdrawal reason: {reason}")
+    if not _confirm(f"Withdraw checkpoint {preview.checkpoint_id} as {owner}? [y/N]: "):
+        print("Checkpoint withdrawal cancelled. Nothing was changed.")
+        return
+
+    outcome = withdraw_implementation_checkpoint(
+        store, preview.checkpoint_id, owner, reason, expected_plan_digest=preview.plan_digest
+    )
+    print(f"Checkpoint {outcome.id} is {outcome.status}. Its history was preserved.")
+
+
 def _render_implementation_acceptance(
     preview: AcceptancePreview,
     *,
@@ -1679,12 +1746,26 @@ def _render_implementation_acceptance(
             f"{finding.description}"
         )
 
-    print("Accepted risks:")
+    print("Previously waived during review:")
+    prior_waivers = [
+        finding
+        for finding in preview.findings
+        if finding.blocking and finding.status == "accepted_risk"
+    ]
+    if not prior_waivers:
+        print("- None.")
+    for finding in prior_waivers:
+        print(f"- {finding.id}: {finding.description}")
+        print(f"  Waived by: {finding.closed_by}")
+        print(f"  Reason: {finding.accepted_risk_reason}")
+        print(f"  Scope: {finding.accepted_risk_scope}")
+        print(f"  Review by: {finding.accepted_risk_until or 'unspecified'}")
+
+    print("Risks selected by the owner for this acceptance:")
     if not preview.accepted_risks:
         print("- None.")
     for finding in preview.accepted_risks:
         print(f"- {finding.id}: {finding.description}")
-        print(f"  Reason for accepting: {finding.description}")
 
     print("Readiness:")
     print(f"- Eligible after waiver: {'yes' if preview.eligible else 'no'}")
@@ -1721,6 +1802,7 @@ def _run_implementation_acceptance(
             store,
             args.candidate,
             tuple(args.accept_risk),
+            checkpoint_id=args.checkpoint,
         )
     except (ImplementationAcceptanceArgumentError, ImplementationContractError) as error:
         parser.exit(1, f"{error}\nNothing was changed.\n")
@@ -1832,9 +1914,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    store = ProjectStore(args.state)
-
     try:
+        if args.command == "board":
+            run_board(
+                project=args.project,
+                state=args.state,
+                port=args.port,
+                open_browser=not args.no_open,
+            )
+            return
+
+        store = ProjectStore(args.state)
         if args.command == "authorize-implementation":
             _validate_implementation_authorization_arguments(parser, args)
 
@@ -1908,7 +1998,13 @@ def main(argv: Sequence[str] | None = None) -> None:
                 raise ProjectMismatchError("Database belongs to a different project.")
 
             server = build_server(serve_store, profile=args.profile)
-            server.run(transport="stdio")
+            board_context = (
+                serve_board_in_background(project_root, serve_store.database_path, args.board_port)
+                if args.board
+                else nullcontext()
+            )
+            with board_context:
+                server.run(transport="stdio")
 
         elif args.command == "approve":
             _run_approval(parser, store, args)
@@ -1916,8 +2012,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         elif args.command == "approve-checkpoint":
             _run_checkpoint_approval(parser, store, args)
 
+        elif args.command == "withdraw-checkpoint":
+            _run_checkpoint_withdrawal(parser, store, args)
+
         elif args.command == "revoke-implementation":
             _run_contract_revision_revocation(parser, store, args)
+
+    except BoardError as error:
+        parser.exit(1, f"Ody board: {error}\n")
 
     # CLI boundary: every failure reaching this point is mapped or sanitized.
     except Exception as error:

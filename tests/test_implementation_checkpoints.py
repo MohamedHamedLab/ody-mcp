@@ -568,9 +568,7 @@ def test_plan_text_rejects_control_characters_at_plan_creation(
     assert _checkpoint_rows(project_store) == []
 
 
-def test_a_named_check_round_trips_and_the_schema_stays_nineteen(
-    project_store, applied, repository
-):
+def test_a_named_check_round_trips_without_changing_the_schema(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     base = plan(contract)
     named = base.checks[0].model_copy(update={"name": "Preserves provenance"})
@@ -583,7 +581,7 @@ def test_a_named_check_round_trips_and_the_schema_stays_nineteen(
 
     checkpoint = _start(project_store, contract, plan_value=submitted)
 
-    assert CURRENT_SCHEMA_VERSION == 20
+    assert CURRENT_SCHEMA_VERSION == 21
     stored = get_implementation_checkpoint(project_store, checkpoint.id).checkpoint
     assert stored.plan == submitted
     assert stored.plan.checks[0].name == "Preserves provenance"
@@ -597,7 +595,7 @@ def test_a_named_check_round_trips_and_the_schema_stays_nineteen(
         version = connection.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()[0]
-    assert version == 20
+    assert version == CURRENT_SCHEMA_VERSION
     assert schema_after == schema_before
 
 
@@ -1256,18 +1254,18 @@ def test_no_deletion_path_exists_and_foreign_keys_restrict(project_store, applie
 # Schema -----------------------------------------------------------------------
 
 
-def test_fresh_database_is_schema_nineteen_with_both_checkpoint_tables(tmp_path):
+def test_fresh_database_uses_current_schema_with_both_checkpoint_tables(tmp_path):
     repository = tmp_path / "repository"
     repository.mkdir()
     store = ProjectStore(tmp_path / "fresh.sqlite3")
     store.initialize(repository, "Fresh Project")
 
     with sqlite3.connect(store.database_path) as connection:
-        assert CURRENT_SCHEMA_VERSION == 20
+        assert CURRENT_SCHEMA_VERSION == 21
         version = connection.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()[0]
-        assert version == 20
+        assert version == CURRENT_SCHEMA_VERSION
 
         checkpoints = {
             row[1]: row
@@ -1284,6 +1282,7 @@ def test_fresh_database_is_schema_nineteen_with_both_checkpoint_tables(tmp_path)
             "approved_by",
             "approved_at",
             "candidate_id",
+            "baseline_commit",
             "created_at",
             "created_by",
             "updated_at",
@@ -1408,14 +1407,14 @@ def test_migration_from_simulated_sixteen_adds_tables_and_keeps_the_graph(tmp_pa
         connection.execute("DROP TABLE implementation_checkpoints")
         connection.execute("UPDATE metadata SET value = 16 WHERE key = 'schema_version'")
 
-    assert store.migrate_schema() == 20
+    assert store.migrate_schema() == 21
 
     with sqlite3.connect(store.database_path) as connection:
         assert (
             connection.execute(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             ).fetchone()[0]
-            == 20
+            == CURRENT_SCHEMA_VERSION
         )
         tables = {
             row[0]
@@ -1433,7 +1432,7 @@ def test_migration_from_simulated_sixteen_adds_tables_and_keeps_the_graph(tmp_pa
         }
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 20
+    assert store.migrate_schema() == 21
     assert store.get_summary().graph_revision == before_graph
 
     with store.connect(require_schema=True) as connection:

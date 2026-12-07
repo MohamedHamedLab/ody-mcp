@@ -40,7 +40,7 @@ research, evidence assessment, proposal authoring, implementation, verification,
 impact analysis, independent challenge and code review.
 
 Phase 6 built the MCP foundation: a local stdio server with 42 tools, five
-launch profiles, schema 20, read-only operation and a handoff bundle for a fresh
+launch profiles, schema 21, read-only operation and a handoff bundle for a fresh
 session.
 
 Phase 7 built engineering knowledge: revisioned requirements, stories,

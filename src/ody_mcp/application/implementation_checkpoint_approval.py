@@ -23,13 +23,18 @@ from ..domain.checkpoints import (
     plan_digest,
 )
 from ..domain.implementation import ImplementationContract
-from ..implementation_store import ImplementationContractError, load_contract
-from ..store import ProjectStore
+from ..implementation_store import ImplementationContractError
+from ..store import ProjectStore, require_schema_version
 from .implementation_checkpoints import (
+    WITHDRAWAL_SCHEMA,
     ImplementationCheckpointArgumentError,
+    _append_event,
     _checkpoint_from_row,
+    _require_nonempty,
     _require_schema,
     _select_checkpoint,
+    _update_status,
+    load_current_checkpoint_contract,
     validate_plan_for_scope,
 )
 
@@ -51,6 +56,7 @@ class CheckpointApprovalPreview(BaseModel):
     plan_digest: str | None = None
     contract_id: UUID
     contract_revision: int
+    baseline_commit: str | None = None
     contract: ImplementationContract | None = None
     contract_error: str | None = None
 
@@ -84,8 +90,14 @@ def preview_checkpoint_approval(
         contract = None
         contract_error = None
         try:
-            contract = load_contract(connection, UUID(row["contract_id"]), row["contract_revision"])
-        except ImplementationContractError as error:
+            contract = load_current_checkpoint_contract(
+                connection, UUID(row["contract_id"]), row["contract_revision"]
+            )
+            if plan is not None and row["status"] == "proposed":
+                validate_plan_for_scope(
+                    plan, contract.scope, contract_revision=row["contract_revision"]
+                )
+        except (ImplementationCheckpointArgumentError, ImplementationContractError) as error:
             contract_error = str(error)
 
         return CheckpointApprovalPreview(
@@ -97,6 +109,7 @@ def preview_checkpoint_approval(
             plan_digest=digest,
             contract_id=UUID(row["contract_id"]),
             contract_revision=row["contract_revision"],
+            baseline_commit=row["baseline_commit"],
             contract=contract,
             contract_error=contract_error,
         )
@@ -164,7 +177,7 @@ def approve_implementation_checkpoint(
                 "it cannot be approved."
             )
 
-        contract = load_contract(
+        contract = load_current_checkpoint_contract(
             connection,
             UUID(row["contract_id"]),
             row["contract_revision"],
@@ -208,3 +221,37 @@ def approve_implementation_checkpoint(
             checkpoint=_checkpoint_from_row(_select_checkpoint(connection, checkpoint_id)),
             newly_approved=True,
         )
+
+
+def withdraw_implementation_checkpoint(
+    store: ProjectStore,
+    checkpoint_id: UUID,
+    withdrawn_by: str,
+    reason: str,
+    *,
+    expected_plan_digest: str,
+) -> ImplementationCheckpoint:
+    """Let the owner retire one unapproved plan while keeping its history."""
+    owner = _require_nonempty(withdrawn_by, "withdrawing owner")
+    reason = _require_nonempty(reason, "withdrawal reason")
+
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        require_schema_version(
+            connection, feature="Checkpoint withdrawal", minimum=WITHDRAWAL_SCHEMA
+        )
+        row = _select_checkpoint(connection, checkpoint_id)
+        if row["status"] != "proposed":
+            raise ImplementationCheckpointArgumentError(
+                f"Checkpoint {checkpoint_id} is {row['status']!r}; only proposed "
+                "checkpoints can be withdrawn."
+            )
+        plan = _decode_plan(row)
+        if plan is None or plan_digest(plan) != expected_plan_digest:
+            raise CheckpointApprovalMismatchError(
+                f"Checkpoint {checkpoint_id} no longer matches the previewed plan."
+            )
+        now = datetime.now(UTC).isoformat()
+        _append_event(connection, checkpoint_id, "withdrawn", reason, owner, now)
+        _update_status(connection, checkpoint_id, "withdrawn", now)
+        return _checkpoint_from_row(_select_checkpoint(connection, checkpoint_id))

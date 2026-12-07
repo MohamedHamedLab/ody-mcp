@@ -184,11 +184,16 @@ def _findings_block(preview: AcceptancePreview) -> list[str]:
             status = _value(finding.status, "finding.status")
             description = " ".join(finding.description.replace("\t", " ").splitlines())
             prefix = f"- {severity}, {blocking}, {status}: "
-            block.append(
-                prefix
-                + _fit(prefix, description, "", "finding.description")
-                + f" ({_value(str(finding.id), 'finding.id')})"
-            )
+            suffix = f" ({_value(str(finding.id), 'finding.id')})"
+            block.append(prefix + _fit(prefix, description, suffix, "finding.description") + suffix)
+            if finding.blocking and finding.status == "accepted_risk":
+                prefix = "  - Previously waived during review: "
+                waiver = (
+                    f"{finding.closed_by}. Reason: {finding.accepted_risk_reason}. "
+                    f"Scope: {finding.accepted_risk_scope}."
+                )
+                value = " ".join(waiver.replace("\t", " ").splitlines())
+                block.append(prefix + _fit(prefix, value, "", "finding.waiver"))
 
     if preview.existing is not None and preview.existing.accepted_risk_finding_ids:
         recorded = ", ".join(str(item) for item in preview.existing.accepted_risk_finding_ids)

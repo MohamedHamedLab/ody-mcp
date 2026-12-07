@@ -439,18 +439,18 @@ def test_summary_is_bounded_to_two_hundred_paths(project_store, applied, reposit
 # Schema -----------------------------------------------------------------------
 
 
-def test_fresh_database_is_schema_sixteen_with_the_candidate_table(tmp_path):
+def test_fresh_database_uses_current_schema_with_the_candidate_table(tmp_path):
     repository = tmp_path / "repository"
     repository.mkdir()
     store = ProjectStore(tmp_path / "fresh.sqlite3")
     store.initialize(repository, "Fresh Project")
 
     with sqlite3.connect(store.database_path) as connection:
-        assert CURRENT_SCHEMA_VERSION == 20
+        assert CURRENT_SCHEMA_VERSION == 21
         version = connection.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()[0]
-        assert version == 20
+        assert version == CURRENT_SCHEMA_VERSION
         columns = {
             row[1]: row
             for row in connection.execute("PRAGMA table_info(implementation_candidates)")
@@ -497,14 +497,14 @@ def test_migration_from_simulated_fifteen_recreates_the_table_without_moving_the
         connection.execute("DROP TABLE implementation_candidates")
         connection.execute("UPDATE metadata SET value = 15 WHERE key = 'schema_version'")
 
-    assert store.migrate_schema() == 20
+    assert store.migrate_schema() == 21
 
     with sqlite3.connect(store.database_path) as connection:
         assert (
             connection.execute(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             ).fetchone()[0]
-            == 20
+            == CURRENT_SCHEMA_VERSION
         )
         tables = {
             row[0]

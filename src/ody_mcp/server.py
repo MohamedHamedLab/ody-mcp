@@ -842,12 +842,10 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
     ) -> ImplementationCheckpoint:
         """Start a proposed checkpoint carrying a plan for the owner to approve.
 
-        The revision must be authorized, not revoked or superseded, and must
-        have a captured repository baseline. A behavior_implementation plan
-        must name at least one file, one check and only acceptance criteria in
-        scope. Only one checkpoint per contract revision may be non-terminal at
-        a time. The checkpoint starts proposed; an agent cannot open it, move it
-        or record events until the owner approves it in the CLI.
+        The contract revision must be current and authorized with a captured
+        baseline. The plan's files and criteria must fit that scope. One
+        checkpoint per revision may be non-terminal. Use the owner CLI to
+        approve or withdraw a proposed checkpoint.
         """
         return start_checkpoint(store, contract_id, revision, title, objective, created_by, plan)
 
@@ -863,8 +861,8 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
         kind is progress, blocker, blocker_resolved, verification_recorded or
         note. Events are append-only: no public operation edits or deletes one,
         and sequence numbers are assigned by the server from 1. A proposed
-        checkpoint accepts no events until the owner approves it; a completed
-        checkpoint accepts no further events. Completion is not acceptance.
+        checkpoint accepts no agent events until the owner approves it.
+        Completed and withdrawn checkpoints accept no further agent events.
         """
         return record_checkpoint_update(store, checkpoint_id, kind, body, created_by)
 
@@ -876,10 +874,10 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
     ) -> ImplementationCheckpointDetail:
         """Attach a candidate that belongs to the checkpoint's contract revision.
 
-        The candidate must belong to the same contract and contract revision;
-        otherwise the mismatch is refused. A valid attachment moves an
-        in_progress checkpoint to candidate_ready and appends one
-        candidate_attached event. There is no body parameter.
+        The candidate must have clean contract scope under the same contract
+        revision. Its changed paths since the checkpoint baseline must be in
+        the approved plan. A valid attachment moves in_progress to
+        candidate_ready and appends one candidate_attached event.
         """
         return attach_candidate_to_checkpoint(store, checkpoint_id, candidate_id, created_by)
 

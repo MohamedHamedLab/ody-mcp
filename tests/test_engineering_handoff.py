@@ -262,7 +262,7 @@ def test_full_lifecycle_populates_every_section(project_store, lifecycle):
 
     assert handoff.project.name == "Handoff Project"
     assert handoff.project.graph_revision >= 1
-    assert handoff.project.schema_version == 20
+    assert handoff.project.schema_version == 21
     assert handoff.project.schema_status == "current"
     assert handoff.project.ody_version
 
@@ -328,7 +328,9 @@ def test_full_lifecycle_populates_every_section(project_store, lifecycle):
     assert handoff.blockers.blockers == ()
     assert handoff.blockers.statement
 
-    assert _action(handoff, "request_owner_acceptance").available is True
+    action = _action(handoff, "request_owner_acceptance")
+    assert action.available is False
+    assert "No review is recorded" in action.reason
 
 
 def test_verification_matches_the_contract_report(project_store, lifecycle):

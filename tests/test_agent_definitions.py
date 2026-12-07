@@ -101,9 +101,7 @@ def test_agent_tool_mentions_are_registered(project_store):
         for name in sorted(_mentions(text)):
             if name not in registered:
                 unknown.append(f"{path.name}: {name}")
-    assert unknown == [], (
-        "Agents reference tools that are not registered: " + ", ".join(unknown)
-    )
+    assert unknown == [], "Agents reference tools that are not registered: " + ", ".join(unknown)
 
 
 def test_each_agent_declares_one_operating_profile():
@@ -168,9 +166,7 @@ def test_agent_skill_references_exist():
             if reference not in skill_names:
                 failures.append(f"{path.name}: {reference}")
 
-    assert failures == [], (
-        "Agent files reference skills that do not exist: " + ", ".join(failures)
-    )
+    assert failures == [], "Agent files reference skills that do not exist: " + ", ".join(failures)
 
 
 def test_skill_files_reference_registered_tools(project_store):
@@ -182,7 +178,6 @@ def test_skill_files_reference_registered_tools(project_store):
             if name not in registered:
                 unknown.append(f"{path.name}: {name}")
 
-    assert unknown == [], (
-        "Skill files reference tools that are not registered: "
-        + ", ".join(unknown)
+    assert unknown == [], "Skill files reference tools that are not registered: " + ", ".join(
+        unknown
     )

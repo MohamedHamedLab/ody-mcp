@@ -3,7 +3,7 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 20
+CURRENT_SCHEMA_VERSION = 21
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 # Before schema 18 a checkpoint had no plan and no owner approval. The upgrade
@@ -897,6 +897,55 @@ def migrate_v19_to_v20(connection: sqlite3.Connection) -> None:
     """)
 
 
+def migrate_v20_to_v21(connection: sqlite3.Connection) -> None:
+    # Rebuild the checkpoint CHECK constraints and their two dependent tables.
+    # Keep the original column order, row contents, and foreign keys, including
+    # the references held by historical acceptance records.
+    columns = connection.execute("PRAGMA table_info(implementation_checkpoints)").fetchall()
+    if any(row[1] == "baseline_commit" for row in columns):
+        return
+
+    changes = {
+        "implementation_checkpoints": ("'completed'", "'completed', 'withdrawn'"),
+        "implementation_checkpoint_events": ("'note'", "'note', 'withdrawn'"),
+        "implementation_acceptances": None,
+    }
+    schemas = {}
+    for table, replacement in changes.items():
+        (sql,) = connection.execute(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()
+        if replacement is not None:
+            previous, expanded = replacement
+            if sql.count(previous) != 1:
+                raise MigrationError(f"Unexpected checkpoint constraint in {table}.")
+            sql = sql.replace(previous, expanded)
+        schemas[table] = sql
+        connection.execute(f"CREATE TEMP TABLE {table}_v20_rows AS SELECT * FROM {table}")
+
+    objects = connection.execute(
+        """
+        SELECT sql FROM sqlite_schema
+        WHERE type IN ('index', 'trigger') AND sql IS NOT NULL
+          AND tbl_name IN ('implementation_checkpoints', 'implementation_checkpoint_events',
+                           'implementation_acceptances')
+        ORDER BY type, name
+        """
+    ).fetchall()
+    for table in reversed(changes):
+        connection.execute(f"DROP TABLE {table}")
+    for table, sql in schemas.items():
+        connection.execute(sql)
+        connection.execute(f"INSERT INTO {table} SELECT * FROM {table}_v20_rows")
+        connection.execute(f"DROP TABLE {table}_v20_rows")
+    for (sql,) in objects:
+        connection.execute(sql)
+
+    # Legacy plans retain an unknown checkpoint-specific baseline. The
+    # contract baseline remains available as a conservative fallback.
+    connection.execute("ALTER TABLE implementation_checkpoints ADD COLUMN baseline_commit TEXT")
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -917,6 +966,7 @@ MIGRATIONS = {
     17: migrate_v17_to_v18,
     18: migrate_v18_to_v19,
     19: migrate_v19_to_v20,
+    20: migrate_v20_to_v21,
 }
 
 

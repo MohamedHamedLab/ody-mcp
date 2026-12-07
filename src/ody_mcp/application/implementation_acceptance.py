@@ -52,6 +52,11 @@ from .acceptance import (
     _load_candidate,
     readiness_for_connection,
 )
+from .implementation_checkpoints import (
+    ImplementationCheckpointArgumentError,
+    _select_checkpoint,
+    validate_candidate_for_checkpoint,
+)
 from .implementation_reviews import load_findings_for_candidate
 from .verification_status import record_progress
 
@@ -475,18 +480,10 @@ def _validated_checkpoint(
 ) -> UUID | None:
     if checkpoint_id is None:
         return None
-    row = connection.execute(
-        """
-        SELECT contract_id, contract_revision
-        FROM implementation_checkpoints
-        WHERE id = ?
-        """,
-        (str(checkpoint_id),),
-    ).fetchone()
-    if row is None:
-        raise ImplementationAcceptanceArgumentError(
-            f"Implementation checkpoint not found: {checkpoint_id}"
-        )
+    try:
+        row = _select_checkpoint(connection, checkpoint_id)
+    except ImplementationCheckpointArgumentError as error:
+        raise ImplementationAcceptanceArgumentError(str(error)) from error
     if (
         row["contract_id"] != str(candidate.contract_id)
         or row["contract_revision"] != candidate.contract_revision
@@ -495,6 +492,21 @@ def _validated_checkpoint(
             f"Implementation checkpoint {checkpoint_id} belongs to another contract "
             "revision and cannot be accepted with this candidate."
         )
+    if row["approved_by"] is None or row["approved_at"] is None:
+        raise ImplementationAcceptanceArgumentError(
+            f"Checkpoint {checkpoint_id} has no recorded owner approval."
+        )
+    if row["status"] not in ("candidate_ready", "completed") or row["candidate_id"] != str(
+        candidate.id
+    ):
+        raise ImplementationAcceptanceArgumentError(
+            f"Checkpoint {checkpoint_id} does not have candidate {candidate.id} "
+            "attached for review."
+        )
+    try:
+        validate_candidate_for_checkpoint(connection, row, candidate.candidate_commit)
+    except ImplementationScopeArgumentError as error:
+        raise ImplementationAcceptanceArgumentError(str(error)) from error
     return checkpoint_id
 
 
@@ -502,6 +514,8 @@ def preview_implementation_acceptance(
     store: ProjectStore,
     candidate_id: UUID,
     accepted_risk_finding_ids: tuple[UUID, ...] = (),
+    *,
+    checkpoint_id: UUID | None = None,
 ) -> AcceptancePreview:
     """Build a read-only acceptance preview for one candidate."""
     requested = tuple(accepted_risk_finding_ids or ())
@@ -510,7 +524,7 @@ def preview_implementation_acceptance(
         connection.execute("BEGIN")
         _require_schema(connection)
         candidate = _load_candidate(connection, candidate_id)
-        checkpoint_id = _validated_checkpoint(connection, candidate, None)
+        checkpoint_id = _validated_checkpoint(connection, candidate, checkpoint_id)
         facts = _compute_facts(connection, candidate_id, requested)
 
     return AcceptancePreview(
@@ -527,7 +541,11 @@ def preview_implementation_acceptance(
         eligible=facts.eligible,
         blocking_codes=facts.blocking_codes,
         existing=facts.existing,
-        noop=facts.noop,
+        noop=facts.noop
+        and (
+            checkpoint_id is None
+            or (facts.existing is not None and checkpoint_id == facts.existing.checkpoint_id)
+        ),
     )
 
 
@@ -632,6 +650,7 @@ def record_implementation_acceptance(
                 existing.pinned == facts.pinned
                 and existing.readiness_digest == facts.readiness_digest
                 and tuple(sorted(existing.accepted_risk_finding_ids, key=str)) == wanted
+                and (checkpoint is None or checkpoint == existing.checkpoint_id)
             ):
                 return AcceptanceRecordOutcome(acceptance=existing, newly_recorded=False)
             raise ImplementationAcceptanceConflictError(
