@@ -914,7 +914,7 @@ async def test_review_tools_are_registered_and_the_surface_is_forty_one(
         "get_implementation_review",
         "list_review_findings",
     } <= names
-    assert len(tools.tools) == 41
+    assert len(tools.tools) == 42
     assert fetched.structured_content["review"]["id"] == review_id
     assert finding_id in str(listed.structured_content)
 

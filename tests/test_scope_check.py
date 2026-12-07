@@ -838,7 +838,7 @@ async def test_scope_check_tool_is_registered_and_read_only(project_store, appli
         )
 
     names = {tool.name for tool in tools.tools}
-    assert len(tools.tools) == 41
+    assert len(tools.tools) == 42
     assert "check_implementation_scope" in names
     assert not result.is_error
     assert result.structured_content["verdict"] == "clean"

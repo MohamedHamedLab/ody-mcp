@@ -31,6 +31,7 @@ CAPABILITY_KEYS = {
     "implementation_candidates",
     "implementation_checkpoints",
     "implementation_reviews",
+    "acceptance_readiness",
     "engineering_handoff",
     "proposal_withdrawal",
     "unicode_search",
@@ -52,6 +53,7 @@ BACKED_CAPABILITIES = {
     "implementation_candidates",
     "implementation_checkpoints",
     "implementation_reviews",
+    "acceptance_readiness",
     "engineering_handoff",
     "proposal_withdrawal",
     "unicode_search",
@@ -266,6 +268,14 @@ def test_implementation_reviews_capability_requires_v19(store, database_path):
     assert store.get_summary().capabilities["implementation_reviews"] is True
 
 
+def test_acceptance_readiness_capability_requires_v19(store, database_path):
+    stamp_schema_version(database_path, 18)
+    assert store.get_summary().capabilities["acceptance_readiness"] is False
+
+    stamp_schema_version(database_path, 19)
+    assert store.get_summary().capabilities["acceptance_readiness"] is True
+
+
 def test_engineering_handoff_capability_requires_v17(store, database_path):
     stamp_schema_version(database_path, 16)
     assert store.get_summary().capabilities["engineering_handoff"] is False
@@ -283,7 +293,7 @@ async def test_tool_inventory_matches_registered_surface(store):
     inventory = result.structured_content["tool_inventory"]
 
     assert inventory == sorted(EXPECTED_TOOLS)
-    assert len(inventory) == 41
+    assert len(inventory) == 42
 
 
 @pytest.mark.anyio
@@ -326,7 +336,7 @@ async def test_summary_call_does_not_mutate_proposal_payloads_or_digests(store):
 
     assert after == before
     assert summary.structured_content["graph_revision"] == 0
-    assert len(summary.structured_content["tool_inventory"]) == 41
+    assert len(summary.structured_content["tool_inventory"]) == 42
 
     # A second read on the CLI/store path must also leave persisted bytes alone.
     assert store.get_summary().graph_revision == 0

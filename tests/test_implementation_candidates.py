@@ -547,7 +547,7 @@ async def test_candidate_tools_are_registered_and_read_only(project_store, appli
         )
 
     names = {tool.name for tool in tools.tools}
-    assert len(tools.tools) == 41
+    assert len(tools.tools) == 42
     assert {"register_implementation_candidate", "get_implementation_candidate"} <= names
     assert not fetched.is_error
     assert fetched.structured_content["candidate_commit"] == candidate_commit

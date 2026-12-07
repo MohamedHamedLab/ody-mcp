@@ -9,6 +9,12 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
+from .application.acceptance import (
+    AcceptanceReadiness,
+)
+from .application.acceptance import (
+    acceptance_readiness as read_acceptance_readiness,
+)
 from .application.engineering_handoff import (
     EngineeringHandoff,
 )
@@ -687,6 +693,11 @@ def build_server(store: ProjectStore) -> MCPServer:
         not as a refusal.
         """
         return read_implementation_candidate(store, candidate_id)
+
+    @_register_tool()
+    def get_acceptance_readiness(candidate_id: UUID) -> AcceptanceReadiness:
+        """Report whether a candidate has any known acceptance blocker."""
+        return read_acceptance_readiness(store, candidate_id)
 
     @_register_tool()
     def record_implementation_review(
