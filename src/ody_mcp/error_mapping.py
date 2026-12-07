@@ -1,5 +1,6 @@
 import sqlite3
 
+from .application.implementation_acceptance import ImplementationAcceptanceConflictError
 from .application.implementation_candidates import ImplementationCandidateConflictError
 from .application.proposal_approval import (
     ProposalApprovalError,
@@ -126,6 +127,7 @@ _MAPPINGS: tuple[tuple[type[BaseException], ErrorCode], ...] = (
         ErrorCode.AUTHORIZATION_REQUIRED,
     ),
     (AuthorizationRequiredError, ErrorCode.AUTHORIZATION_REQUIRED),
+    (ImplementationAcceptanceConflictError, ErrorCode.REQUEST_CONFLICT),
     (ImplementationScopeArgumentError, ErrorCode.INVALID_ARGUMENT),
     (SingleLineTextError, ErrorCode.INVALID_ARGUMENT),
     (ImplementationCandidateConflictError, ErrorCode.REQUEST_CONFLICT),

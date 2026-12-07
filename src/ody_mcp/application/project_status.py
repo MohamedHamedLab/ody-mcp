@@ -18,10 +18,6 @@ from .generated_markdown import (
     validate_generated_markdown,
 )
 
-_DRIFT_ABSENCE = (
-    "Drift detection: not implemented; Ody does not detect drift between recorded "
-    "knowledge and the repository."
-)
 _NOT_YET_IMPLEMENTED_CLOSE = "This document records no acceptance or approval."
 
 
@@ -146,13 +142,7 @@ def _next_block(handoff: EngineeringHandoff) -> list[str]:
 
 def _not_implemented_block(handoff: EngineeringHandoff) -> list[str]:
     block = ["## Not yet implemented"]
-    for statement, field in (
-        (handoff.acceptance.statement, "handoff.acceptance.statement"),
-        (_DRIFT_ABSENCE, "drift_absence"),
-        (_NOT_YET_IMPLEMENTED_CLOSE, "not_yet_implemented_close"),
-    ):
-        prefix = "- "
-        block.append(prefix + _fit(prefix, statement, "", field))
+    block.append("- " + _fit("- ", _NOT_YET_IMPLEMENTED_CLOSE, "", "not_yet_implemented_close"))
     return block
 
 

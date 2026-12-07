@@ -48,7 +48,7 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v19** with an empty engineering graph.
+`init` creates a new database at **schema v20** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Recording an
 implementation contract's execution scope requires v11; reading existing
@@ -104,7 +104,11 @@ graph revision, proposals and events are untouched. The v18 to v19 upgrade adds
 the `implementation_reviews` and `implementation_findings` tables. A review binds
 to one exact candidate; findings are append-only and move through a small
 lifecycle. Nothing is backfilled, because no review or finding existed before
-this schema existed, and the graph revision is untouched.
+this schema existed, and the graph revision is untouched. The v19 to v20 upgrade
+adds the `implementation_acceptances` table. An acceptance records the owner's
+judgement about one exact candidate, pins the facts it was given and binds to a
+digest. Nothing is backfilled, because no acceptance existed before this schema
+existed, and the graph revision is untouched.
 Run an explicit migration when upgrading an existing database:
 
 ```bash
@@ -377,6 +381,8 @@ for another focused change. [Verification guidance](.opencode/skills/verificatio
 | `approve-checkpoint` | Preview a proposed checkpoint and its plan, then approve it to start work. |
 | `authorize-implementation` | Authorize an exact implementation scope or one contract revision as the owner. |
 | `revoke-implementation` | Revoke one authorized contract revision with a recorded reason. |
+| `accept-implementation` | Preview one candidate and record the owner's acceptance after interactive confirmation. |
+| `acceptance-brief` | Render one candidate's acceptance preview as a digest-bound Markdown document. |
 
 Run `uv run ody-mcp --help` for the command list or use `--help` on a subcommand.
 
@@ -570,9 +576,9 @@ the `graph_revision`. The capability flags include `request_receipts`,
 `implementation_evidence`, `implementation_contracts`, `contract_revisions`,
 `contract_validation`, `contract_scope_check`, `implementation_candidates`,
 `implementation_checkpoints`, `implementation_reviews`, `acceptance_readiness`,
-`engineering_handoff`, `proposal_withdrawal`, `unicode_search`,
-`approval_preview`, `canonical_record_decoding`, `impact_prioritisation` and
-`public_error_vocabulary`.
+`implementation_acceptance`, `engineering_handoff`, `proposal_withdrawal`,
+`unicode_search`, `approval_preview`, `canonical_record_decoding`,
+`impact_prioritisation` and `public_error_vocabulary`.
 
 A client can compare these values with what it expects to detect an outdated
 or incompatible server. Ody does not perform that comparison itself.
@@ -616,7 +622,8 @@ blocking findings that are still open or have a proposed resolution, and up to
 10 open findings with an omitted count. Non-blocking open findings are listed
 but never counted as blocking. When a candidate exists but no review is
 recorded, the section says so; when no candidate exists, no review can be
-recorded. Owner acceptance is still not recorded (Phase 7), and checkpoint
+recorded. The handoff does not read acceptance records; acceptance is recorded
+only through the interactive `accept-implementation` command, and checkpoint
 completion is not acceptance.
 
 Without a contract id, the handoff selects the most recently authorized
@@ -1005,8 +1012,9 @@ action is refused. A blocking finding that is still `open` or
 `resolution_proposed` blocks acceptance readiness. A finding cannot be resolved
 by the person who raised it or proposed its resolution. Names are
 unauthenticated local input, so that rule is cooperative, not a security
-boundary. Acceptance readiness consumes these findings (below); recording a
-review is not acceptance.
+boundary. Acceptance readiness consumes these findings (below); the owner may
+also explicitly accept a named blocking finding as a risk in
+`accept-implementation`. Recording a review is not acceptance.
 
 ### Acceptance readiness (1 tool)
 
@@ -1078,6 +1086,65 @@ Drift is read-only and never changes eligibility. It reports why a previously
 accepted unit may need to be revisited. Revisiting accepted work means creating a
 **new authorized contract revision** and a new candidate; there is no reopening
 object and no mutation of the accepted record.
+
+When an acceptance exists for the candidate, the same result includes
+`acceptance_drift`, computed against the facts the acceptance pinned rather than
+against the contract's current facts:
+
+- `current` — the pinned scoped record revisions still hold, the contract
+  revision is still authorized, and the accepted candidate commit still resolves.
+- `review_required` — the recorded repository can no longer be resolved, so the
+  candidate commit cannot be checked.
+- `stale` — a pinned scoped record revision moved or is missing, the contract
+  revision was revoked or superseded, or the accepted candidate commit no longer
+  resolves.
+
+`acceptance_drift` is derived data. It is not stored, it never changes
+eligibility, and it is not part of the readiness digest.
+
+### Implementation acceptance
+
+`ody-mcp accept-implementation --state <db> --candidate <id>` is the only path
+that records owner acceptance. It requires an interactive terminal, shows the
+project, contract revision, candidate commit, baseline, scoped records with
+their revisions, every behaviour statement and acceptance criterion, derived
+verification status per behaviour with uncovered criteria, every finding with
+its severity, blocking flag and status, each risk the owner names, the complete
+readiness result including `blocking`, `advisory` and `not_checked`, and this
+statement:
+
+> Acceptance is the owner's judgement about this exact candidate and does not
+> mean the code is correct.
+
+Readiness eligibility is necessary but not sufficient. The command recomputes
+readiness inside the same transaction that inserts the acceptance, so a decision
+previewed against one set of facts cannot be recorded against another.
+Confirmation defaults to cancel; empty input, anything other than `y`, EOF and
+interrupt change nothing. No transaction is held while the prompt waits.
+
+Accepting a risk with `--accept-risk <finding id>` waives **only**
+`BLOCKING_FINDINGS_OPEN` for that exact finding id. It waives no other blocking
+condition, and a second unaccepted blocking finding still blocks.
+
+The accepted row pins the candidate commit, the baseline commit, the contract
+revision's scope digest, the scoped record ids and revisions, the verification
+status and uncovered criteria per scoped behaviour, and every blocking finding
+with the status it held at acceptance. It also stores the accepted-risk finding
+ids, the note, the accepting owner and time, and a digest over every stored
+field. The readiness digest covers the readiness facts and drift but excludes
+the check time and `acceptance_drift`, so it can be recomputed after an
+acceptance exists.
+
+Acceptance is append-only and one-per-candidate: there is no update or delete
+path. Re-accepting the same candidate with the same pinned facts and digest is a
+no-op that returns the existing record; different pinned facts raise an explicit
+conflict. Acceptance changes no other table and not `graph_revision`. It also
+does not mean the code is correct: Ody did not run the tests, scans or builds,
+evidence provenance is caller-asserted and names are unauthenticated local input.
+
+`acceptance_drift` reports whether the pinned facts still hold. Revisiting
+accepted work uses that drift plus a **new authorized contract revision** and a
+new candidate. There is no reopening object.
 
 ### Implementation checkpoints (6 tools)
 
@@ -1187,12 +1254,16 @@ field as `was`/`now`, name unchanged fields once and print each acceptance
 criterion once, labelled unchanged, changed, added or removed; wrapped
 messages use an indented continuation rather than a second bullet. The
 checkpoint report states what was built, what ran, results against
-the plan, scope, what is still open and a `## Review` section listing the
-candidate's findings; it uses only recorded evidence, the stored scope verdict
-and recorded reviews, and never attributes a change from event prose. The status
+the plan, scope, what is still open, a `## Review` section listing the
+candidate's findings and an `## Acceptance` section stating whether the exact
+candidate was accepted, by whom, when and its current acceptance drift. It uses
+only recorded evidence, the stored scope verdict, recorded reviews and a
+recorded acceptance; it never attributes a change from event prose. The status
 document projects the handoff; the traceability document keeps structural
-errors separate from completeness advisories. None of these documents claims
-acceptance, approval or drift detection, and none changes the engineering graph.
+errors separate from completeness advisories. None of these documents records
+acceptance or approval, and none changes the engineering graph. Acceptance is
+recorded only through the owner CLI, and drift is reported by readiness and by
+the checkpoint report when an acceptance exists.
 
 Checkpoints created before schema 18 record that no structured plan was
 captured. That placeholder is honest, not a fabricated plan, and such a legacy
@@ -1205,8 +1276,9 @@ are assigned by the server contiguously from 1, and no operation deletes a
 checkpoint. A completed checkpoint accepts no further events.
 
 **Completion is not acceptance.** `completed` means the implementer finished
-the unit of work. It does not mean the owner accepted it, and no acceptance
-record exists yet (Phase 7).
+the unit of work. It does not mean the owner accepted it. Acceptance is a
+separate owner decision recorded by `accept-implementation` against one exact
+candidate.
 
 ## Not yet implemented
 
@@ -1218,12 +1290,6 @@ should be read as claiming they are:
   working tree or a candidate commit; it does not **prevent** an edit. There is
   no host hook and no edit-time blocking, and symbol-level restrictions are not
   supported. Detection is not prevention.
-- Owner acceptance records. Acceptance readiness reports whether a candidate has
-  a known blocker, and drift reports whether its pinned facts still hold, but no
-  acceptance decision is recorded. Candidate-scoped verification is now bound to
-  the candidate through the contract and commit; reviews bind to the candidate;
-  readiness consumes both. Checkpoint completion is also not acceptance: a
-  completed checkpoint records that the implementer finished the unit.
 - Record retirement. The `retire_record` change operation is not implemented;
   no supported path retires an engineering record today.
 - Role and profile management.

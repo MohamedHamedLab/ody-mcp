@@ -249,7 +249,7 @@ def test_full_lifecycle_populates_every_section(project_store, lifecycle):
 
     assert handoff.project.name == "Handoff Project"
     assert handoff.project.graph_revision >= 1
-    assert handoff.project.schema_version == 19
+    assert handoff.project.schema_version == 20
     assert handoff.project.schema_status == "current"
     assert handoff.project.ody_version
 

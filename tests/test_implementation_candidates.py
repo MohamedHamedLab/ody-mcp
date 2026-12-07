@@ -446,11 +446,11 @@ def test_fresh_database_is_schema_sixteen_with_the_candidate_table(tmp_path):
     store.initialize(repository, "Fresh Project")
 
     with sqlite3.connect(store.database_path) as connection:
-        assert CURRENT_SCHEMA_VERSION == 19
+        assert CURRENT_SCHEMA_VERSION == 20
         version = connection.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()[0]
-        assert version == 19
+        assert version == 20
         columns = {
             row[1]: row
             for row in connection.execute("PRAGMA table_info(implementation_candidates)")
@@ -497,14 +497,14 @@ def test_migration_from_simulated_fifteen_recreates_the_table_without_moving_the
         connection.execute("DROP TABLE implementation_candidates")
         connection.execute("UPDATE metadata SET value = 15 WHERE key = 'schema_version'")
 
-    assert store.migrate_schema() == 19
+    assert store.migrate_schema() == 20
 
     with sqlite3.connect(store.database_path) as connection:
         assert (
             connection.execute(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             ).fetchone()[0]
-            == 19
+            == 20
         )
         tables = {
             row[0]

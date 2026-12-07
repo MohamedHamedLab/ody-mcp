@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from test_acceptance_readiness import _clean
 from test_implementation_checkpoints import (  # noqa: F401 - fixtures
     _approve,
     _contract,
@@ -31,6 +32,10 @@ import ody_mcp.cli as cli
 from ody_mcp.application.checkpoint_report import (
     CheckpointReportError,
     render_checkpoint_report_for,
+)
+from ody_mcp.application.implementation_acceptance import (
+    preview_implementation_acceptance,
+    record_implementation_acceptance,
 )
 from ody_mcp.application.implementation_candidates import (
     register_implementation_candidate,
@@ -72,6 +77,7 @@ _CHECKPOINT_HEADINGS = [
     "## Scope",
     "## What is still open",
     "## Review",
+    "## Acceptance",
     "## What this does not prove",
 ]
 _STATUS_HEADINGS = [
@@ -270,9 +276,54 @@ def test_checkpoint_report_never_claims_acceptance_or_approval(reported, project
     document = render_checkpoint_report_for(project_store, reported.checkpoint.id, generated=_FIXED)
 
     lowered = document.lower()
-    assert "accepted" not in lowered
     assert "approval granted" not in lowered
-    assert "acceptance" in lowered
+    assert "## Acceptance" in document
+    assert "Not accepted." in _section(document, "## Acceptance")
+    assert "does not mean the code is correct" in lowered
+
+
+def _clean_checkpoint_candidate(project_store, applied, repository):
+    contract, candidate, _review = _clean(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "progress", "Started the unit.", "Implementer"
+    )
+    attach_implementation_candidate(project_store, checkpoint.id, candidate.id, "Implementer")
+    return checkpoint, candidate
+
+
+def test_checkpoint_report_acceptance_section_reports_a_recorded_acceptance(
+    project_store, applied, repository
+):
+    checkpoint, candidate = _clean_checkpoint_candidate(project_store, applied, repository)
+    preview = preview_implementation_acceptance(project_store, candidate.id)
+    acceptance = record_implementation_acceptance(
+        project_store,
+        candidate.id,
+        "Owner",
+        "Accepted after reviewing the evidence.",
+        (),
+        None,
+        expected_readiness_digest=preview.readiness_digest,
+        expected_candidate_commit=preview.candidate.candidate_commit,
+        expected_contract_digest=preview.contract.scope.digest,
+    ).acceptance
+
+    document = render_checkpoint_report_for(project_store, checkpoint.id, generated=_FIXED)
+    section = _section(document, "## Acceptance")
+
+    assert f"- Accepted by {acceptance.accepted_by} at " in section
+    assert "- Acceptance drift: current." in section
+
+
+def test_checkpoint_report_acceptance_section_without_a_candidate(no_candidate, project_store):
+    document = render_checkpoint_report_for(
+        project_store, no_candidate.checkpoint.id, generated=_FIXED
+    )
+
+    section = _section(document, "## Acceptance")
+    assert "No candidate is attached" in section
 
 
 def test_checkpoint_report_is_deterministic(reported, project_store):
@@ -442,8 +493,9 @@ def test_project_status_names_the_unimplemented_capabilities(project_store, appl
     not_implemented = _section(document, "## Not yet implemented")
 
     assert "Review findings" not in not_implemented
-    assert "Owner acceptance" in not_implemented
-    assert "Drift" in not_implemented
+    assert "Owner acceptance" not in not_implemented
+    assert "Drift" not in not_implemented
+    assert "records no acceptance or approval" in not_implemented
 
 
 def test_project_status_renders_an_unattached_candidate_within_the_format(
@@ -728,6 +780,7 @@ def test_rendering_all_three_documents_changes_no_state(reported, project_store)
         "implementation_candidates",
         "implementation_reviews",
         "implementation_findings",
+        "implementation_acceptances",
     )
 
     def snapshot():

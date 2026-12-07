@@ -30,11 +30,17 @@ from ..domain.reviews import ImplementationFinding, ImplementationReview
 from ..evidence_store import decode_evidence
 from ..implementation_store import load_contract_document, load_contract_revision_status
 from ..store import ProjectStore
+from .acceptance import AcceptanceDrift
 from .generated_markdown import (
     MAX_LINE_LENGTH,
     GeneratedMarkdownError,
     single_line_value,
     validate_generated_markdown,
+)
+from .implementation_acceptance import (
+    ImplementationAcceptance,
+    acceptance_drift_for_connection,
+    acceptance_for_candidate_connection,
 )
 from .implementation_candidates import _CANDIDATE_COLUMNS, _candidate_from_row
 from .implementation_checkpoints import (
@@ -64,7 +70,8 @@ MAX_REPORT_FINDINGS = 10
 _PROOF_BULLETS = (
     "- Observations are what was recorded, not an independent audit.",
     "- Coverage is per acceptance criterion as recorded.",
-    "- Acceptance is an owner decision that does not exist in this release.",
+    "- Acceptance is the owner's decision about this exact candidate.",
+    "- Acceptance does not mean the code is correct.",
     "- A completed checkpoint is not acceptance.",
     "- This generated file changes nothing and approves nothing.",
 )
@@ -100,6 +107,8 @@ class CheckpointReportData:
     schema_version: int
     reviews: tuple[ImplementationReview, ...] = ()
     findings: tuple[ImplementationFinding, ...] = ()
+    acceptance: ImplementationAcceptance | None = None
+    acceptance_drift: AcceptanceDrift | None = None
 
 
 def _value(value: str, field: str) -> str:
@@ -452,6 +461,41 @@ def _review_block(data: CheckpointReportData) -> list[str]:
     return block
 
 
+def _acceptance_block(data: CheckpointReportData) -> list[str]:
+    block = ["## Acceptance"]
+
+    if data.schema_version < 20:
+        block.append(
+            "- Acceptance requires schema 20; run ody-mcp migrate to record or read an acceptance."
+        )
+        return block
+
+    if data.candidate is None:
+        block.append("- No candidate is attached, so acceptance cannot be reported.")
+        return block
+
+    if data.acceptance is None:
+        block.append("- Not accepted. The owner has not recorded an acceptance for this candidate.")
+        return block
+
+    accepted_at = _value(data.acceptance.accepted_at.isoformat(), "acceptance.accepted_at")
+    block.append(
+        f"- Accepted by {_value(data.acceptance.accepted_by, 'acceptance.accepted_by')} "
+        f"at {accepted_at}."
+    )
+    if data.acceptance_drift is None:
+        block.append("- Acceptance drift: not available.")
+    else:
+        block.append(
+            f"- Acceptance drift: {_value(data.acceptance_drift.state.value, 'acceptance.drift')}."
+        )
+        for reason in data.acceptance_drift.reasons:
+            code = _value(reason.code.value, "acceptance.drift.reason.code")
+            prefix = f"- Drift reason {code}: "
+            block.append(prefix + _fit(prefix, reason.message, "", "acceptance.drift.reason"))
+    return block
+
+
 def render_checkpoint_report(data: CheckpointReportData, *, generated: datetime) -> str:
     """Render one checkpoint report from already gathered data."""
     checkpoint = data.checkpoint
@@ -484,6 +528,7 @@ def render_checkpoint_report(data: CheckpointReportData, *, generated: datetime)
         _scope_block(data),
         _open_block(data),
         _review_block(data),
+        _acceptance_block(data),
         ["## What this does not prove", *_PROOF_BULLETS],
     ]
 
@@ -621,6 +666,17 @@ def render_checkpoint_report_for(
             reviews = ()
             findings = ()
 
+        if candidate is not None and schema_version >= 20:
+            acceptance = acceptance_for_candidate_connection(connection, candidate.id)
+            drift = (
+                acceptance_drift_for_connection(connection, acceptance)
+                if acceptance is not None
+                else None
+            )
+        else:
+            acceptance = None
+            drift = None
+
         data = CheckpointReportData(
             checkpoint=checkpoint,
             contract=contract,
@@ -635,6 +691,8 @@ def render_checkpoint_report_for(
             schema_version=schema_version,
             reviews=reviews,
             findings=findings,
+            acceptance=acceptance,
+            acceptance_drift=drift,
         )
 
     return render_checkpoint_report(
