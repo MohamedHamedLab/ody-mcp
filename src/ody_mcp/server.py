@@ -55,6 +55,12 @@ from .application.record_provenance import (
 )
 from .application.story_graph import StoryGraph
 from .application.story_graph import get_story_graph as read_story_graph
+from .application.traceability import (
+    TraceabilityReport,
+)
+from .application.traceability import (
+    get_traceability_report as read_traceability_report,
+)
 from .domain.evidence import (
     EvidencePage,
     ImplementationEvidence,
@@ -330,6 +336,18 @@ def build_server(store: ProjectStore) -> MCPServer:
             max_depth=max_depth,
             max_records=max_records,
         )
+
+    @_register_tool()
+    def get_traceability_report() -> TraceabilityReport:
+        """
+        Report project-wide structural graph errors separately from advisory
+        traceability gaps, deterministically and from one read-only snapshot.
+
+        Findings are derived only from recorded relationships and recorded
+        verification observations. The report is never a gate for approval or
+        implementation, and an empty report does not prove completeness.
+        """
+        return read_traceability_report(store)
 
     @_register_tool()
     def record_implementation_evidence(
