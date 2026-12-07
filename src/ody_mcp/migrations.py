@@ -3,7 +3,7 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 14
+CURRENT_SCHEMA_VERSION = 15
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -516,6 +516,45 @@ def migrate_v13_to_v14(connection: sqlite3.Connection) -> None:
         connection.execute(sql)
 
 
+def migrate_v14_to_v15(connection: sqlite3.Connection) -> None:
+    # Baseline facts describe an authorization, not a draft. They live on the
+    # revision row so a later scope check can distinguish the owner's
+    # pre-existing edits from the implementer's. Existing rows keep whatever
+    # the payload already says about its baseline; repository identity, dirty
+    # state and capture time stay unknown rather than being fabricated.
+    columns = {
+        row[1] for row in connection.execute("PRAGMA table_info(implementation_contract_revisions)")
+    }
+
+    if "baseline_captured_at" in columns:
+        return
+
+    for name, declaration in (
+        ("repository_root", "TEXT"),
+        ("baseline_commit", "TEXT"),
+        (
+            "baseline_dirty",
+            "INTEGER CHECK (baseline_dirty IN (0, 1))",
+        ),
+        (
+            "baseline_dirty_paths",
+            "TEXT CHECK (baseline_dirty_paths IS NULL OR json_valid(baseline_dirty_paths))",
+        ),
+        ("baseline_captured_at", "TEXT"),
+    ):
+        if name not in columns:
+            connection.execute(
+                f"ALTER TABLE implementation_contract_revisions ADD COLUMN {name} {declaration}"
+            )
+
+    connection.execute("""
+        UPDATE implementation_contract_revisions
+        SET baseline_commit = json_extract(payload, '$.scope.baseline_commit')
+        WHERE baseline_commit IS NULL
+          AND json_extract(payload, '$.scope.baseline_commit') IS NOT NULL
+    """)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -530,6 +569,7 @@ MIGRATIONS = {
     11: migrate_v11_to_v12,
     12: migrate_v12_to_v13,
     13: migrate_v13_to_v14,
+    14: migrate_v14_to_v15,
 }
 
 

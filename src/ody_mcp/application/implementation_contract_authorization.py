@@ -1,8 +1,9 @@
 """Owner authorisation of one exact implementation contract revision.
 
-Authorisation records the exact scope the owner saw. It does not verify the
-baseline commit, check a diff, or restrict symbols. Only the interactive owner
-CLI calls this module; no MCP tool exposes it.
+Authorisation records the exact scope the owner saw and, on schema 15 and
+later, captures the repository root, resolved baseline commit and working-tree
+state at that moment. It does not check a diff or restrict symbols. Only the
+interactive owner CLI calls this module; no MCP tool exposes it.
 """
 
 from datetime import UTC, datetime
@@ -11,12 +12,23 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
-from ..domain.implementation import ContractRevisionState, ImplementationContract
+from ..domain.implementation import (
+    ContractBaseline,
+    ContractRevisionState,
+    ImplementationContract,
+)
 from ..implementation_store import (
     ImplementationContractError,
     decode_contract_revision,
 )
 from ..store import ProjectStore, require_schema_version
+from .implementation_baseline import (
+    BaselineInspection,
+    baseline_column_values,
+    capture_baseline,
+    inspect_baseline,
+    load_contract_baseline,
+)
 from .implementation_contract_validation import (
     ContractIssueSeverity,
     ImplementationContractValidation,
@@ -35,6 +47,9 @@ class ContractRevisionAuthorizationPreview(BaseModel):
     rationale: str | None
     contract: ImplementationContract | None
     validation: ImplementationContractValidation
+    baseline_capture_supported: bool = False
+    baseline_inspection: BaselineInspection | None = None
+    recorded_baseline: ContractBaseline | None = None
 
 
 class ContractRevisionAuthorizationOutcome(BaseModel):
@@ -94,7 +109,7 @@ def preview_contract_revision_authorization(
     """Build a read-only preview of one exact revision for owner review."""
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
-        _require_authorization_schema(connection)
+        schema_version = _require_authorization_schema(connection)
 
         row = connection.execute(
             """
@@ -143,6 +158,21 @@ def preview_contract_revision_authorization(
             require_authorized=False,
         )
 
+        baseline_capture_supported = schema_version >= 15
+        baseline_inspection = None
+        recorded_baseline = None
+
+        if baseline_capture_supported:
+            project = connection.execute(
+                "SELECT repository_root FROM project WHERE singleton = 1"
+            ).fetchone()
+            if project is not None:
+                baseline_inspection = inspect_baseline(
+                    project["repository_root"],
+                    baseline_commit=(contract.scope.baseline_commit if contract else None),
+                )
+            recorded_baseline = load_contract_baseline(connection, contract_id, revision)
+
     return ContractRevisionAuthorizationPreview(
         contract_id=contract_id,
         requested_revision=revision,
@@ -153,6 +183,9 @@ def preview_contract_revision_authorization(
         rationale=revision_row["rationale"],
         contract=contract,
         validation=validation,
+        baseline_capture_supported=baseline_capture_supported,
+        baseline_inspection=baseline_inspection,
+        recorded_baseline=recorded_baseline,
     )
 
 
@@ -163,6 +196,7 @@ def authorize_contract_revision(
     authorized_by: str,
     *,
     expected_digest: str,
+    allow_dirty: bool = False,
 ) -> ContractRevisionAuthorizationOutcome:
     """Promote one exact draft revision to authorized scope atomically."""
     if not authorized_by.strip():
@@ -170,7 +204,7 @@ def authorize_contract_revision(
 
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        _require_authorization_schema(connection)
+        schema_version = _require_authorization_schema(connection)
 
         row = connection.execute(
             """
@@ -188,7 +222,7 @@ def authorize_contract_revision(
 
         revision_row = connection.execute(
             """
-            SELECT revision, digest, state, authorized_by, authorized_at,
+            SELECT revision, payload, digest, state, authorized_by, authorized_at,
                    authorized_graph_revision
             FROM implementation_contract_revisions
             WHERE contract_id = ? AND revision = ?
@@ -254,29 +288,64 @@ def authorize_contract_revision(
         if not validation.eligible:
             raise ContractRevisionNotEligibleError(contract_id, revision, validation)
 
+        baseline = None
+        if schema_version >= 15:
+            contract = decode_contract_revision(
+                contract_id,
+                revision,
+                revision_row["payload"],
+                revision_row["digest"],
+            )
+            project = connection.execute(
+                "SELECT repository_root FROM project WHERE singleton = 1"
+            ).fetchone()
+            if project is None:
+                raise ImplementationContractError("Project identity does not exist.")
+            baseline = capture_baseline(
+                project["repository_root"],
+                baseline_commit=contract.scope.baseline_commit,
+                allow_dirty=allow_dirty,
+            )
+
         authorized_at = datetime.now(UTC)
         authorized_graph_revision = current_graph_revision(connection)
 
+        assignments = [
+            "state = 'authorized'",
+            "authorized_by = ?",
+            "authorized_at = ?",
+            "authorized_graph_revision = ?",
+        ]
+        parameters: list[object] = [
+            authorized_by,
+            authorized_at.isoformat(),
+            authorized_graph_revision,
+        ]
+
+        if baseline is not None:
+            assignments.extend(
+                [
+                    "repository_root = ?",
+                    "baseline_commit = ?",
+                    "baseline_dirty = ?",
+                    "baseline_dirty_paths = ?",
+                    "baseline_captured_at = ?",
+                ]
+            )
+            parameters.extend(baseline_column_values(baseline))
+
+        parameters.extend([str(contract_id), revision, expected_digest])
+
         updated = connection.execute(
-            """
+            f"""
             UPDATE implementation_contract_revisions
-            SET state = 'authorized',
-                authorized_by = ?,
-                authorized_at = ?,
-                authorized_graph_revision = ?
+            SET {", ".join(assignments)}
             WHERE contract_id = ?
               AND revision = ?
               AND state = 'draft'
               AND digest = ?
             """,
-            (
-                authorized_by,
-                authorized_at.isoformat(),
-                authorized_graph_revision,
-                str(contract_id),
-                revision,
-                expected_digest,
-            ),
+            parameters,
         )
 
         if updated.rowcount != 1:

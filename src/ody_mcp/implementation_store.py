@@ -8,10 +8,16 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ValidationError
 
+from .application.implementation_baseline import (
+    baseline_column_values,
+    capture_baseline,
+    load_contract_baseline,
+)
 from .application.proposal_workflow import current_graph_revision
 from .contract_digest import contract_payload_digest
 from .domain.implementation import (
     DEFAULT_WORK_TYPE,
+    ContractBaseline,
     ContractRevisionState,
     ContractRevisionStatus,
     ImplementationContract,
@@ -55,6 +61,7 @@ class ContractRevisionSummary(BaseModel):
     revoked_at: datetime | None = None
     revocation_reason: str | None = None
     superseded_by_revision: int | None = None
+    baseline: ContractBaseline | None = None
 
 
 class ImplementationScopeConflictError(ImplementationScopeArgumentError):
@@ -74,6 +81,13 @@ def _require_contract_schema(connection: sqlite3.Connection) -> int:
         feature="Implementation contracts",
         minimum=7,
     )
+
+
+def _project_repository_root(connection: sqlite3.Connection) -> str:
+    row = connection.execute("SELECT repository_root FROM project WHERE singleton = 1").fetchone()
+    if row is None:
+        raise ImplementationContractError("Project identity does not exist.")
+    return row["repository_root"]
 
 
 def _execution_scope(scope: ImplementationScope) -> dict[str, Any]:
@@ -207,6 +221,7 @@ def authorize_implementation(
     assumptions: tuple[str, ...] | object = UNSET,
     open_questions: tuple[str, ...] | object = UNSET,
     work_type: WorkType | object = UNSET,
+    allow_dirty: bool = False,
 ) -> ImplementationContract:
     """Persist the exact scope confirmed in the owner's interactive CLI."""
     if not authorized_by.strip():
@@ -259,6 +274,14 @@ def authorize_implementation(
                 )
             return contract
 
+        baseline = None
+        if schema_version >= 15:
+            baseline = capture_baseline(
+                _project_repository_root(connection),
+                baseline_commit=current.baseline_commit,
+                allow_dirty=allow_dirty,
+            )
+
         contract = ImplementationContract(
             id=uuid4(),
             scope=current,
@@ -284,7 +307,29 @@ def authorize_implementation(
             ),
         )
 
-        if schema_version >= 13:
+        if schema_version >= 15:
+            connection.execute(
+                """
+                INSERT INTO implementation_contract_revisions (
+                    contract_id, revision, payload, digest, state, rationale, created_at,
+                    authorized_by, authorized_at, authorized_graph_revision,
+                    repository_root, baseline_commit, baseline_dirty,
+                    baseline_dirty_paths, baseline_captured_at
+                )
+                VALUES (?, 1, ?, ?, 'authorized', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(contract.id),
+                    payload,
+                    contract_payload_digest(payload),
+                    contract.authorized_at.isoformat(),
+                    contract.authorized_by,
+                    contract.authorized_at.isoformat(),
+                    contract.authorized_graph_revision,
+                    *baseline_column_values(baseline),
+                ),
+            )
+        elif schema_version >= 13:
             connection.execute(
                 """
                 INSERT INTO implementation_contract_revisions (
@@ -646,6 +691,7 @@ def load_contract_revision_status(
         ),
         revocation_reason=row["revocation_reason"] if schema_version >= 14 else None,
         superseded_by_revision=(row["superseded_by_revision"] if schema_version >= 14 else None),
+        baseline=load_contract_baseline(connection, contract_id, revision),
     )
 
 
