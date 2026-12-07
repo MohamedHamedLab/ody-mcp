@@ -22,6 +22,10 @@ from ody_mcp.application.engineering_handoff import (
 from ody_mcp.application.implementation_candidates import (
     register_implementation_candidate,
 )
+from ody_mcp.application.implementation_checkpoint_approval import (
+    approve_implementation_checkpoint,
+    preview_checkpoint_approval,
+)
 from ody_mcp.application.implementation_checkpoints import (
     attach_implementation_candidate,
     complete_implementation_checkpoint,
@@ -34,6 +38,13 @@ from ody_mcp.application.implementation_contract_authorization import (
 )
 from ody_mcp.application.implementation_contracts import get_implementation_contract
 from ody_mcp.application.proposal_drafting import draft_proposal
+from ody_mcp.domain.checkpoints import (
+    ImplementationPlan,
+    PlanCheck,
+    PlanFile,
+    PlanFunction,
+    PlanResponsibility,
+)
 from ody_mcp.domain.knowledge import Behavior, Requirement, RequirementKind
 from ody_mcp.domain.proposals import ReviseRecord
 from ody_mcp.evidence_store import EvidenceStore
@@ -94,26 +105,71 @@ def _contract(store, proposal, repository):
     return scope_contract(store, proposal, repository, allowed=("src/api/",))
 
 
+def _plan(contract):
+    behavior = next(record for record in contract.scope.records if isinstance(record, Behavior))
+    criterion = behavior.acceptance_criteria[0].id
+
+    return ImplementationPlan(
+        approach="Implement the scoped correction.",
+        responsibilities=(
+            PlanResponsibility(name="Implementer", what="Write it.", why="Deliver the unit."),
+        ),
+        files=(PlanFile(path="src/api/x.py", change="modified", purpose="Carry the change."),),
+        functions=(
+            PlanFunction(
+                name="correct",
+                file="src/api/x.py",
+                purpose="Apply the correction.",
+                proves=str(criterion),
+            ),
+        ),
+        new_concepts=(),
+        exclusions=("No schema change.",),
+        decisions_needed=(),
+        checks=(
+            PlanCheck(
+                criterion_id=str(criterion),
+                given="a value",
+                when="corrected",
+                then="provenance is preserved",
+                command="uv run pytest",
+            ),
+        ),
+        risks=(),
+    )
+
+
+def _approve(store, checkpoint):
+    preview = preview_checkpoint_approval(store, checkpoint.id)
+    return approve_implementation_checkpoint(store, checkpoint.id, "Owner", preview.plan_digest)
+
+
 def _start(store, contract):
-    return start_implementation_checkpoint(
+    checkpoint = start_implementation_checkpoint(
         store,
         contract.id,
         1,
         "Implement corrections",
         "Ship one coherent unit.",
         "Implementer",
+        _plan(contract),
     )
+    _approve(store, checkpoint)
+    return checkpoint
 
 
 def _start_revision(store, contract, revision, title="Implement corrections"):
-    return start_implementation_checkpoint(
+    checkpoint = start_implementation_checkpoint(
         store,
         contract.id,
         revision,
         title,
         "Ship one coherent unit.",
         "Implementer",
+        _plan(contract),
     )
+    _approve(store, checkpoint)
+    return checkpoint
 
 
 def _authorize_revision(store, contract_id, revision):
@@ -186,7 +242,7 @@ def test_full_lifecycle_populates_every_section(project_store, lifecycle):
 
     assert handoff.project.name == "Handoff Project"
     assert handoff.project.graph_revision >= 1
-    assert handoff.project.schema_version == 17
+    assert handoff.project.schema_version == 18
     assert handoff.project.schema_status == "current"
     assert handoff.project.ody_version
 

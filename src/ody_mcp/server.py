@@ -112,6 +112,7 @@ from .domain.checkpoints import (
     CheckpointUpdateKind,
     ImplementationCheckpoint,
     ImplementationCheckpointDetail,
+    ImplementationPlan,
 )
 from .domain.evidence import (
     EvidencePage,
@@ -670,15 +671,18 @@ def build_server(store: ProjectStore) -> MCPServer:
         title: str,
         objective: str,
         created_by: str,
+        plan: ImplementationPlan,
     ) -> ImplementationCheckpoint:
-        """Start one coherent unit of authorised work under an exact contract revision.
+        """Start a proposed checkpoint carrying a plan for the owner to approve.
 
         The revision must be authorized, not revoked or superseded, and must
-        have a captured repository baseline. Only one checkpoint per contract
-        revision may be non-terminal at a time; starting a second is refused and
-        names the active checkpoint. Completion is not acceptance.
+        have a captured repository baseline. A behavior_implementation plan
+        must name at least one file, one check and only acceptance criteria in
+        scope. Only one checkpoint per contract revision may be non-terminal at
+        a time. The checkpoint starts proposed; an agent cannot open it, move it
+        or record events until the owner approves it in the CLI.
         """
-        return start_checkpoint(store, contract_id, revision, title, objective, created_by)
+        return start_checkpoint(store, contract_id, revision, title, objective, created_by, plan)
 
     @_register_tool()
     def record_implementation_checkpoint_update(
@@ -691,7 +695,8 @@ def build_server(store: ProjectStore) -> MCPServer:
 
         kind is progress, blocker, blocker_resolved, verification_recorded or
         note. Events are append-only: no public operation edits or deletes one,
-        and sequence numbers are assigned by the server from 1. A completed
+        and sequence numbers are assigned by the server from 1. A proposed
+        checkpoint accepts no events until the owner approves it; a completed
         checkpoint accepts no further events. Completion is not acceptance.
         """
         return record_checkpoint_update(store, checkpoint_id, kind, body, created_by)
@@ -743,8 +748,8 @@ def build_server(store: ProjectStore) -> MCPServer:
     ) -> list[ImplementationCheckpoint]:
         """List checkpoints for a contract, optionally filtered by status.
 
-        Status is one of open, in_progress, blocked, candidate_ready or
-        completed. Completion is not acceptance.
+        Status is one of proposed, open, in_progress, blocked, candidate_ready
+        or completed. Completion is not acceptance.
         """
         return read_implementation_checkpoints(store, contract_id, status)
 

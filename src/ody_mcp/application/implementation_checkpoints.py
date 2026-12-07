@@ -1,8 +1,12 @@
 """Durable implementation checkpoints inside an authorised contract revision.
 
 A checkpoint records one coherent unit of authorised work: an objective, a
-contract revision, a lifecycle status, appended events and an attached
-candidate. It is not a log of every code edit.
+contract revision, a structured plan, a lifecycle status, appended events and
+an attached candidate. It is not a log of every code edit.
+
+A checkpoint starts ``proposed`` with a plan. Agent tools cannot record an event
+or change its status until the interactive owner CLI approves the plan and moves
+it to ``open``.
 
 Completion records that the implementer finished the unit. It is not owner
 acceptance, and no acceptance record exists. Events are append-only: no public
@@ -28,14 +32,17 @@ from ..domain.checkpoints import (
     ImplementationCheckpoint,
     ImplementationCheckpointDetail,
     ImplementationCheckpointEvent,
+    ImplementationPlan,
+    canonical_plan_json,
 )
 from ..domain.implementation import ImplementationScopeArgumentError
+from ..domain.knowledge import Behavior
 from ..implementation_store import load_contract
 from ..store import ProjectStore, require_schema_version
 from .implementation_baseline import load_contract_baseline
 
 _FEATURE = "Implementation checkpoints"
-_MINIMUM_SCHEMA = 17
+_MINIMUM_SCHEMA = 18
 
 _CHECKPOINT_COLUMNS = (
     "id",
@@ -44,6 +51,9 @@ _CHECKPOINT_COLUMNS = (
     "title",
     "objective",
     "status",
+    "plan",
+    "approved_by",
+    "approved_at",
     "candidate_id",
     "created_at",
     "created_by",
@@ -97,6 +107,49 @@ def _refuse_transition(current: str, target: str) -> None:
     )
 
 
+def validate_plan_for_scope(
+    plan: ImplementationPlan,
+    scope,
+    *,
+    contract_revision: int | None = None,
+) -> None:
+    """Refuse a plan that cannot execute the contract revision it belongs to."""
+    revision_text = (
+        f" contract revision {contract_revision}" if contract_revision is not None else ""
+    )
+
+    if scope.work_type == "behavior_implementation":
+        if not plan.files:
+            raise ImplementationCheckpointArgumentError(
+                "A behavior_implementation plan must name at least one file."
+            )
+        if not plan.checks:
+            raise ImplementationCheckpointArgumentError(
+                "A behavior_implementation plan must name at least one acceptance check."
+            )
+
+    criterion_ids = {
+        str(criterion.id)
+        for record in scope.records
+        if isinstance(record, Behavior)
+        for criterion in record.acceptance_criteria
+    }
+
+    for check in plan.checks:
+        if check.criterion_id not in criterion_ids:
+            raise ImplementationCheckpointArgumentError(
+                f"Plan check criterion {check.criterion_id} is not an acceptance criterion "
+                f"of{revision_text}."
+            )
+
+    for function in plan.functions:
+        if function.proves and function.proves not in criterion_ids:
+            raise ImplementationCheckpointArgumentError(
+                f"Plan function {function.name!r} proves criterion {function.proves}, which "
+                f"is not an acceptance criterion of{revision_text}."
+            )
+
+
 def _require_baseline(connection: sqlite3.Connection, contract_id: UUID, revision: int) -> None:
     baseline = load_contract_baseline(connection, contract_id, revision)
     if baseline is None:
@@ -133,6 +186,13 @@ def _checkpoint_from_row(row: sqlite3.Row) -> ImplementationCheckpoint:
             title=row["title"],
             objective=row["objective"],
             status=row["status"],
+            plan=ImplementationPlan.model_validate_json(row["plan"]),
+            approved_by=row["approved_by"],
+            approved_at=(
+                datetime.fromisoformat(row["approved_at"])
+                if row["approved_at"] is not None
+                else None
+            ),
             candidate_id=UUID(row["candidate_id"]) if row["candidate_id"] is not None else None,
             created_at=datetime.fromisoformat(row["created_at"]),
             created_by=row["created_by"],
@@ -259,6 +319,20 @@ def _update_status(
 
 
 def _target_status(kind: CheckpointUpdateKind, current: CheckpointStatus) -> CheckpointStatus:
+    if current == "proposed":
+        attempted: dict[CheckpointUpdateKind, str] = {
+            "progress": "in_progress",
+            "blocker": "blocked",
+            "blocker_resolved": "in_progress",
+            "verification_recorded": "verification_recorded",
+            "note": "note",
+        }
+        raise ImplementationCheckpointArgumentError(
+            f"An implementation checkpoint cannot record {kind!r} from 'proposed' "
+            f"(attempted target {attempted[kind]!r}); the owner must approve the plan in "
+            "the interactive CLI before any agent event is accepted."
+        )
+
     if kind == "progress":
         if current in ("open", "in_progress", "candidate_ready"):
             return "in_progress"
@@ -288,6 +362,7 @@ def start_implementation_checkpoint(
     title: str,
     objective: str,
     created_by: str,
+    plan: ImplementationPlan,
 ) -> ImplementationCheckpoint:
     """Start one unit of authorised work under an exact contract revision."""
     _validate_revision(revision)
@@ -299,7 +374,8 @@ def start_implementation_checkpoint(
         connection.execute("BEGIN IMMEDIATE")
         _require_schema(connection)
         # The existing loader keeps the draft, revoked and superseded errors.
-        load_contract(connection, contract_id, revision)
+        contract = load_contract(connection, contract_id, revision)
+        validate_plan_for_scope(plan, contract.scope, contract_revision=revision)
         _require_baseline(connection, contract_id, revision)
 
         active = connection.execute(
@@ -326,9 +402,10 @@ def start_implementation_checkpoint(
             """
             INSERT INTO implementation_checkpoints (
                 id, contract_id, contract_revision, title, objective, status,
-                candidate_id, created_at, created_by, updated_at
+                plan, approved_by, approved_at, candidate_id, created_at,
+                created_by, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, 'open', NULL, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, 'proposed', ?, NULL, NULL, NULL, ?, ?, ?)
             """,
             (
                 str(checkpoint_id),
@@ -336,6 +413,7 @@ def start_implementation_checkpoint(
                 revision,
                 title,
                 objective,
+                canonical_plan_json(plan),
                 now,
                 author,
                 now,
@@ -477,6 +555,7 @@ def list_implementation_checkpoints(
 ) -> list[ImplementationCheckpoint]:
     """List checkpoints for a contract, optionally filtered by status."""
     if status is not None and status not in (
+        "proposed",
         "open",
         "in_progress",
         "blocked",

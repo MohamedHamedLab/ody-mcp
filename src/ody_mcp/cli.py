@@ -31,6 +31,12 @@ from pydantic import TypeAdapter, ValidationError
 
 from .application.engineering_handoff import get_engineering_handoff
 from .application.implementation_baseline import BaselineInspection, inspect_baseline
+from .application.implementation_checkpoint_approval import (
+    CheckpointApprovalPreview,
+    approve_implementation_checkpoint,
+    preview_checkpoint_approval,
+)
+from .application.implementation_checkpoints import ImplementationCheckpointArgumentError
 from .application.implementation_contract_authorization import (
     ContractRevisionAuthorizationPreview,
     authorize_contract_revision,
@@ -47,6 +53,7 @@ from .application.proposal_approval import (
     preview_proposal,
 )
 from .application.story_graph import get_story_graph
+from .domain.checkpoints import ImplementationPlan
 from .domain.evidence import SourceCommit
 from .domain.implementation import (
     DEFAULT_WORK_TYPE,
@@ -253,6 +260,28 @@ def _build_parser() -> argparse.ArgumentParser:
     approve_parser.add_argument("--proposal", type=UUID, required=True)
     approve_parser.add_argument("--revision", type=int, required=True)
     approve_parser.add_argument(
+        "--approver",
+        help=(
+            "Approver name. Falls back to ODY_APPROVER, then "
+            "getpass.getuser(). The name is unverified local input."
+        ),
+    )
+
+    approve_checkpoint_parser = commands.add_parser(
+        "approve-checkpoint",
+        help="Preview and explicitly approve one proposed implementation checkpoint.",
+        description=(
+            "Preview one proposed checkpoint and its structured plan, then "
+            "require interactive confirmation and move it to open atomically. "
+            "A checkpoint in any other status accepts no approval. The approver "
+            "is resolved from --approver, then ODY_APPROVER, then "
+            "getpass.getuser(). This is a cooperative governance boundary, not "
+            "an authenticated security boundary."
+        ),
+    )
+    approve_checkpoint_parser.add_argument("--state", type=Path, required=True)
+    approve_checkpoint_parser.add_argument("--checkpoint", type=UUID, required=True)
+    approve_checkpoint_parser.add_argument(
         "--approver",
         help=(
             "Approver name. Falls back to ODY_APPROVER, then "
@@ -1024,6 +1053,185 @@ def _run_implementation_authorization(store: ProjectStore, args: argparse.Namesp
     print(f"Implementation contract {contract.id} recorded for the selected scope.")
 
 
+def _render_checkpoint_plan(plan: ImplementationPlan) -> None:
+    print("Plan")
+    print(f"Approach: {plan.approach}")
+
+    print("Responsibilities:")
+    for responsibility in plan.responsibilities or ():
+        print(f"- {responsibility.name}: {responsibility.what}")
+        print(f"  Why: {responsibility.why}")
+
+    print("Files:")
+    for file in plan.files or ():
+        print(f"- {file.path} ({file.change})")
+        print(f"  Purpose: {file.purpose}")
+
+    print("Functions:")
+    for function in plan.functions or ():
+        proves = function.proves or "none"
+        print(f"- {function.name} in {function.file}")
+        print(f"  Purpose: {function.purpose}")
+        print(f"  Proves criterion: {proves}")
+
+    print("New concepts:")
+    for concept in plan.new_concepts or ():
+        print(f"- {concept.name}: {concept.what}")
+        print(f"  Why: {concept.why}")
+        print(f"  Cost: {concept.cost}")
+        print(f"  Rejected alternative: {concept.alternative_rejected}")
+
+    print("Exclusions:")
+    for exclusion in plan.exclusions or ():
+        print(f"- {exclusion}")
+
+    print("Decisions needed:")
+    for decision in plan.decisions_needed or ():
+        print(f"- {decision}")
+
+    print("Checks:")
+    for check in plan.checks or ():
+        print(f"- Criterion {check.criterion_id}")
+        print(f"  Given: {check.given}")
+        print(f"  When: {check.when}")
+        print(f"  Then: {check.then}")
+        print(f"  Command: {check.command}")
+
+    print("Risks:")
+    for risk in plan.risks or ():
+        print(f"- {risk}")
+
+
+def _render_checkpoint_contract(preview: CheckpointApprovalPreview) -> None:
+    print("Contract scope:")
+    print(f"Contract: {preview.contract_id} revision {preview.contract_revision}")
+
+    if preview.contract is None:
+        print(f"Contract document: not decodable ({preview.contract_error or 'unknown error'})")
+        return
+
+    scope = preview.contract.scope
+    print(f"Proposal: {scope.approval.proposal_id}")
+    print(f"Work type: {scope.work_type}")
+    print(f"Baseline commit: {scope.baseline_commit or 'not recorded'}")
+    print(f"Allowed paths: {', '.join(scope.allowed_paths) or 'none recorded'}")
+    print(f"Prohibited paths: {', '.join(scope.prohibited_paths) or 'none recorded'}")
+
+    print("Exclusions:")
+    for exclusion in scope.exclusions or ("none recorded",):
+        print(f"- {exclusion}")
+
+    print("Scoped records:")
+    for record in scope.records:
+        print(f"- {record.kind.value} {record.title} ({record.id}, revision {record.revision})")
+
+        if isinstance(record, Behavior):
+            for criterion in record.acceptance_criteria:
+                print(f"  Criterion {criterion.id}: {criterion.statement}")
+
+
+def _render_checkpoint_approval(preview: CheckpointApprovalPreview) -> None:
+    print(f"Checkpoint: {preview.checkpoint_id}")
+    print(f"Title: {preview.title}")
+    print(f"Objective: {preview.objective}")
+    print(f"Status: {preview.status}")
+
+    if preview.plan is None:
+        print("Plan: not decodable")
+    else:
+        print(f"Plan digest: {preview.plan_digest}")
+        _render_checkpoint_plan(preview.plan)
+
+    _render_checkpoint_contract(preview)
+
+
+def _run_checkpoint_approval(
+    parser: argparse.ArgumentParser,
+    store: ProjectStore,
+    args: argparse.Namespace,
+) -> None:
+    _require_interactive_terminal()
+
+    try:
+        preview = preview_checkpoint_approval(store, args.checkpoint)
+    except (ImplementationCheckpointArgumentError, ImplementationContractError) as error:
+        parser.exit(1, f"{error}\nNothing was changed.\n")
+
+    _render_checkpoint_approval(preview)
+
+    if preview.contract_error is not None:
+        parser.exit(
+            1,
+            f"Implementation contract scope cannot be loaded: {preview.contract_error}\n"
+            "Nothing was changed.\n",
+        )
+
+    if preview.status not in ("proposed", "open"):
+        parser.exit(
+            1,
+            f"Implementation checkpoint {preview.checkpoint_id} is {preview.status}; "
+            "only a proposed checkpoint can be approved.\nNothing was changed.\n",
+        )
+
+    if preview.plan is None or preview.plan_digest is None:
+        parser.exit(
+            1,
+            f"Implementation checkpoint {preview.checkpoint_id} has no decodable plan.\n"
+            "Nothing was changed.\n",
+        )
+
+    approver = _resolve_approver(args.approver)
+
+    if preview.status == "open":
+        try:
+            outcome = approve_implementation_checkpoint(
+                store,
+                preview.checkpoint_id,
+                approver,
+                preview.plan_digest,
+            )
+        except (ImplementationCheckpointArgumentError, ImplementationContractError) as error:
+            parser.exit(1, f"{error}\nNothing was changed.\n")
+
+        print(f"Checkpoint: {outcome.checkpoint.id}")
+        print(f"Status: {outcome.checkpoint.status}")
+        print(f"Approved by: {outcome.checkpoint.approved_by}")
+        approved_at = (
+            outcome.checkpoint.approved_at.isoformat()
+            if outcome.checkpoint.approved_at
+            else "unknown"
+        )
+        print(f"Approved at: {approved_at}")
+        print(
+            "Checkpoint is already approved with this plan. Nothing was changed."
+            if not outcome.newly_approved
+            else "Checkpoint plan was approved concurrently."
+        )
+        return
+
+    if not _confirm(f"Approve checkpoint {preview.checkpoint_id} as {approver}? [y/N]: "):
+        print("Checkpoint approval cancelled. Nothing was changed.")
+        return
+
+    try:
+        outcome = approve_implementation_checkpoint(
+            store,
+            preview.checkpoint_id,
+            approver,
+            preview.plan_digest,
+        )
+    except (ImplementationCheckpointArgumentError, ImplementationContractError) as error:
+        parser.exit(1, f"{error}\nNothing was changed.\n")
+
+    print(f"Checkpoint: {outcome.checkpoint.id}")
+    print(f"Status: {outcome.checkpoint.status}")
+    print(f"Approved by: {outcome.checkpoint.approved_by}")
+    approved_at = (
+        outcome.checkpoint.approved_at.isoformat() if outcome.checkpoint.approved_at else "unknown"
+    )
+    print(f"Approved at: {approved_at}")
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -1080,6 +1288,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         elif args.command == "approve":
             _run_approval(parser, store, args)
+
+        elif args.command == "approve-checkpoint":
+            _run_checkpoint_approval(parser, store, args)
 
         elif args.command == "revoke-implementation":
             _run_contract_revision_revocation(parser, store, args)

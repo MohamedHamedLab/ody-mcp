@@ -48,7 +48,7 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v17** with an empty engineering graph.
+`init` creates a new database at **schema v18** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Recording an
 implementation contract's execution scope requires v11; reading existing
@@ -93,7 +93,14 @@ and `implementation_checkpoint_events` tables. A checkpoint records one
 coherent unit of authorised work under an exact contract revision, with
 append-only events and at most one non-terminal checkpoint per revision.
 Nothing is backfilled, because no checkpoint existed before this schema
-existed. Completion is not acceptance.
+existed. Completion is not acceptance. The v17 to v18 upgrade rebuilds
+`implementation_checkpoints` to widen the status CHECK with `proposed` and add
+`plan`, `approved_by` and `approved_at` columns. SQLite cannot widen a CHECK in
+place, so the table is rebuilt with every old column, status and both foreign
+keys preserved. A pre-existing checkpoint gets one honest placeholder plan that
+says no structured plan was captured, because none existed before schema 18;
+`approved_by` and `approved_at` stay NULL and the status is unchanged. The
+graph revision, proposals and events are untouched.
 Run an explicit migration when upgrading an existing database:
 
 ```bash
@@ -357,6 +364,7 @@ for another focused change. [Verification guidance](.opencode/skills/verificatio
 | `serve` | Launch a local stdio MCP server from a configured client. |
 | `story-graph` | Export a story graph for a Git commit as Mermaid. |
 | `approve` | Preview and apply an exact proposal revision in the owner’s terminal. |
+| `approve-checkpoint` | Preview a proposed checkpoint and its plan, then approve it to start work. |
 | `authorize-implementation` | Authorize an exact implementation scope or one contract revision as the owner. |
 | `revoke-implementation` | Revoke one authorized contract revision with a recorded reason. |
 
@@ -941,7 +949,7 @@ are Phase 5 work and are not implemented yet.
 
 | Tool | Result |
 | --- | --- |
-| `start_implementation_checkpoint` | Start one coherent unit of authorised work under an exact contract revision. |
+| `start_implementation_checkpoint` | Start a proposed checkpoint carrying a plan for the owner to approve. |
 | `record_implementation_checkpoint_update` | Append one lifecycle event and perform its status transition atomically. |
 | `attach_implementation_candidate` | Attach a candidate that belongs to the same contract and revision, moving the checkpoint to `candidate_ready`. |
 | `complete_implementation_checkpoint` | Record that the implementer finished, with a required summary appended as a final note event. |
@@ -949,20 +957,31 @@ are Phase 5 work and are not implemented yet.
 | `list_implementation_checkpoints` | List checkpoints for a contract, optionally filtered by status. |
 
 A checkpoint is **one coherent unit of authorised work**, not a log of every
-code edit. It records an objective, one exact contract revision, a lifecycle
-status, appended events and an attached candidate. At most one checkpoint per
-contract revision may be non-terminal (`open`, `in_progress`, `blocked` or
+code edit. It records an objective, one exact contract revision, a structured
+plan, a lifecycle status, appended events and an attached candidate. A
+checkpoint starts `proposed`. At most one checkpoint per contract revision may
+be non-terminal (`proposed`, `open`, `in_progress`, `blocked` or
 `candidate_ready`); starting a second is refused and names the active
 checkpoint.
 
 Starting requires an authorized, non-revoked, non-superseded contract revision
-with a captured baseline. A candidate can be attached only when it belongs to
-the same contract and contract revision; a mismatch is refused. Permitted
-transitions are `open → in_progress`, `in_progress → blocked`,
-`blocked → in_progress`, `in_progress → candidate_ready` (only by attaching a
-candidate), `candidate_ready → in_progress`, `candidate_ready → completed` and
-`in_progress → completed`. Every other transition is refused and names the
-current and attempted status.
+with a captured baseline and a structured plan: approach, responsibilities,
+files, functions, new concepts, exclusions, decisions needed, acceptance checks
+and risks. A `behavior_implementation` plan must name at least one file and one
+check, and every check criterion and non-empty `proves` target must belong to a
+scoped behavior. A candidate can be attached only when it belongs to the same
+contract and contract revision; a mismatch is refused. A proposed checkpoint
+accepts no agent events. Only `ody-mcp approve-checkpoint`, run interactively by
+the owner, moves `proposed → open`; it records the approver and time and changes
+nothing else. Permitted transitions after that are `open → in_progress`,
+`in_progress → blocked`, `blocked → in_progress`, `in_progress →
+candidate_ready` (only by attaching a candidate), `candidate_ready →
+in_progress`, `candidate_ready → completed` and `in_progress → completed`. Every
+other transition is refused and names the current and attempted status.
+
+Checkpoints created before schema 18 record that no structured plan was
+captured. That placeholder is honest, not a fabricated plan, and such a legacy
+checkpoint cannot satisfy the behaviour-contract files and checks rule.
 
 The event kinds are `progress`, `blocker`, `blocker_resolved`,
 `candidate_attached`, `verification_recorded` and `note`. Events are
