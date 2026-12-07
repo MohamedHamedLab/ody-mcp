@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from .application.proposal_workflow import current_graph_revision
 from .contract_digest import contract_payload_digest
@@ -329,12 +329,29 @@ def _select_contract_revision(
         raise ImplementationContractError(
             f"Implementation contract revision {revision} not found: {contract_id}"
         )
-    if row["state"] == "draft":
-        raise ImplementationContractError(
-            f"Implementation contract revision {revision} is a draft and does not "
-            "authorize work; it must be authorized by the owner first."
-        )
     return row
+
+
+def _decode_contract_revision(
+    contract_id: UUID,
+    revision: int,
+    payload: str,
+    digest: str,
+) -> ImplementationContract:
+    try:
+        contract = ImplementationContract.model_validate_json(payload)
+    except ValidationError:
+        raise ImplementationContractError(
+            f"Implementation contract {contract_id} revision {revision} does not store "
+            "an implementation contract document."
+        ) from None
+
+    if contract_payload_digest(payload) != digest:
+        raise ImplementationContractError(
+            f"Implementation contract {contract_id} revision {revision} does not match "
+            "its recorded digest."
+        )
+    return contract
 
 
 def load_contract(
@@ -357,16 +374,19 @@ def load_contract(
             )
         payload = row["payload"]
         selected_revision = 1
+        contract = ImplementationContract.model_validate_json(payload)
     else:
         selected = _select_contract_revision(connection, contract_id, revision)
-        payload = selected["payload"]
         selected_revision = selected["revision"]
-        if contract_payload_digest(payload) != selected["digest"]:
+        contract = _decode_contract_revision(
+            contract_id, selected_revision, selected["payload"], selected["digest"]
+        )
+        if selected["state"] != "authorized":
             raise ImplementationContractError(
-                "Stored contract revision does not match its recorded digest."
+                f"Implementation contract revision {selected_revision} is a draft and does "
+                "not authorize work; it must be authorized by the owner first."
             )
 
-    contract = ImplementationContract.model_validate_json(payload)
     scope = contract.scope
     if (
         contract.id != contract_id
@@ -512,6 +532,7 @@ def revise_implementation_contract(
                 f"the current revision is {current_revision}."
             )
 
+        base = load_contract(connection, contract_id)
         proposal_id = UUID(row["proposal_id"])
         approval = get_approval(connection, proposal_id)
         if approval is None:
@@ -526,7 +547,14 @@ def revise_implementation_contract(
         )
 
         new_revision = current_revision + 1
-        payload = scope.model_dump_json()
+        new_contract = ImplementationContract(
+            id=contract_id,
+            scope=scope,
+            authorized_by=base.authorized_by,
+            authorized_at=base.authorized_at,
+            authorized_graph_revision=base.authorized_graph_revision,
+        )
+        payload = new_contract.model_dump_json()
         digest = contract_payload_digest(payload)
         created_at = datetime.now(UTC)
 
