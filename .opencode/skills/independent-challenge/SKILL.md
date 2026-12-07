@@ -120,6 +120,11 @@ For each material finding, state:
 Separate blocking concerns from improvements and optional
 observations.
 
+When a disagreement concerns an implementation candidate, record it through
+the review-recording tools as a durable finding bound to that exact candidate,
+not only as a chat message. Recording the finding is what makes it visible to
+the next reviewer; it does not transfer to a different candidate.
+
 ## Boundaries
 
 Independent challenge does not authorize implementation,

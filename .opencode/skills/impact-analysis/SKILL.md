@@ -86,6 +86,9 @@ A missing edge may mean there is no dependency, or that the
 dependency was never recorded. State which interpretation
 the evidence supports.
 
+Impact is computed over recorded relationships only. The absence of an edge is
+not evidence of independence; it is a gap in what has been recorded.
+
 ## Investigate Beyond the Graph
 
 When recorded knowledge is insufficient, inspect relevant
@@ -111,6 +114,10 @@ Classify each affected item:
 - Potentially affected through implementation coupling.
 - Unaffected but related context.
 - Unknown due to missing evidence.
+
+Result caps prioritise directly affected records over surrounding context.
+When a result is truncated, report the truncation and what was omitted; never
+present a capped list as complete.
 
 For each material item, explain:
 

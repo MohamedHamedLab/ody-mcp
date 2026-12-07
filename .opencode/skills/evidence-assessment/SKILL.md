@@ -97,6 +97,9 @@ guarantee.
 A passing test establishes only the behavior it actually
 exercises in the environment in which it ran.
 
+Recorded implementation evidence and findings are bound to an exact revision
+and candidate; the verification and code-review skills carry that method.
+
 ## Handle Conflict
 
 When sources disagree:

@@ -15,7 +15,7 @@ without treating the proposal as agreed knowledge.
 The lifecycle is:
 
 ```text
-retrieve knowledge -> draft -> review -> validate -> human approval -> apply
+retrieve knowledge -> draft -> review -> validate -> proposal brief -> human approval -> apply
 ```
 
 Only the human approval command applies a proposal.
@@ -110,6 +110,11 @@ Behavior:
 
 A behavior needs at least one acceptance criterion. Criterion
 IDs must be unique.
+
+Criterion identity is the id, not the statement. When revising a behavior, an
+unchanged id and statement may keep prior evidence; the same id with a changed
+statement is a new meaning and inherits none; a new id never inherits. Reuse ids
+deliberately.
 
 Decision:
 
@@ -283,25 +288,22 @@ the complete replacement and preserve original wording that still applies.
 Use `compare_proposal_revisions` when the owner needs to see what changed
 between two saved revisions.
 
-If the graph moved, review what changed before deciding
-whether the proposal is still valid.
+A newer graph revision alone does not invalidate a draft. Staleness is scoped
+to the records and relationships the revision touches, and to decisions that
+actively constrain them. Review those changes; treat unrelated graph activity
+as context.
 
 Do not automatically retry a stale write with the latest
 revision.
 
 ## Authorizing implementation
 
-For implementation of an applied proposal, show the owner the intended
-scope and give them the interactive command:
-
-```bash
-uv run ody-mcp authorize-implementation --state <db> --proposal <id> --revision <n>
-```
-
-Repeat `--record <id>` to select only the approved requirements or
-behaviors being handed off. The owner runs the command and confirms the
-scope. Retrieve the resulting contract before delegating code changes.
-Pass the ID and pinned scope to the implementation and verification agents.
+For implementation of an applied proposal, show the owner the intended scope
+and the human-only authorisation command from the README. Repeat `--record
+<id>` to select only the approved requirements or behaviors being handed off.
+The owner runs it and confirms the scope. Retrieve the resulting contract
+before delegating code changes, and pass its ID and pinned scope to the
+implementation and verification roles.
 
 ## Validating
 
@@ -331,15 +333,13 @@ product.
 
 ## Human Approval
 
-If validation succeeds, no blocking questions remain and
-the owner agrees, provide the exact command:
+If validation succeeds and no blocking questions remain, render the exact
+revision as a `proposal-brief` for the owner to read before deciding. Give the
+owner the human-only approval command and revision from the README.
 
-```bash
-uv run ody-mcp approve --state <db> --proposal <uuid> --revision <n> [--approver <name>]
-```
-
-The owner runs this command interactively. It previews the
-revision, requires confirmation and applies it atomically.
+Approval binds to the stored revision digest, not to the brief. `--file` only
+refuses a stale brief; the recorded approval still applies to the exact
+revision and digest the owner previewed.
 
 Agents must not:
 

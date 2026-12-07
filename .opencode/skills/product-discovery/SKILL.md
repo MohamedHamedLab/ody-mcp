@@ -18,6 +18,9 @@ Product discovery is an exploratory activity.
 It does not automatically authorize requirements changes,
 implementation or project updates.
 
+When the owner decides to formalize an agreed outcome, engineering-proposals
+carries it into a durable proposal.
+
 ## When to Use
 
 Use this skill when:
