@@ -320,7 +320,7 @@ async def test_validation_tool_is_registered_and_returns_structured_result(
         )
 
     names = {tool.name for tool in tools.tools}
-    assert len(tools.tools) == 41
+    assert len(tools.tools) == 42
     assert "validate_implementation_contract" in names
     assert not result.is_error
     assert result.structured_content["eligible"] is True

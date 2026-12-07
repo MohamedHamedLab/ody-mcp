@@ -48,7 +48,7 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v18** with an empty engineering graph.
+`init` creates a new database at **schema v19** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Recording an
 implementation contract's execution scope requires v11; reading existing
@@ -100,7 +100,11 @@ place, so the table is rebuilt with every old column, status and both foreign
 keys preserved. A pre-existing checkpoint gets one honest placeholder plan that
 says no structured plan was captured, because none existed before schema 18;
 `approved_by` and `approved_at` stay NULL and the status is unchanged. The
-graph revision, proposals and events are untouched.
+graph revision, proposals and events are untouched. The v18 to v19 upgrade adds
+the `implementation_reviews` and `implementation_findings` tables. A review binds
+to one exact candidate; findings are append-only and move through a small
+lifecycle. Nothing is backfilled, because no review or finding existed before
+this schema existed, and the graph revision is untouched.
 Run an explicit migration when upgrading an existing database:
 
 ```bash
@@ -551,7 +555,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **41 tools** over local stdio. The server uses the Python
+Ody exposes **42 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -565,8 +569,8 @@ returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
 the `graph_revision`. The capability flags include `request_receipts`,
 `implementation_evidence`, `implementation_contracts`, `contract_revisions`,
 `contract_validation`, `contract_scope_check`, `implementation_candidates`,
-`implementation_checkpoints`, `implementation_reviews`, `engineering_handoff`,
-`proposal_withdrawal`, `unicode_search`,
+`implementation_checkpoints`, `implementation_reviews`, `acceptance_readiness`,
+`engineering_handoff`, `proposal_withdrawal`, `unicode_search`,
 `approval_preview`, `canonical_record_decoding`, `impact_prioritisation` and
 `public_error_vocabulary`.
 
@@ -1001,8 +1005,79 @@ action is refused. A blocking finding that is still `open` or
 `resolution_proposed` blocks acceptance readiness. A finding cannot be resolved
 by the person who raised it or proposed its resolution. Names are
 unauthenticated local input, so that rule is cooperative, not a security
-boundary. Acceptance readiness consumes these findings in a later phase;
-recording a review is not acceptance.
+boundary. Acceptance readiness consumes these findings (below); recording a
+review is not acceptance.
+
+### Acceptance readiness (1 tool)
+
+| Tool | Result |
+| --- | --- |
+| `get_acceptance_readiness` | Derived blocking, advisory and not-checked conditions for one candidate, with its drift observation. |
+
+`get_acceptance_readiness` answers one bounded question: does any **known**
+blocker stand between this candidate and an acceptance decision? It derives
+everything from facts that are already recorded — the contract revision's
+lifecycle, derived contract freshness, the candidate's stored scope verdict,
+derived verification coverage, reviews and findings. It does not re-run the
+scope check, recompute verification differently, or execute the tests. Reading
+it writes nothing and never changes the graph revision.
+
+`eligible` is true only when `blocking` is empty. Eligibility means **no known
+blocker was found**; it does **not** mean the work is correct. The result carries
+that statement directly.
+
+Blocking codes, each reported once per affected subject:
+
+- `CONTRACT_NOT_AUTHORIZED` — the candidate's contract revision is still a draft.
+- `CONTRACT_REVOKED` / `CONTRACT_SUPERSEDED` — the revision no longer authorizes
+  work. A revoked or superseded revision reports this code once, not an extra
+  freshness code for the same fact.
+- `CONTRACT_FRESHNESS_STALE` — an authorized revision's pinned facts are stale.
+- `SCOPE_VIOLATIONS` / `SCOPE_UNCHECKED` — the stored scope verdict is
+  `violations` or `unchecked`.
+- `CRITERIA_UNCOVERED` — a scoped behaviour criterion has no passing observation
+  at the candidate commit.
+- `VERIFICATION_FAILED` / `VERIFICATION_BLOCKED` — a recorded observation for a
+  scoped behaviour failed or was blocked.
+- `EVIDENCE_MISSING` — a scoped behaviour has no observations at all. Criterion
+  coverage is suppressed for that behaviour so the same absence is not reported
+  twice.
+- `BLOCKING_FINDINGS_OPEN` — a blocking finding is still `open` or
+  `resolution_proposed`.
+- `REVIEW_MISSING` — no review is recorded for the candidate.
+- `BASELINE_UNKNOWN` — the contract revision has no captured baseline.
+
+Advisory codes never affect eligibility:
+
+- `CRITERIA_PARTIALLY_COVERED` — at least one criterion is covered and at least
+  one is not.
+- `NON_BLOCKING_FINDINGS_OPEN` — a non-blocking finding is still open.
+- `CONTRACT_FRESHNESS_REVIEW_REQUIRED` — connected content changed, so the
+  contract should be reviewed, but no pinned fact is reported stale.
+
+Three `not_checked` entries are always present and never affect eligibility. They
+state the boundary of the result: Ody did not execute tests, scans or builds
+(`ODY_DID_NOT_EXECUTE_CHECKS`); evidence provenance is asserted by the caller
+rather than independently observed (`EVIDENCE_PROVENANCE_CALLER_ASSERTED`); and
+approver and reviewer names are unauthenticated local input
+(`IDENTITIES_UNAUTHENTICATED`).
+
+Each result also carries **candidate drift**, evaluated with the facts the
+readiness result already loaded:
+
+- `current` — no pinned fact is reported changed. Unrelated graph activity is
+  ignored.
+- `review_required` — a connected fact needs review: a constraining decision
+  changed, an incident relationship was retired, or the recorded repository can
+  no longer be resolved.
+- `stale` — a pinned fact no longer holds: authorization was revoked or
+  superseded, a scoped record revision was superseded or is missing, or the
+  candidate commit no longer exists.
+
+Drift is read-only and never changes eligibility. It reports why a previously
+accepted unit may need to be revisited. Revisiting accepted work means creating a
+**new authorized contract revision** and a new candidate; there is no reopening
+object and no mutation of the accepted record.
 
 ### Implementation checkpoints (6 tools)
 
@@ -1143,13 +1218,12 @@ should be read as claiming they are:
   working tree or a candidate commit; it does not **prevent** an edit. There is
   no host hook and no edit-time blocking, and symbol-level restrictions are not
   supported. Detection is not prevention.
-- Owner acceptance records. Candidate-scoped verification is not implemented
-  yet: a candidate records the scope verdict at its commit, but evidence is not
-  yet bound to a candidate. Reviews now bind to the candidate, but acceptance
-  readiness consumes them in a later phase. Checkpoint completion is also not
-  acceptance: a completed checkpoint records that the implementer finished the
-  unit, and no owner acceptance record exists yet.
-- Drift detection.
+- Owner acceptance records. Acceptance readiness reports whether a candidate has
+  a known blocker, and drift reports whether its pinned facts still hold, but no
+  acceptance decision is recorded. Candidate-scoped verification is now bound to
+  the candidate through the contract and commit; reviews bind to the candidate;
+  readiness consumes both. Checkpoint completion is also not acceptance: a
+  completed checkpoint records that the implementer finished the unit.
 - Record retirement. The `retire_record` change operation is not implemented;
   no supported path retires an engineering record today.
 - Role and profile management.
