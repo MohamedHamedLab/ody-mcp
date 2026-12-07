@@ -29,6 +29,11 @@ from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
 
+from .application.implementation_contract_authorization import (
+    ContractRevisionAuthorizationPreview,
+    authorize_contract_revision,
+    preview_contract_revision_authorization,
+)
 from .application.proposal_approval import (
     ProposalPreview,
     approve_proposal,
@@ -52,6 +57,7 @@ from .domain.proposals import Approval, ProposalStatus
 from .error_mapping import public_failure
 from .errors import AuthorizationRequiredError
 from .implementation_store import (
+    ImplementationContractError,
     authorize_implementation,
     preview_implementation_scope,
 )
@@ -109,10 +115,22 @@ def _build_parser() -> argparse.ArgumentParser:
 
     contract_parser = commands.add_parser(
         "authorize-implementation",
-        help="Preview and separately authorize a proposal's implementation scope.",
+        help=(
+            "Preview and separately authorize a proposal's implementation scope "
+            "or one contract revision."
+        ),
     )
     contract_parser.add_argument("--state", type=Path, required=True)
-    contract_parser.add_argument("--proposal", type=UUID, required=True)
+    contract_parser.add_argument(
+        "--proposal",
+        type=UUID,
+        help="Applied proposal whose implementation scope is being authorized.",
+    )
+    contract_parser.add_argument(
+        "--contract",
+        type=UUID,
+        help="Implementation contract whose exact revision is being authorized.",
+    )
     contract_parser.add_argument("--revision", type=int, required=True)
     contract_parser.add_argument(
         "--record",
@@ -489,6 +507,193 @@ def _run_approval(
         print(f"Proposal was already applied; existing approval returned ({outcome.approval.id}).")
 
 
+def _render_contract_revision_authorization(
+    preview: ContractRevisionAuthorizationPreview,
+) -> None:
+    print(f"Implementation contract: {preview.contract_id}")
+    print(f"Requested revision: {preview.requested_revision}")
+    print(f"Current revision: {preview.current_revision}")
+    print(f"State: {preview.state or 'unreadable'}")
+    print(f"Revision digest: {preview.digest or 'unavailable'}")
+    print(f"Created at: {preview.created_at.isoformat() if preview.created_at else 'unknown'}")
+    print(f"Rationale: {preview.rationale if preview.rationale is not None else 'none'}")
+
+    contract = preview.contract
+
+    if contract is None:
+        print("Contract document: not decodable")
+    else:
+        scope = contract.scope
+        print(f"Proposal: {scope.approval.proposal_id}")
+        print(f"Approval: {scope.approval.id}")
+        print(f"Proposal revision: {scope.approval.proposal_revision}")
+        print(f"Proposal digest: {scope.approval.proposal_digest}")
+        print(f"Baseline commit: {scope.baseline_commit or 'not recorded'}")
+        print(f"Allowed paths: {', '.join(scope.allowed_paths) or 'none recorded'}")
+        print(f"Prohibited paths: {', '.join(scope.prohibited_paths) or 'none recorded'}")
+
+        print("Exclusions:")
+        for statement in scope.exclusions or ("none recorded",):
+            print(f"- {statement}")
+
+        print("Assumptions:")
+        for statement in scope.assumptions or ("none recorded",):
+            print(f"- {statement}")
+
+        print("Open questions:")
+        for question in scope.open_questions or ("none recorded",):
+            print(f"- {question}")
+
+        print("Scoped records:")
+        for record in scope.records:
+            print(f"- {record.kind.value} {record.title} ({record.id}, revision {record.revision})")
+            print(f"  Statement: {record.statement}")
+
+            if isinstance(record, Behavior):
+                for criterion in record.acceptance_criteria:
+                    print(f"  Criterion {criterion.id}: {criterion.statement}")
+
+        print(f"Work type: {scope.work_type}")
+
+    validation = preview.validation
+    print(f"Eligible: {'yes' if validation.eligible else 'no'}")
+    print(f"Checked at graph revision: {validation.checked_at_graph_revision}")
+
+    print("Validation issues:")
+    for issue in validation.issues:
+        subject = f" subject {issue.subject_id}" if issue.subject_id is not None else ""
+        print(
+            f"- [{issue.category.value}] {issue.severity.value} "
+            f"{issue.code.value}{subject}: {issue.message}"
+        )
+
+    not_checked = [issue for issue in validation.issues if issue.severity.value == "not_checked"]
+    print("Not checked:")
+    for issue in not_checked or ():
+        print(f"- {issue.code.value}: {issue.message}")
+
+
+def _run_contract_revision_authorization(
+    parser: argparse.ArgumentParser,
+    store: ProjectStore,
+    args: argparse.Namespace,
+) -> None:
+    _require_interactive_terminal()
+
+    try:
+        preview = preview_contract_revision_authorization(
+            store,
+            args.contract,
+            args.revision,
+        )
+    except ImplementationContractError as error:
+        parser.exit(1, f"{error}\nNothing was changed.\n")
+
+    _render_contract_revision_authorization(preview)
+    print(
+        "Authorising records scope and does not verify the commit, check a diff "
+        "or restrict symbols."
+    )
+
+    if preview.digest is None:
+        parser.exit(1, "Revision digest is unavailable.\nNothing was changed.\n")
+
+    if preview.requested_revision != preview.current_revision:
+        parser.exit(
+            1,
+            f"Implementation contract revision {preview.requested_revision} is not "
+            f"current; the current revision is {preview.current_revision}.\n"
+            "Nothing was changed.\n",
+        )
+
+    if preview.state == "authorized":
+        try:
+            existing = authorize_contract_revision(
+                store,
+                args.contract,
+                args.revision,
+                _resolve_approver(args.approver),
+                expected_digest=preview.digest,
+            )
+        except ImplementationContractError as error:
+            parser.exit(1, f"{error}\nNothing was changed.\n")
+
+        if not existing.newly_authorized:
+            print(f"Authorized by: {existing.authorized_by}")
+            print(
+                "Authorized at: "
+                f"{existing.authorized_at.isoformat() if existing.authorized_at else 'unknown'}"
+            )
+            print(f"Authorized at graph revision: {existing.authorized_graph_revision}")
+            print(
+                f"Implementation contract revision {preview.requested_revision} is "
+                "already authorized. Nothing was changed."
+            )
+            return
+
+    if not preview.validation.eligible:
+        blocking = [issue for issue in preview.validation.issues if issue.severity.value == "error"]
+        lines = "\n".join(f"- {issue.code.value}: {issue.message}" for issue in blocking)
+        parser.exit(
+            1,
+            f"Implementation contract revision {preview.requested_revision} is not "
+            "eligible for authorization.\n"
+            f"Blocking issues:\n{lines}\nNothing was changed.\n",
+        )
+
+    authorized_by = _resolve_approver(args.approver)
+    confirmation = (
+        f"Authorize implementation contract {args.contract} "
+        f"revision {args.revision} digest {preview.digest} as {authorized_by}? [y/N]: "
+    )
+
+    if not _confirm(confirmation):
+        print("Implementation contract revision authorization cancelled. Nothing was changed.")
+
+        return
+
+    try:
+        outcome = authorize_contract_revision(
+            store,
+            args.contract,
+            args.revision,
+            authorized_by,
+            expected_digest=preview.digest,
+        )
+    except ImplementationContractError as error:
+        parser.exit(1, f"{error}\nNothing was changed.\n")
+
+    print(f"Implementation contract: {outcome.contract_id}")
+    print(f"Revision: {outcome.revision}")
+    print(f"State: {outcome.state}")
+    print(f"Authorized by: {outcome.authorized_by}")
+    print(f"Authorized at graph revision: {outcome.authorized_graph_revision}")
+
+
+def _validate_implementation_authorization_arguments(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+) -> None:
+    if (args.proposal is None) == (args.contract is None):
+        parser.error("provide exactly one of --proposal or --contract")
+
+    if args.contract is None:
+        return
+
+    proposal_only = {
+        "--record": args.record,
+        "--baseline-commit": args.baseline_commit,
+        "--allow": args.allow,
+        "--prohibit": args.prohibit,
+        "--exclude": args.exclude,
+    }
+    supplied = [name for name, value in proposal_only.items() if value]
+    if supplied:
+        parser.error(
+            f"{', '.join(supplied)} apply only to proposal mode (--proposal), not --contract"
+        )
+
+
 def _run_implementation_authorization(store: ProjectStore, args: argparse.Namespace) -> None:
     _require_interactive_terminal()
 
@@ -546,6 +751,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    if args.command == "authorize-implementation":
+        _validate_implementation_authorization_arguments(parser, args)
+
     store = ProjectStore(args.state)
 
     try:
@@ -571,7 +779,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             print(get_story_graph(store, args.story, args.source_commit).mermaid)
 
         elif args.command == "authorize-implementation":
-            _run_implementation_authorization(store, args)
+            if args.contract is not None:
+                _run_contract_revision_authorization(parser, store, args)
+            else:
+                _run_implementation_authorization(store, args)
 
         elif args.command == "serve":
             summary = store.get_summary()

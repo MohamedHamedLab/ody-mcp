@@ -434,7 +434,8 @@ def build_server(store: ProjectStore) -> MCPServer:
         List every revision of an implementation contract in order.
 
         Each entry reports the revision number, state (draft or authorized),
-        digest, creation time, rationale and whether it is current. A draft
+        digest, creation time, rationale, whether it is current and the
+        authorisation attribution recorded for that exact revision. A draft
         revision is not authorized scope and cannot authorize work.
         """
         return read_implementation_contract_history(store, contract_id)
@@ -485,7 +486,8 @@ def build_server(store: ProjectStore) -> MCPServer:
         This only stages a proposed scope change. A draft revision does not
         authorize work: scope loading, evidence recording and contract
         retrieval keep using the latest authorized revision until the owner
-        authorizes the draft through the CLI. Revision refuses while a
+        authorizes the draft. No MCP tool can authorize a revision; the
+        interactive owner CLI is the only path. Revision refuses while a
         previous draft is still awaiting authorization, and expected_revision
         must be the contract's current revision.
         """

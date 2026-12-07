@@ -270,15 +270,34 @@ def revise_with_widened_scope(store, contract):
 
 
 def authorize_revision_directly(store, contract_id, revision):
+    # Schema 13 makes revision-table attribution authoritative for every
+    # authorized revision, so this loader-focused test writes it directly.
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
+        attribution = connection.execute(
+            """
+            SELECT authorized_by, authorized_at, authorized_graph_revision
+            FROM implementation_contract_revisions
+            WHERE contract_id = ? AND revision = 1
+            """,
+            (str(contract_id),),
+        ).fetchone()
         connection.execute(
             """
             UPDATE implementation_contract_revisions
-            SET state = 'authorized'
+            SET state = 'authorized',
+                authorized_by = ?,
+                authorized_at = ?,
+                authorized_graph_revision = ?
             WHERE contract_id = ? AND revision = ?
             """,
-            (str(contract_id), revision),
+            (
+                attribution["authorized_by"],
+                attribution["authorized_at"],
+                attribution["authorized_graph_revision"],
+                str(contract_id),
+                revision,
+            ),
         )
 
 

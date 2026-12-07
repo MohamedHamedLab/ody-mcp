@@ -3,7 +3,7 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 12
+CURRENT_SCHEMA_VERSION = 13
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -373,6 +373,71 @@ def migrate_v11_to_v12(connection: sqlite3.Connection) -> None:
         )
 
 
+def migrate_v12_to_v13(connection: sqlite3.Connection) -> None:
+    # Revision-table columns become authoritative for authorisation
+    # attribution. Revision 1 is backfilled from the attribution already
+    # recorded in its implementation-contract payload; the payload itself and
+    # its digest are never rewritten. Draft revisions keep NULL attribution.
+    columns = {
+        row[1] for row in connection.execute("PRAGMA table_info(implementation_contract_revisions)")
+    }
+
+    for name, declaration in (
+        ("authorized_by", "TEXT"),
+        ("authorized_at", "TEXT"),
+        ("authorized_graph_revision", "INTEGER"),
+    ):
+        if name not in columns:
+            connection.execute(
+                f"ALTER TABLE implementation_contract_revisions ADD COLUMN {name} {declaration}"
+            )
+
+    rows = connection.execute(
+        """
+        SELECT contract_id, payload
+        FROM implementation_contract_revisions
+        WHERE revision = 1 AND authorized_by IS NULL
+        ORDER BY contract_id
+        """
+    ).fetchall()
+
+    for contract_id, payload in rows:
+        try:
+            document = json.loads(payload)
+            authorized_by = document["authorized_by"]
+            authorized_at = document["authorized_at"]
+            authorized_graph_revision = document["authorized_graph_revision"]
+
+            if not isinstance(authorized_by, str) or not authorized_by.strip():
+                raise ValueError("authorized_by is not a non-empty string")
+            if not isinstance(authorized_at, str):
+                raise ValueError("authorized_at is not a timestamp string")
+            if not isinstance(authorized_graph_revision, int) or isinstance(
+                authorized_graph_revision, bool
+            ):
+                raise ValueError("authorized_graph_revision is not an integer")
+        except (KeyError, TypeError, ValueError) as error:
+            raise MigrationError(
+                f"Cannot backfill implementation contract revision {contract_id}@1: {error}"
+            ) from error
+
+        connection.execute(
+            """
+            UPDATE implementation_contract_revisions
+            SET authorized_by = ?,
+                authorized_at = ?,
+                authorized_graph_revision = ?
+            WHERE contract_id = ? AND revision = 1 AND authorized_by IS NULL
+            """,
+            (
+                authorized_by,
+                authorized_at,
+                authorized_graph_revision,
+                contract_id,
+            ),
+        )
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -385,6 +450,7 @@ MIGRATIONS = {
     9: migrate_v9_to_v10,
     10: migrate_v10_to_v11,
     11: migrate_v11_to_v12,
+    12: migrate_v12_to_v13,
 }
 
 

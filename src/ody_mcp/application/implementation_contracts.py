@@ -100,7 +100,7 @@ def get_implementation_contract_history(
 ) -> ContractRevisionHistory:
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
-        require_schema_version(
+        schema_version = require_schema_version(
             connection,
             feature="Implementation contract revisions",
             minimum=12,
@@ -113,15 +113,28 @@ def get_implementation_contract_history(
             raise ImplementationContractError(f"Implementation contract not found: {contract_id}")
 
         current_revision = row["current_revision"]
-        rows = connection.execute(
-            """
-            SELECT revision, state, digest, created_at, rationale
-            FROM implementation_contract_revisions
-            WHERE contract_id = ?
-            ORDER BY revision
-            """,
-            (str(contract_id),),
-        ).fetchall()
+
+        if schema_version >= 13:
+            rows = connection.execute(
+                """
+                SELECT revision, state, digest, created_at, rationale,
+                       authorized_by, authorized_at, authorized_graph_revision
+                FROM implementation_contract_revisions
+                WHERE contract_id = ?
+                ORDER BY revision
+                """,
+                (str(contract_id),),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT revision, state, digest, created_at, rationale
+                FROM implementation_contract_revisions
+                WHERE contract_id = ?
+                ORDER BY revision
+                """,
+                (str(contract_id),),
+            ).fetchall()
 
         revisions = [
             ContractRevisionSummary(
@@ -131,6 +144,15 @@ def get_implementation_contract_history(
                 created_at=datetime.datetime.fromisoformat(revision["created_at"]),
                 rationale=revision["rationale"],
                 is_current=revision["revision"] == current_revision,
+                authorized_by=(revision["authorized_by"] if schema_version >= 13 else None),
+                authorized_at=(
+                    datetime.datetime.fromisoformat(revision["authorized_at"])
+                    if schema_version >= 13 and revision["authorized_at"] is not None
+                    else None
+                ),
+                authorized_graph_revision=(
+                    revision["authorized_graph_revision"] if schema_version >= 13 else None
+                ),
             )
             for revision in rows
         ]

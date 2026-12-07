@@ -48,12 +48,13 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v12** with an empty engineering graph.
+`init` creates a new database at **schema v13** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Recording an
 implementation contract's execution scope requires v11; reading existing
-contracts remains available from v7. Contract revision history requires v12.
-Request ids require v8:
+contracts remains available from v7. Contract revision history requires v12,
+and owner authorisation of a contract revision requires v13. Request ids
+require v8:
 on a v5-v7 database, `draft_change` and `revise_proposal` still work without a
 `request_id`. Record revision graph attribution requires v9: on a v5-v8
 database, `get_record` still returns the latest or exact revision, but an
@@ -68,8 +69,11 @@ attribution columns to proposals. The v10 to v11 upgrade adds nullable
 queryability; the stored contract payload remains the source of truth. The
 v11 to v12 upgrade gives contracts a revision history: every existing contract
 is backfilled as authorized revision 1 with a digest over its stored payload,
-and contracts gain a `current_revision` marker. Run an
-explicit migration when upgrading an existing database:
+and contracts gain a `current_revision` marker. The v12 to v13 upgrade adds
+nullable `authorized_by`, `authorized_at` and `authorized_graph_revision`
+columns to contract revisions and backfills revision 1 from the attribution
+already recorded in its payload. The payload and digest are not rewritten.
+Run an explicit migration when upgrading an existing database:
 
 ```bash
 uv run ody-mcp migrate --state "$ody_state"
@@ -331,7 +335,7 @@ for another focused change. [Verification guidance](.opencode/skills/verificatio
 | `serve` | Launch a local stdio MCP server from a configured client. |
 | `story-graph` | Export a story graph for a Git commit as Mermaid. |
 | `approve` | Preview and apply an exact proposal revision in the owner’s terminal. |
-| `authorize-implementation` | Authorize an exact implementation scope as the owner. |
+| `authorize-implementation` | Authorize an exact implementation scope or one contract revision as the owner. |
 
 Run `uv run ody-mcp --help` for the command list or use `--help` on a subcommand.
 
@@ -429,10 +433,49 @@ before confirming. Share the resulting contract ID with the Implementation and
 Quality Engineers. They can confirm which revisions it covers, which execution
 scope was recorded and whether any revisions have been superseded.
 
+### Authorizing a revised contract revision
+
+`revise_implementation_contract` only stages the next contract revision as a
+`draft`. A draft is not authorized scope. When the owner is ready, they
+authorize that exact revision through the same interactive command, using the
+contract ID and revision number:
+
+```bash
+uv run ody-mcp authorize-implementation \
+  --state "$ody_state" --contract "$ody_contract_id" --revision "$ody_revision"
+```
+
+The command shows the contract ID, requested and current revision, state,
+creation time, rationale and revision digest; the proposal ID, approval ID,
+proposal revision and digest; the baseline commit, allowed and prohibited
+paths, exclusion statements, assumptions, open questions, work type and every
+scoped record with its kind, revision, title, statement and acceptance
+criteria; and the full validation result, including `eligible`, the graph
+revision it checked, every issue with its category, severity, code and
+message, and a separate **Not checked** section. It prints explicitly:
+"Authorising records scope and does not verify the commit, check a diff or
+restrict symbols."
+
+The owner must confirm in an interactive terminal; the prompt defaults to
+cancel and nothing is written on an empty answer, anything other than `y` or
+`yes`, end-of-file or interrupt. The command refuses with exit code 1 and
+"Nothing was changed." when the requested revision is not current, the
+contract or revision cannot be loaded, or validation is not eligible; an
+ineligible result lists the blocking issue codes and messages by name. If the
+current revision is already authorized with the same digest, it prints the
+existing attribution and reports that it is already authorized without
+prompting. On confirmation the digest, current revision and attribution are
+re-read and re-validated inside one `BEGIN IMMEDIATE` transaction, so
+authorisation applies to the exact revision that was displayed and records the
+graph revision without changing it. Re-authorising the same revision and
+digest is an idempotent no-op; a different digest is an explicit mismatch.
+
 The execution scope is **recorded, not enforced**. Ody does not check that the
 recorded commit exists, does not compare a diff against the allowed and
 prohibited paths, and does not support symbol-level restrictions; none of those
-actions are claimed. Contracts authorized before schema v11 report
+actions are claimed. Contrast that with *authorising* a revision, which records
+the owner's scope decision but still does not verify the commit, check a diff
+or restrict symbols. Contracts authorized before schema v11 report
 `scope_recorded: false` and keep their original scope digest.
 
 ### Governance limitations
@@ -542,8 +585,17 @@ authorized revision when addressed by number, and reports whether it is
 current. Every revision stores the same implementation-contract document;
 only the revision state distinguishes `authorized` from `draft`. A scope-shaped
 draft written by the previous release is rejected by revision as not storing a
-contract document rather than being rewritten. A revised revision's own
-authorisation arrives in item 14.
+contract document rather than being rewritten.
+
+A draft revision can now be authorized by the owner through the interactive
+CLI. No MCP tool can authorize a revision; `revise_implementation_contract`
+always creates a draft. From schema v13 each revision carries its own
+`authorized_by`, `authorized_at` and `authorized_graph_revision`, reported per
+revision by `get_implementation_contract_history` and
+`get_implementation_contract`. A revised revision does not inherit revision
+1's attribution, even though its stored payload may still carry the values
+copied when the draft was staged. Revision 1's attribution was backfilled from
+its payload without changing the payload or digest.
 
 For contract-based verification, record evidence with the `contract_id` and
 the behavior's checked `verification.acceptance_criterion_ids`. The report
@@ -589,9 +641,8 @@ should be read as claiming they are:
   execution scope is not enforcement.
 - Review findings and acceptance records.
 - Drift detection.
-- Owner authorization of a revised implementation contract revision. A
-  revised contract stays a `draft` and cannot authorize work until that
-  authorization workflow is implemented in item 14.
+- Revocation or supersession of an authorized implementation contract
+  revision. Authorized revisions are not revoked or replaced by this release.
 - Record retirement. The `retire_record` change operation is not implemented;
   no supported path retires an engineering record today.
 - Role and profile management.
