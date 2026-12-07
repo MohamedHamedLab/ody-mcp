@@ -6,6 +6,7 @@ require capabilities that do not exist yet and are reported explicitly as
 ``not_checked``.
 """
 
+import datetime
 import re
 from enum import StrEnum
 from typing import cast
@@ -16,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 from ..domain.implementation import (
     BASELINE_COMMIT_PATTERN,
     ContractRevisionState,
+    ContractRevisionStatus,
     ImplementationContract,
 )
 from ..domain.knowledge import Behavior
@@ -392,6 +394,7 @@ def validate_implementation_contract_at_connection(
     state: ContractRevisionState | None = None
     contract: ImplementationContract | None = None
     freshness: ContractFreshness | None = None
+    status: ContractRevisionStatus | None = None
 
     schema_version = require_schema_version(
         connection,
@@ -437,6 +440,10 @@ def validate_implementation_contract_at_connection(
         revision_columns = "revision, payload, digest, state"
         if schema_version >= 13:
             revision_columns += ", authorized_graph_revision"
+        if schema_version >= 14:
+            revision_columns += (
+                ", revoked_by, revoked_at, revocation_reason, superseded_by_revision"
+            )
 
         revision_row = connection.execute(
             f"""
@@ -457,13 +464,29 @@ def validate_implementation_contract_at_connection(
             )
         else:
             state = cast(ContractRevisionState, revision_row["state"])
+            status = ContractRevisionStatus(
+                revision=selected,
+                state=state,
+                revoked_by=(revision_row["revoked_by"] if schema_version >= 14 else None),
+                revoked_at=(
+                    datetime.datetime.fromisoformat(revision_row["revoked_at"])
+                    if schema_version >= 14 and revision_row["revoked_at"] is not None
+                    else None
+                ),
+                revocation_reason=(
+                    revision_row["revocation_reason"] if schema_version >= 14 else None
+                ),
+                superseded_by_revision=(
+                    revision_row["superseded_by_revision"] if schema_version >= 14 else None
+                ),
+            )
             if state != "authorized" and require_authorized:
                 issues.append(
                     _issue(
                         ContractIssueCategory.STRUCTURAL,
                         ContractIssueCode.CONTRACT_STATE_NOT_AUTHORIZED,
                         (
-                            f"Implementation contract revision {selected} is a draft and "
+                            f"Implementation contract revision {selected} is {state} and "
                             "does not authorize work."
                         ),
                     )
@@ -509,7 +532,7 @@ def validate_implementation_contract_at_connection(
                     contract = None
 
     if contract is not None:
-        freshness = evaluate_contract_freshness(connection, contract)
+        freshness = evaluate_contract_freshness(connection, contract, status=status)
         _check_proposal_lineage(connection, contract, proposal_id, issues)
         _check_implementable_behavior(contract, issues)
         issues.extend(_freshness_issues(freshness))

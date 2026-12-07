@@ -410,9 +410,14 @@ def build_server(store: ProjectStore) -> MCPServer:
         verification for a commit.
 
         Omit revision to receive the highest authorized revision. Supply
-        revision to address one exact revision; a draft revision does not
-        authorize work and is refused. is_current reports whether the
-        returned revision is the contract's latest revision.
+        revision to address one exact revision, including a revoked or
+        superseded revision whose history remains readable; a draft revision
+        does not authorize work and is refused. is_current reports whether the
+        returned revision is the contract's latest revision. revision_state is
+        the exact stored lifecycle state: draft, authorized, revoked or
+        superseded. A revoked or superseded revision reports state stale and
+        its revocation or supersession attribution, and cannot authorize work.
+        No MCP tool can revoke or supersede a contract revision.
 
         freshness.state is fresh, review_required or stale and is derived
         from the current graph on every read; it is never stored and does not
@@ -420,7 +425,9 @@ def build_server(store: ProjectStore) -> MCPServer:
         affected record, decision or relationship in a deterministic order.
         Only changes connected to the contract's scoped records, constraining
         decisions and incident relationships affect freshness; unrelated
-        graph activity is ignored. Checks that need the Git adapter or
+        graph activity is ignored. A revoked authorization is reported as
+        AUTHORIZATION_REVOKED and a superseded one as AUTHORIZATION_SUPERSEDED,
+        both at stale severity. Checks that need the Git adapter or
         verification coverage are reported as not_checked and never change
         the state.
 
@@ -443,10 +450,14 @@ def build_server(store: ProjectStore) -> MCPServer:
         """
         List every revision of an implementation contract in order.
 
-        Each entry reports the revision number, state (draft or authorized),
-        digest, creation time, rationale, whether it is current and the
-        authorisation attribution recorded for that exact revision. A draft
-        revision is not authorized scope and cannot authorize work.
+        Each entry reports the revision number, state (draft, authorized,
+        revoked or superseded), digest, creation time, rationale, whether it
+        is current, the authorisation attribution and, where applicable, the
+        revocation attribution and the revision that superseded it. A draft
+        revision is not authorized scope and cannot authorize work; a revoked
+        or superseded revision no longer authorizes work but keeps its history,
+        attribution and evidence. No MCP tool can revoke or supersede a
+        contract revision.
         """
         return read_implementation_contract_history(store, contract_id)
 

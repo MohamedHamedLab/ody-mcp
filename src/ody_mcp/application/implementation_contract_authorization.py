@@ -74,11 +74,15 @@ class ContractRevisionAuthorizationMismatchError(ImplementationContractError):
     pass
 
 
+class ContractRevisionNotAuthorizableError(ImplementationContractError):
+    """An existing revision can never be promoted to authorized again."""
+
+
 def _require_authorization_schema(connection) -> int:
     return require_schema_version(
         connection,
         feature="Implementation contract revision authorization",
-        minimum=13,
+        minimum=14,
     )
 
 
@@ -197,6 +201,15 @@ def authorize_contract_revision(
                 f"Implementation contract revision {revision} not found: {contract_id}"
             )
 
+        stored_state = cast(ContractRevisionState, revision_row["state"])
+
+        if stored_state in ("revoked", "superseded"):
+            raise ContractRevisionNotAuthorizableError(
+                f"Implementation contract revision {revision} is {stored_state} and "
+                "cannot be authorized again. Its authorization is terminal; stage a "
+                "new revision instead."
+            )
+
         if revision != current_revision:
             raise ContractRevisionAuthorizationMismatchError(
                 f"Implementation contract revision {revision} is not current; "
@@ -208,8 +221,6 @@ def authorize_contract_revision(
                 f"Implementation contract revision {revision} digest does not match "
                 "the previewed digest."
             )
-
-        stored_state = cast(ContractRevisionState, revision_row["state"])
 
         if stored_state == "authorized":
             if (
@@ -272,6 +283,21 @@ def authorize_contract_revision(
             raise ContractRevisionAuthorizationMismatchError(
                 "The implementation contract revision changed concurrently."
             )
+
+        # Supersession happens in the same transaction as promotion. Only an
+        # authorized revision can be superseded; drafts and already-revoked
+        # revisions are untouched. Attribution, payload and digest are kept.
+        connection.execute(
+            """
+            UPDATE implementation_contract_revisions
+            SET state = 'superseded',
+                superseded_by_revision = ?
+            WHERE contract_id = ?
+              AND revision <> ?
+              AND state = 'authorized'
+            """,
+            (revision, str(contract_id), revision),
+        )
 
         return ContractRevisionAuthorizationOutcome(
             contract_id=contract_id,

@@ -17,7 +17,7 @@ from .proposals import Approval
 
 ImplementationRecord = Annotated[Requirement | Behavior, Field(discriminator="kind")]
 ContractState = Literal["authorized", "stale"]
-ContractRevisionState = Literal["draft", "authorized"]
+ContractRevisionState = Literal["draft", "authorized", "revoked", "superseded"]
 WorkType = Literal[
     "behavior_implementation",
     "refactor",
@@ -169,3 +169,20 @@ class ImplementationContract(BaseModel):
     authorized_by: NonEmptyText
     authorized_at: datetime
     authorized_graph_revision: int = Field(ge=1)
+
+
+class ContractRevisionStatus(BaseModel):
+    """The lifecycle and revocation facts recorded for one contract revision.
+
+    This is a read model over ``implementation_contract_revisions``. It never
+    contains the contract payload and cannot authorize work by itself.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    revision: int = Field(ge=1)
+    state: ContractRevisionState
+    revoked_by: str | None = None
+    revoked_at: datetime | None = None
+    revocation_reason: str | None = None
+    superseded_by_revision: int | None = None
