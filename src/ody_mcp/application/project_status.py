@@ -86,9 +86,9 @@ def _where_block(handoff: EngineeringHandoff) -> list[str]:
     )
     if candidate.exists and not candidate.is_attached_to_checkpoint and candidate.commit:
         commit = _value(candidate.commit, "candidate.commit")
+        block.append(f"- Unattached candidate: {commit}.")
         block.append(
-            f"- A candidate commit {commit} is recorded but is not attached to "
-            "the active checkpoint."
+            "- " + _value("It is not attached to the active checkpoint.", "candidate.attachment")
         )
     else:
         block.append(

@@ -396,6 +396,25 @@ def test_project_status_names_the_unimplemented_capabilities(project_store, appl
     assert "Drift" in not_implemented
 
 
+def test_project_status_renders_an_unattached_candidate_within_the_format(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    _write(repository, "src/api/x.py", "X = 2\n")
+    commit = _commit(repository, "registered but not attached")
+    candidate = register_implementation_candidate(
+        project_store, contract.id, 1, commit, "Implementer"
+    )
+
+    document = render_project_status_for(project_store, generated=_FIXED)
+
+    assert candidate.candidate_commit in document
+    assert "Unattached candidate" in document
+    assert "not attached" in document
+    assert all(len(line) <= 100 for line in document.splitlines())
+    assert 30 <= len(_body_lines(document)) <= 90
+
+
 def test_project_status_is_deterministic(project_store, applied, repository):
     _contract(project_store, applied, repository)
 
