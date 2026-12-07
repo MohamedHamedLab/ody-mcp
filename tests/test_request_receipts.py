@@ -344,6 +344,7 @@ def test_v7_to_v8_preserves_governed_state_and_digests(project_store, graph):
     database = project_store.database_path
 
     with project_store.connect() as connection:
+        connection.execute("DROP TABLE implementation_candidates")
         connection.execute("DROP TABLE request_receipts")
         connection.execute("UPDATE metadata SET value = 7 WHERE key = 'schema_version'")
 
@@ -394,6 +395,7 @@ def test_lower_version_migration_to_v8(project_store, version):
         else:
             connection.execute("DROP INDEX idx_implementation_evidence_contract")
             connection.execute("ALTER TABLE implementation_evidence DROP COLUMN contract_id")
+        connection.execute("DROP TABLE implementation_candidates")
         connection.execute("DROP TABLE implementation_contracts")
         connection.execute("DROP TABLE request_receipts")
         connection.execute(

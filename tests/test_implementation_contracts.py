@@ -240,6 +240,7 @@ def test_contract_migration_preserves_v6_evidence_and_graph(project_store, graph
     with project_store.connect() as connection:
         connection.execute("DROP INDEX idx_implementation_evidence_contract")
         connection.execute("ALTER TABLE implementation_evidence DROP COLUMN contract_id")
+        connection.execute("DROP TABLE implementation_candidates")
         connection.execute("DROP TABLE implementation_contracts")
         connection.execute("DROP TABLE request_receipts")
         connection.execute("UPDATE metadata SET value = 6 WHERE key = 'schema_version'")

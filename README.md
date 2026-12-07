@@ -48,7 +48,7 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v14** with an empty engineering graph.
+`init` creates a new database at **schema v16** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
 v6 or later, and implementation contracts require v7. Recording an
 implementation contract's execution scope requires v11; reading existing
@@ -84,7 +84,11 @@ adds nullable `repository_root`, `baseline_commit`, `baseline_dirty`,
 `baseline_dirty_paths` and `baseline_captured_at` columns to contract
 revisions. `baseline_commit` is backfilled only from a payload that recorded
 one; repository identity, dirty state and capture time stay NULL because no
-authorization captured them before this schema existed.
+authorization captured them before this schema existed. The v15 to v16 upgrade
+adds the `implementation_candidates` table, which records one immutable commit
+under one exact contract revision together with the scope verdict computed at
+registration. Nothing is backfilled, because no candidate existed before this
+schema existed.
 Run an explicit migration when upgrading an existing database:
 
 ```bash
@@ -521,7 +525,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **27 tools** over local stdio. The server uses the Python
+Ody exposes **29 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -534,9 +538,10 @@ returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
 `unsupported_newer`), `supported_schema_versions` (`minimum` and `current`) and
 the `graph_revision`. The capability flags include `request_receipts`,
 `implementation_evidence`, `implementation_contracts`, `contract_revisions`,
-`contract_validation`, `contract_scope_check`, `proposal_withdrawal`,
-`unicode_search`, `approval_preview`, `canonical_record_decoding`,
-`impact_prioritisation` and `public_error_vocabulary`.
+`contract_validation`, `contract_scope_check`, `implementation_candidates`,
+`proposal_withdrawal`, `unicode_search`, `approval_preview`,
+`canonical_record_decoding`, `impact_prioritisation` and
+`public_error_vocabulary`.
 
 A client can compare these values with what it expects to detect an outdated
 or incompatible server. Ody does not perform that comparison itself.
@@ -859,6 +864,36 @@ retired incident relationships and legacy graph attribution are visible
 through `freshness` but do not block eligibility; superseded or missing scoped
 records and a changed constraining decision remain blocking `error` issues.
 
+### Implementation candidates (2 tools)
+
+| Tool | Result |
+| --- | --- |
+| `register_implementation_candidate` | Resolve and store one immutable commit under an exact contract revision, with the scope verdict computed at that commit. |
+| `get_implementation_candidate` | Read one stored candidate and verify its digest. |
+
+A candidate is **one immutable commit** under one exact contract revision. A
+branch, tag, `HEAD`, other symbolic ref or dirty working tree is **not** a
+candidate, because each of those is mutable and would stop describing the same
+code. Registration resolves a full or abbreviated hexadecimal object name to
+the full commit and stores that full commit. An unknown commit is refused as
+`COMMIT_NOT_FOUND`, and a commit that does not descend from the contract's
+baseline is refused because it does not describe this implementation.
+
+The scope verdict is computed at that exact commit and stored with the
+candidate: `clean`, `violations` or `unchecked`. A candidate with violations is
+**recorded, not refused**, so the owner and reviewer see the out-of-scope paths
+instead of losing the fact that they were tried. The stored summary is bounded
+to 200 unique unauthorized paths and reports how many more were omitted; it
+never treats omitted paths as clean. The candidate's digest covers every
+stored field, so a row can be verified without trusting the database.
+
+Candidates are append-only. Registration never updates or deletes a candidate,
+and later calls never revisit an existing candidate's scope verdict. A new
+candidate inherits nothing from a prior candidate, so changing the candidate
+makes earlier candidate-scoped evidence inapplicable. Verification and review
+must bind to the specific candidate; candidate-scoped verification and review
+are Phase 5 work and are not implemented yet.
+
 ## Not yet implemented
 
 The following capabilities are not implemented, and nothing in this README
@@ -869,7 +904,9 @@ should be read as claiming they are:
   working tree or a candidate commit; it does not **prevent** an edit. There is
   no host hook and no edit-time blocking, and symbol-level restrictions are not
   supported. Detection is not prevention.
-- Review findings and acceptance records.
+- Review findings and acceptance records. Candidate-scoped verification and
+  review are not implemented yet: a candidate records the scope verdict at its
+  commit, but evidence is not yet bound to a candidate.
 - Drift detection.
 - Record retirement. The `retire_record` change operation is not implemented;
   no supported path retires an engineering record today.

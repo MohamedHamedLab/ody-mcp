@@ -13,6 +13,12 @@ from .application.impact import (
     ImpactAnalysis,
     ImpactAnalyzer,
 )
+from .application.implementation_candidates import (
+    get_implementation_candidate as read_implementation_candidate,
+)
+from .application.implementation_candidates import (
+    register_implementation_candidate as register_candidate,
+)
 from .application.implementation_contract_validation import (
     ImplementationContractValidation,
 )
@@ -76,6 +82,7 @@ from .application.traceability import (
 from .application.traceability import (
     get_traceability_report as read_traceability_report,
 )
+from .domain.candidates import ImplementationCandidate
 from .domain.evidence import (
     EvidencePage,
     ImplementationEvidence,
@@ -573,6 +580,45 @@ def build_server(store: ProjectStore) -> MCPServer:
             candidate_commit,
             include_untracked,
         )
+
+    @_register_tool()
+    def register_implementation_candidate(
+        contract_id: UUID,
+        revision: Annotated[int, Field(ge=1)],
+        candidate_commit: str,
+        created_by: str,
+    ) -> ImplementationCandidate:
+        """
+        Register one immutable commit under one exact contract revision.
+
+        A candidate is one immutable commit, not a branch, tag or working
+        tree: those are mutable, so they are refused and a full or
+        abbreviated hexadecimal object name is required. Registration
+        resolves and stores the full commit and records the scope verdict
+        computed at that commit. A candidate with violations is recorded,
+        never refused, so the owner and reviewer see the finding. Candidates
+        are append-only: registration never updates or deletes a candidate.
+
+        A new candidate inherits nothing from an earlier candidate.
+        Changing the candidate makes earlier candidate-scoped evidence
+        inapplicable; verification and review must bind to the specific
+        candidate. Candidate-scoped verification and review are Phase 5
+        work and are not implemented yet.
+        """
+        return register_candidate(store, contract_id, revision, candidate_commit, created_by)
+
+    @_register_tool()
+    def get_implementation_candidate(candidate_id: UUID) -> ImplementationCandidate:
+        """
+        Read one immutable implementation candidate and verify its digest.
+
+        A candidate records one commit under one contract revision and the
+        scope verdict computed when it was registered. It is immutable and
+        never deleted, so reading one never changes it, the graph revision or
+        any other row. A candidate with violations is returned as recorded,
+        not as a refusal.
+        """
+        return read_implementation_candidate(store, candidate_id)
 
     @_register_tool()
     def draft_change(

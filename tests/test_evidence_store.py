@@ -111,6 +111,7 @@ async def test_evidence_tools_require_confirmation_and_filter_source_commit(stor
 async def test_v5_keeps_existing_tools_working_until_evidence_migration(store):
     requirement = add_requirement(store)
     with store.connect() as connection:
+        connection.execute("DROP TABLE implementation_candidates")
         connection.execute("DROP TABLE implementation_evidence")
         connection.execute("DROP TABLE implementation_contracts")
         connection.execute("DROP TABLE request_receipts")
