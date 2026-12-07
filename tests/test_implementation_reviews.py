@@ -720,7 +720,7 @@ def test_migration_v18_to_v19_creates_empty_review_tables_without_backfill(tmp_p
         connection.execute("UPDATE metadata SET value = 18 WHERE key = 'schema_version'")
 
     assert MIGRATIONS[18] is migrate_v18_to_v19
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 19
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 20
     assert MINIMUM_SUPPORTED_SCHEMA_VERSION == 5
     assert store.get_summary().graph_revision == graph_revision
 
@@ -857,7 +857,7 @@ def test_fresh_database_already_has_the_review_tables(tmp_path):
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
 
-    assert CURRENT_SCHEMA_VERSION == 19
+    assert CURRENT_SCHEMA_VERSION == 20
     assert {"implementation_reviews", "implementation_findings"} <= tables
 
 

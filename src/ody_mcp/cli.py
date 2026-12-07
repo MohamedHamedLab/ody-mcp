@@ -29,6 +29,12 @@ from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
 
+from .application.acceptance_brief import (
+    AcceptanceBriefError,
+    AcceptanceBriefStaleError,
+    render_acceptance_brief_for,
+    verify_acceptance_brief,
+)
 from .application.checkpoint_brief import (
     BriefStaleError,
     CheckpointBriefError,
@@ -44,6 +50,12 @@ from .application.contract_document import (
 )
 from .application.engineering_handoff import get_engineering_handoff
 from .application.generated_markdown import write_atomically
+from .application.implementation_acceptance import (
+    AcceptancePreview,
+    ImplementationAcceptanceArgumentError,
+    preview_implementation_acceptance,
+    record_implementation_acceptance,
+)
 from .application.implementation_baseline import BaselineInspection, inspect_baseline
 from .application.implementation_checkpoint_approval import (
     CheckpointApprovalPreview,
@@ -447,6 +459,74 @@ def _build_parser() -> argparse.ArgumentParser:
             "Approver name. Falls back to ODY_APPROVER, then "
             "getpass.getuser(). The name is unverified local input."
         ),
+    )
+
+    accept_implementation_parser = commands.add_parser(
+        "accept-implementation",
+        help="Record the owner's acceptance of one exact implementation candidate.",
+        description=(
+            "Preview one exact candidate with its verification, findings, accepted "
+            "risks and every unchecked boundary, then require interactive "
+            "confirmation and record the acceptance atomically. Readiness is "
+            "recomputed inside the transaction, so a decision previewed against "
+            "one set of facts cannot be recorded against another. Acceptance is "
+            "the owner's judgement about this exact candidate; it does not mean "
+            "the code is correct. The accepting owner is resolved from "
+            "ODY_APPROVER, then getpass.getuser(). This is a cooperative "
+            "governance boundary, not an authenticated security boundary."
+        ),
+    )
+    accept_implementation_parser.add_argument("--state", type=Path, required=True)
+    accept_implementation_parser.add_argument("--candidate", type=UUID, required=True)
+    accept_implementation_parser.add_argument(
+        "--checkpoint",
+        type=UUID,
+        help="Checkpoint in the same contract revision that this acceptance covers.",
+    )
+    accept_implementation_parser.add_argument(
+        "--note",
+        help="A note recorded with the acceptance. Defaults to 'No note recorded.'.",
+    )
+    accept_implementation_parser.add_argument(
+        "--accept-risk",
+        action="append",
+        type=UUID,
+        default=[],
+        metavar="FINDING",
+        help=(
+            "Name a blocking finding whose risk the owner accepts. Repeat for "
+            "multiple findings. This waives only BLOCKING_FINDINGS_OPEN for that "
+            "exact finding id and waives no other blocking condition."
+        ),
+    )
+    accept_implementation_parser.add_argument(
+        "--file",
+        type=Path,
+        help=(
+            "A rendered acceptance brief. It must carry the same candidate and "
+            "readiness digest as the freshly previewed candidate, or acceptance "
+            "is refused before prompting."
+        ),
+    )
+
+    acceptance_brief_parser = commands.add_parser(
+        "acceptance-brief",
+        help="Render one candidate's acceptance brief as a digest-bound document.",
+        description=(
+            "Render one candidate's acceptance preview as a generated Markdown "
+            "brief: what is being accepted, the behaviour and criteria, "
+            "verification results, findings and accepted risks, what is not "
+            "checked, and what acceptance does and does not mean. Read-only: no "
+            "prompt and no database writes. The default path is "
+            ".ody/acceptances/acceptance-<id>.md under the project root."
+        ),
+    )
+    acceptance_brief_parser.add_argument("--state", type=Path, required=True)
+    acceptance_brief_parser.add_argument("--candidate", type=UUID, required=True)
+    acceptance_brief_parser.add_argument(
+        "--out",
+        type=Path,
+        help="Write the brief to this path instead of the default .ody path.",
     )
 
     return parser
@@ -1544,6 +1624,208 @@ def _run_checkpoint_approval(
     print(f"Approved at: {approved_at}")
 
 
+def _render_implementation_acceptance(
+    preview: AcceptancePreview,
+    *,
+    project: str,
+    project_id: str,
+    checkpoint_id: UUID | None = None,
+) -> None:
+    contract = preview.contract
+    print(f"Project: {project} ({project_id})")
+    print(f"Contract: {contract.id} revision {preview.candidate.contract_revision}")
+    print(f"Candidate: {preview.candidate.id}")
+    print(f"Candidate commit: {preview.candidate.candidate_commit}")
+    print(f"Baseline: {preview.candidate.baseline_commit}")
+    print(f"Checkpoint: {checkpoint_id or 'not supplied'}")
+
+    print("Scoped records:")
+    for record in sorted(contract.scope.records, key=lambda item: str(item.id)):
+        print(f"- {record.kind.value} {record.id}, revision {record.revision}: {record.title}")
+        if isinstance(record, Behavior):
+            print(f"  Statement: {record.statement}")
+            for criterion in record.acceptance_criteria:
+                print(f"  Criterion {criterion.id}: {criterion.statement}")
+
+    print("Verification:")
+    if not preview.verification:
+        print("- No scoped behaviour has derived verification.")
+    for item in preview.verification:
+        behavior = next(
+            (
+                record
+                for record in contract.scope.records
+                if isinstance(record, Behavior) and record.id == item.record_id
+            ),
+            None,
+        )
+        title = behavior.title if behavior is not None else str(item.record_id)
+        print(f"- {title} ({item.record_id}): {item.status}")
+        if item.uncovered_criterion_ids:
+            for criterion_id in item.uncovered_criterion_ids:
+                print(f"  Uncovered criterion: {criterion_id}")
+        else:
+            print("  Every scoped criterion has a passing observation.")
+
+    print("Findings:")
+    if not preview.findings:
+        print("- No finding is recorded for this candidate.")
+    for finding in preview.findings:
+        blocking = "blocking" if finding.blocking else "non-blocking"
+        print(
+            f"- {finding.id}: {finding.severity}, {blocking}, {finding.status}: "
+            f"{finding.description}"
+        )
+
+    print("Accepted risks:")
+    if not preview.accepted_risks:
+        print("- None.")
+    for finding in preview.accepted_risks:
+        print(f"- {finding.id}: {finding.description}")
+        print(f"  Reason for accepting: {finding.description}")
+
+    print("Readiness:")
+    print(f"- Eligible after waiver: {'yes' if preview.eligible else 'no'}")
+    for issue in preview.readiness.blocking:
+        print(f"- [blocking] {issue.code.value}: {issue.message}")
+    for issue in preview.readiness.advisory:
+        print(f"- [advisory] {issue.code.value}: {issue.message}")
+    for issue in preview.readiness.not_checked:
+        print(f"- [not_checked] {issue.code.value}: {issue.message}")
+
+    if not preview.eligible:
+        codes = ", ".join(code.value for code in preview.blocking_codes) or "unknown"
+        print(f"Blocking codes: {codes}")
+
+    print(
+        "Accepting a risk waives only BLOCKING_FINDINGS_OPEN for that exact finding id "
+        "and waives no other blocking condition."
+    )
+    print(
+        "Acceptance is the owner's judgement about this exact candidate and does not "
+        "mean the code is correct."
+    )
+
+
+def _run_implementation_acceptance(
+    parser: argparse.ArgumentParser,
+    store: ProjectStore,
+    args: argparse.Namespace,
+) -> None:
+    _require_interactive_terminal()
+
+    try:
+        preview = preview_implementation_acceptance(
+            store,
+            args.candidate,
+            tuple(args.accept_risk),
+        )
+    except (ImplementationAcceptanceArgumentError, ImplementationContractError) as error:
+        parser.exit(1, f"{error}\nNothing was changed.\n")
+
+    summary = store.get_summary()
+    _render_implementation_acceptance(
+        preview,
+        project=summary.project,
+        project_id=summary.project_id,
+        checkpoint_id=args.checkpoint,
+    )
+
+    if args.file is not None:
+        try:
+            verify_acceptance_brief(
+                args.file,
+                args.candidate,
+                preview.readiness_digest,
+            )
+        except AcceptanceBriefStaleError as error:
+            parser.exit(1, f"{error}\nNothing was changed.\n")
+        except AcceptanceBriefError as error:
+            parser.exit(
+                1,
+                f"Ody error [INVALID_ARGUMENT]: {error}\nNothing was changed.\n",
+            )
+
+    if preview.existing is not None:
+        existing = preview.existing
+        print(f"Existing acceptance: {existing.id}")
+        print(f"Accepted by: {existing.accepted_by}")
+        print(f"Accepted at: {existing.accepted_at.isoformat()}")
+        print(f"Readiness digest: {existing.readiness_digest}")
+        if preview.noop:
+            print(
+                "This candidate is already accepted with the same pinned facts. "
+                "Nothing was changed."
+            )
+            return
+        parser.exit(
+            1,
+            "An acceptance already exists for this candidate with different pinned "
+            "facts; nothing was recorded.\nNothing was changed.\n",
+        )
+
+    if not preview.eligible:
+        codes = ", ".join(code.value for code in preview.blocking_codes) or "unknown"
+        parser.exit(
+            1,
+            "The candidate is not eligible for acceptance. "
+            f"Blocking codes: {codes}\nNothing was changed.\n",
+        )
+
+    owner = _resolve_approver(None)
+
+    confirmation = (
+        f"Accept candidate {preview.candidate.id} commit "
+        f"{preview.candidate.candidate_commit} as {owner}? [y/N]: "
+    )
+
+    if not _confirm(confirmation):
+        print("Acceptance cancelled. Nothing was changed.")
+        return
+
+    try:
+        outcome = record_implementation_acceptance(
+            store,
+            args.candidate,
+            owner,
+            args.note,
+            tuple(args.accept_risk),
+            args.checkpoint,
+            expected_readiness_digest=preview.readiness_digest,
+            expected_candidate_commit=preview.candidate.candidate_commit,
+            expected_contract_digest=preview.contract.scope.digest,
+        )
+    except (ImplementationAcceptanceArgumentError, ImplementationContractError) as error:
+        parser.exit(1, f"{error}\nNothing was changed.\n")
+
+    acceptance = outcome.acceptance
+    print(f"Acceptance: {acceptance.id}")
+    print(f"Accepted by: {acceptance.accepted_by}")
+    print(f"Accepted at: {acceptance.accepted_at.isoformat()}")
+    print(f"Readiness digest: {acceptance.readiness_digest}")
+    if outcome.newly_recorded:
+        print("Acceptance recorded.")
+    else:
+        print("This candidate is already accepted with the same pinned facts. Nothing was changed.")
+
+
+def _run_acceptance_brief(store: ProjectStore, args: argparse.Namespace) -> None:
+    if args.out is not None:
+        target = args.out.expanduser().resolve()
+    else:
+        summary = store.get_summary()
+        target = (
+            Path(summary.repository_root)
+            / ".ody"
+            / "acceptances"
+            / f"acceptance-{str(args.candidate)[:12]}.md"
+        ).resolve()
+
+    document = render_acceptance_brief_for(store, args.candidate)
+    write_atomically(target, document, prefix=".acceptance-brief-")
+    print(target)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -1583,6 +1865,12 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         elif args.command == "contract-brief":
             _run_contract_brief(store, args)
+
+        elif args.command == "acceptance-brief":
+            _run_acceptance_brief(store, args)
+
+        elif args.command == "accept-implementation":
+            _run_implementation_acceptance(parser, store, args)
 
         elif args.command == "report":
             _run_report(store, args)

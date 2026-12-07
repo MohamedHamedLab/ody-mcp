@@ -137,6 +137,15 @@ class CandidateDrift(BaseModel):
     reasons: tuple[DriftReason, ...] = ()
 
 
+class AcceptanceDrift(BaseModel):
+    """Whether the facts pinned by an owner acceptance still hold."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    state: DriftState
+    reasons: tuple[DriftReason, ...] = ()
+
+
 class AcceptanceReadiness(BaseModel):
     """Derived readiness for one candidate, with its own drift observation."""
 
@@ -151,6 +160,7 @@ class AcceptanceReadiness(BaseModel):
     not_checked: tuple[ReadinessIssue, ...] = ()
     checked_at_graph_revision: int
     drift: CandidateDrift
+    acceptance_drift: AcceptanceDrift | None = None
     meaning: str = MEANING
 
 
@@ -649,21 +659,37 @@ def _evaluate(
     return contract, status, freshness, blocking, advisory, drift
 
 
-def acceptance_readiness(
-    store: ProjectStore,
+def _graph_revision(connection: sqlite3.Connection) -> int:
+    row = connection.execute("SELECT value FROM metadata WHERE key = 'graph_revision'").fetchone()
+    if row is None:
+        raise sqlite3.OperationalError("The graph revision metadata is missing.")
+    return row[0]
+
+
+def _acceptance_drift_for(
+    connection: sqlite3.Connection,
+    candidate_id: UUID,
+) -> AcceptanceDrift | None:
+    # Imported lazily so acceptance readiness does not depend on the acceptance
+    # module at import time; the acceptance module imports the drift types here.
+    from .implementation_acceptance import (
+        acceptance_drift_for_candidate_connection,
+    )
+
+    return acceptance_drift_for_candidate_connection(connection, candidate_id)
+
+
+def readiness_for_connection(
+    connection: sqlite3.Connection,
     candidate_id: UUID,
 ) -> AcceptanceReadiness:
-    """Derive acceptance readiness for one candidate without writing anything.
-
-    ``eligible`` is true only when no blocking issue was found. It means no known
-    blocker, never that the work is correct. The three ``not_checked`` entries
-    are always present and never change eligibility.
-    """
-    with store.connect(require_schema=True) as connection:
-        connection.execute("BEGIN")
-        require_schema_version(connection, feature=_FEATURE, minimum=_MINIMUM_SCHEMA)
-        candidate = _load_candidate(connection, candidate_id)
-        contract, _, _, blocking, advisory, drift = _evaluate(connection, candidate)
+    """Build one readiness result inside an existing transaction."""
+    candidate = _load_candidate(connection, candidate_id)
+    contract, _, _, blocking, advisory, drift = _evaluate(connection, candidate)
+    schema_version = require_schema_version(connection, feature=_FEATURE, minimum=5)
+    acceptance_drift = (
+        _acceptance_drift_for(connection, candidate_id) if schema_version >= 20 else None
+    )
 
     return AcceptanceReadiness(
         candidate_id=candidate.id,
@@ -673,9 +699,27 @@ def acceptance_readiness(
         blocking=tuple(blocking),
         advisory=tuple(advisory),
         not_checked=_NOT_CHECKED_ISSUES,
-        checked_at_graph_revision=store.get_summary().graph_revision,
+        checked_at_graph_revision=_graph_revision(connection),
         drift=drift,
+        acceptance_drift=acceptance_drift,
     )
+
+
+def acceptance_readiness(
+    store: ProjectStore,
+    candidate_id: UUID,
+) -> AcceptanceReadiness:
+    """Derive acceptance readiness for one candidate without writing anything.
+
+    ``eligible`` is true only when no blocking issue was found. It means no known
+    blocker, never that the work is correct. The three ``not_checked`` entries
+    are always present and never change eligibility. When an owner acceptance
+    exists, ``acceptance_drift`` reports whether its pinned facts still hold.
+    """
+    with store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        require_schema_version(connection, feature=_FEATURE, minimum=_MINIMUM_SCHEMA)
+        return readiness_for_connection(connection, candidate_id)
 
 
 def candidate_drift(

@@ -373,10 +373,10 @@ def test_migration_v8_to_v9_preserves_rows_and_leaves_attribution_unknown(tmp_pa
     assert len(before["revisions"]) == 2
 
     store = ProjectStore(database)
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 19
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 20
 
     after = v8_snapshot(database)
-    assert after["schema_version"] == 19
+    assert after["schema_version"] == 20
 
     for key in ("graph_revision", "revisions", "proposals", "proposal_revisions", "approvals"):
         assert after[key] == before[key], key
@@ -414,7 +414,7 @@ def test_migration_v8_to_v9_preserves_rows_and_leaves_attribution_unknown(tmp_pa
             assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
 
     # Running the migration again must not change the schema or data.
-    assert store.migrate_schema() == 19
+    assert store.migrate_schema() == 20
     assert v8_snapshot(database) == after
 
 
@@ -508,10 +508,10 @@ def test_migration_v9_to_v10_adds_nullable_withdrawal_columns(tmp_path):
 
     store = ProjectStore(database)
     assert MIGRATIONS[9] is migrate_v9_to_v10
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 19
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 20
 
     after = v9_snapshot(database)
-    assert after["schema_version"] == 19
+    assert after["schema_version"] == 20
 
     assert set(after["tables"]) - set(before["tables"]) == {
         "implementation_contract_revisions",
@@ -520,6 +520,7 @@ def test_migration_v9_to_v10_adds_nullable_withdrawal_columns(tmp_path):
         "implementation_checkpoint_events",
         "implementation_reviews",
         "implementation_findings",
+        "implementation_acceptances",
     }
 
     for key in (
@@ -560,7 +561,7 @@ def test_migration_v9_to_v10_adds_nullable_withdrawal_columns(tmp_path):
             assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 19
+    assert store.migrate_schema() == 20
     assert v9_snapshot(database) == after
 
 
@@ -675,10 +676,10 @@ def test_migration_v10_to_v11_adds_execution_scope_columns(tmp_path):
 
     store = ProjectStore(database)
     assert MIGRATIONS[10] is migrate_v10_to_v11
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 19
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 20
 
     after = v10_snapshot(database)
-    assert after["schema_version"] == 19
+    assert after["schema_version"] == 20
 
     assert set(after["tables"]) - set(before["tables"]) == {
         "implementation_contract_revisions",
@@ -687,6 +688,7 @@ def test_migration_v10_to_v11_adds_execution_scope_columns(tmp_path):
         "implementation_checkpoint_events",
         "implementation_reviews",
         "implementation_findings",
+        "implementation_acceptances",
     }
 
     for key in (
@@ -731,7 +733,7 @@ def test_migration_v10_to_v11_adds_execution_scope_columns(tmp_path):
             assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 19
+    assert store.migrate_schema() == 20
     assert v10_snapshot(database) == after
 
 
@@ -835,10 +837,10 @@ def test_migration_v11_to_v12_backfills_contract_revisions(tmp_path):
 
     store = ProjectStore(database)
     assert MIGRATIONS[11] is migrate_v11_to_v12
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 19
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 20
 
     after = v11_snapshot(database)
-    assert after["schema_version"] == 19
+    assert after["schema_version"] == 20
 
     for key in (
         "graph_revision",
@@ -861,6 +863,7 @@ def test_migration_v11_to_v12_backfills_contract_revisions(tmp_path):
         "implementation_checkpoint_events",
         "implementation_reviews",
         "implementation_findings",
+        "implementation_acceptances",
     }
 
     with sqlite3.connect(database) as connection:
@@ -915,7 +918,7 @@ def test_migration_v11_to_v12_backfills_contract_revisions(tmp_path):
             )
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 19
+    assert store.migrate_schema() == 20
     assert v11_snapshot(database) == after
 
 
@@ -1128,11 +1131,11 @@ def test_migration_v13_to_v14_adds_revocation_and_supersession_columns(tmp_path)
 
     store = ProjectStore(database)
     assert MIGRATIONS[13] is migrate_v13_to_v14
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 19
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 20
 
     with sqlite3.connect(database) as connection:
         connection.row_factory = sqlite3.Row
-        assert get_schema_version(connection) == 19
+        assert get_schema_version(connection) == 20
         columns = {
             row[1]: row
             for row in connection.execute("PRAGMA table_info(implementation_contract_revisions)")
@@ -1240,7 +1243,7 @@ def test_migration_v13_to_v14_adds_revocation_and_supersession_columns(tmp_path)
     with sqlite3.connect(database) as connection:
         migrate_v13_to_v14(connection)
     assert contract_revision_snapshot(database) == after
-    assert store.migrate_schema() == 19
+    assert store.migrate_schema() == 20
     assert contract_revision_snapshot(database) == after
 
 
@@ -1258,7 +1261,7 @@ def test_migration_v13_to_v14_is_safe_without_contract_revisions(tmp_path):
         )
 
     store = ProjectStore(database)
-    assert store.migrate_schema() == 19
+    assert store.migrate_schema() == 20
 
     with sqlite3.connect(database) as connection:
         connection.row_factory = sqlite3.Row

@@ -32,6 +32,7 @@ CAPABILITY_KEYS = {
     "implementation_checkpoints",
     "implementation_reviews",
     "acceptance_readiness",
+    "implementation_acceptance",
     "engineering_handoff",
     "proposal_withdrawal",
     "unicode_search",
@@ -54,6 +55,7 @@ BACKED_CAPABILITIES = {
     "implementation_checkpoints",
     "implementation_reviews",
     "acceptance_readiness",
+    "implementation_acceptance",
     "engineering_handoff",
     "proposal_withdrawal",
     "unicode_search",
@@ -274,6 +276,14 @@ def test_acceptance_readiness_capability_requires_v19(store, database_path):
 
     stamp_schema_version(database_path, 19)
     assert store.get_summary().capabilities["acceptance_readiness"] is True
+
+
+def test_implementation_acceptance_capability_requires_v20(store, database_path):
+    stamp_schema_version(database_path, 19)
+    assert store.get_summary().capabilities["implementation_acceptance"] is False
+
+    stamp_schema_version(database_path, 20)
+    assert store.get_summary().capabilities["implementation_acceptance"] is True
 
 
 def test_engineering_handoff_capability_requires_v17(store, database_path):

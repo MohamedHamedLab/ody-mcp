@@ -3,7 +3,7 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 19
+CURRENT_SCHEMA_VERSION = 20
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 # Before schema 18 a checkpoint had no plan and no owner approval. The upgrade
@@ -864,6 +864,38 @@ def migrate_v18_to_v19(connection: sqlite3.Connection) -> None:
     """)
 
 
+def migrate_v19_to_v20(connection: sqlite3.Connection) -> None:
+    # An acceptance is the owner's judgement about one exact candidate. It is
+    # append-only: one row per candidate, never updated or deleted. The row
+    # pins the facts it was given and binds to a digest. Nothing is backfilled:
+    # no acceptance existed before schema 20, so existing databases gain one
+    # empty table. The graph revision is not touched.
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS implementation_acceptances (
+            id TEXT PRIMARY KEY NOT NULL,
+            candidate_id TEXT NOT NULL,
+            contract_id TEXT NOT NULL,
+            contract_revision INTEGER NOT NULL CHECK (contract_revision >= 1),
+            checkpoint_id TEXT,
+            accepted_by TEXT NOT NULL,
+            accepted_at TEXT NOT NULL,
+            note TEXT NOT NULL,
+            accepted_risk_finding_ids TEXT NOT NULL
+                CHECK (json_valid(accepted_risk_finding_ids)),
+            pinned TEXT NOT NULL CHECK (json_valid(pinned)),
+            readiness_digest TEXT NOT NULL CHECK (length(readiness_digest) = 64),
+            digest TEXT NOT NULL CHECK (length(digest) = 64),
+            UNIQUE (candidate_id),
+            FOREIGN KEY (candidate_id)
+                REFERENCES implementation_candidates(id)
+                ON DELETE RESTRICT,
+            FOREIGN KEY (checkpoint_id)
+                REFERENCES implementation_checkpoints(id)
+                ON DELETE RESTRICT
+        )
+    """)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -883,6 +915,7 @@ MIGRATIONS = {
     16: migrate_v16_to_v17,
     17: migrate_v17_to_v18,
     18: migrate_v18_to_v19,
+    19: migrate_v19_to_v20,
 }
 
 

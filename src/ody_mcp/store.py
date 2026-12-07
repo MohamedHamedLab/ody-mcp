@@ -50,6 +50,7 @@ def _capabilities_for(schema_version: int) -> dict[str, bool]:
         "implementation_checkpoints": schema_version >= 18,
         "implementation_reviews": schema_version >= 19,
         "acceptance_readiness": schema_version >= 19,
+        "implementation_acceptance": schema_version >= 20,
         "engineering_handoff": schema_version >= 17,
         "proposal_withdrawal": schema_version >= 10,
         "unicode_search": True,
