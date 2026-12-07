@@ -500,7 +500,7 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
 
     store = ProjectStore(database)
 
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 17
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 18
 
     after = _snapshot(database)
 
@@ -509,7 +509,7 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
             connection.execute(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             ).fetchone()[0]
-            == 17
+            == 18
         )
 
         columns = {row[1]: row for row in connection.execute("PRAGMA table_info(request_receipts)")}

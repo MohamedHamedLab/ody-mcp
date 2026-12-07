@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from mcp import Client
+from pydantic import ValidationError
 from test_implementation_contracts import apply_fixture
 from test_scope_check import (
     _commit,
@@ -26,6 +27,11 @@ from test_scope_check import (
 
 from ody_mcp.application.implementation_candidates import (
     register_implementation_candidate,
+)
+from ody_mcp.application.implementation_checkpoint_approval import (
+    CheckpointApprovalMismatchError,
+    approve_implementation_checkpoint,
+    preview_checkpoint_approval,
 )
 from ody_mcp.application.implementation_checkpoints import (
     ImplementationCheckpointArgumentError,
@@ -42,7 +48,16 @@ from ody_mcp.application.implementation_contract_authorization import (
 )
 from ody_mcp.application.implementation_contract_revocation import revoke_contract_revision
 from ody_mcp.application.proposal_drafting import draft_proposal
-from ody_mcp.domain.knowledge import Requirement, RequirementKind
+from ody_mcp.cli import main
+from ody_mcp.domain.checkpoints import (
+    ImplementationPlan,
+    PlanCheck,
+    PlanFile,
+    PlanFunction,
+    PlanResponsibility,
+    canonical_plan_json,
+)
+from ody_mcp.domain.knowledge import Behavior, Requirement, RequirementKind
 from ody_mcp.domain.proposals import ReviseRecord
 from ody_mcp.implementation_store import (
     ImplementationContractError,
@@ -135,12 +150,78 @@ def _authorize_revision(store, contract_id, revision):
     )
 
 
-def _start(store, contract, title="Implement corrections", objective="Ship the unit."):
-    return start_implementation_checkpoint(store, contract.id, 1, title, objective, "Implementer")
+def plan(contract):
+    """A valid plan for the contract's scoped behaviour fixture."""
+    behavior = next(record for record in contract.scope.records if isinstance(record, Behavior))
+    criterion = behavior.acceptance_criteria[0].id
+
+    return ImplementationPlan(
+        approach="Implement the scoped correction behind the existing interface.",
+        responsibilities=(
+            PlanResponsibility(
+                name="Implementer",
+                what="Write the correction and its checks.",
+                why="One named owner for the unit keeps the change reviewable.",
+            ),
+        ),
+        files=(
+            PlanFile(
+                path="src/api/x.py",
+                change="modified",
+                purpose="Carry the corrected value.",
+            ),
+        ),
+        functions=(
+            PlanFunction(
+                name="correct",
+                file="src/api/x.py",
+                purpose="Apply the correction.",
+                proves=str(criterion),
+            ),
+        ),
+        new_concepts=(),
+        exclusions=("No schema change.",),
+        decisions_needed=(),
+        checks=(
+            PlanCheck(
+                criterion_id=str(criterion),
+                given="an inaccurate value",
+                when="the correction is applied",
+                then="the original provenance is preserved",
+                command="uv run pytest tests/test_implementation_checkpoints.py",
+            ),
+        ),
+        risks=("Different forks of intent and implementation.",),
+    )
+
+
+def _start(
+    store,
+    contract,
+    title="Implement corrections",
+    objective="Ship the unit.",
+    plan_value=None,
+):
+    return start_implementation_checkpoint(
+        store,
+        contract.id,
+        1,
+        title,
+        objective,
+        "Implementer",
+        plan_value or plan(contract),
+    )
+
+
+def _approve(store, checkpoint):
+    preview = preview_checkpoint_approval(store, checkpoint.id)
+    assert preview.plan_digest is not None
+    return approve_implementation_checkpoint(store, checkpoint.id, "Owner", preview.plan_digest)
 
 
 def _transitions(store, checkpoint, *steps):
     latest = checkpoint
+    _approve(store, latest)
     for kind, body in steps:
         detail = record_implementation_checkpoint_update(
             store, latest.id, kind, body, "Implementer"
@@ -213,16 +294,22 @@ def _snapshot(store, repository):
 # Starting ---------------------------------------------------------------------
 
 
-def test_start_records_an_open_checkpoint_with_no_events(project_store, applied, repository):
+def test_start_records_a_proposed_checkpoint_with_the_canonical_plan(
+    project_store, applied, repository
+):
     contract = _contract(project_store, applied, repository)
+    submitted = plan(contract)
 
-    checkpoint = _start(project_store, contract)
+    checkpoint = _start(project_store, contract, plan_value=submitted)
 
     assert checkpoint.contract_id == contract.id
     assert checkpoint.contract_revision == 1
     assert checkpoint.title == "Implement corrections"
     assert checkpoint.objective == "Ship the unit."
-    assert checkpoint.status == "open"
+    assert checkpoint.status == "proposed"
+    assert checkpoint.plan == submitted
+    assert checkpoint.approved_by is None
+    assert checkpoint.approved_at is None
     assert checkpoint.candidate_id is None
     assert checkpoint.created_by == "Implementer"
     assert checkpoint.updated_at >= checkpoint.created_at
@@ -233,7 +320,10 @@ def test_start_records_an_open_checkpoint_with_no_events(project_store, applied,
 
     rows = _checkpoint_rows(project_store)
     assert len(rows) == 1
-    assert rows[0]["status"] == "open"
+    assert rows[0]["status"] == "proposed"
+    assert rows[0]["plan"] == canonical_plan_json(submitted)
+    assert rows[0]["approved_by"] is None
+    assert rows[0]["approved_at"] is None
     assert rows[0]["candidate_id"] is None
     assert _event_rows(project_store) == []
 
@@ -249,7 +339,7 @@ def test_second_active_checkpoint_on_the_same_revision_is_refused(
 
     message = str(raised.value)
     assert str(first.id) in message
-    assert "open" in message
+    assert "proposed" in message
     assert len(_checkpoint_rows(project_store)) == 1
 
 
@@ -258,13 +348,14 @@ def test_a_completed_checkpoint_frees_the_revision_for_a_new_one(
 ):
     contract = _contract(project_store, applied, repository)
     first = _start(project_store, contract)
+    _approve(project_store, first)
     _transitions(project_store, first, ("progress", "Started."))
     complete_implementation_checkpoint(project_store, first.id, "Implementer", "Finished.")
 
     second = _start(project_store, contract, title="Next unit", objective="Continue work.")
 
     assert second.id != first.id
-    assert second.status == "open"
+    assert second.status == "proposed"
 
 
 def test_start_on_a_draft_revision_is_refused(project_store, applied, repository):
@@ -280,7 +371,7 @@ def test_start_on_a_draft_revision_is_refused(project_store, applied, repository
 
     with pytest.raises(ImplementationContractError, match="draft"):
         start_implementation_checkpoint(
-            project_store, contract.id, 2, "Title", "Objective", "Implementer"
+            project_store, contract.id, 2, "Title", "Objective", "Implementer", plan(contract)
         )
 
 
@@ -320,6 +411,7 @@ def test_start_without_a_captured_baseline_is_refused(project_store, applied, re
 
 def test_start_requires_title_objective_and_author(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
+    submitted = plan(contract)
 
     for title, objective, author in (
         ("   ", "Objective", "Implementer"),
@@ -327,7 +419,114 @@ def test_start_requires_title_objective_and_author(project_store, applied, repos
         ("Title", "Objective", "   "),
     ):
         with pytest.raises(ImplementationCheckpointArgumentError):
-            start_implementation_checkpoint(project_store, contract.id, 1, title, objective, author)
+            start_implementation_checkpoint(
+                project_store, contract.id, 1, title, objective, author, submitted
+            )
+
+    assert _checkpoint_rows(project_store) == []
+
+
+# Plan validation --------------------------------------------------------------
+
+
+def test_plan_models_reject_empty_text(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    document = plan(contract).model_dump()
+
+    with pytest.raises(ValidationError):
+        ImplementationPlan(**{**document, "approach": "   "})
+
+    with pytest.raises(ValidationError):
+        PlanResponsibility(name="  ", what="Write it.", why="It is needed.")
+
+    with pytest.raises(ValidationError):
+        PlanResponsibility(name="Implementer", what="Write it.", why="   ")
+
+
+def test_plan_models_reject_non_repository_paths(project_store, applied, repository):
+    for path in ("../x", "/abs/path", "src\\x"):
+        with pytest.raises(ValidationError):
+            PlanFile(path=path, change="new", purpose="Carry the change.")
+
+        with pytest.raises(ValidationError):
+            PlanFunction(
+                name="correct",
+                file=path,
+                purpose="Apply the change.",
+                proves="",
+            )
+
+
+def test_plan_criterion_id_and_proves_are_canonical_uuids(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    criterion = (
+        next(record for record in contract.scope.records if isinstance(record, Behavior))
+        .acceptance_criteria[0]
+        .id
+    )
+    upper = str(criterion).upper()
+
+    check = PlanCheck(
+        criterion_id=upper,
+        given="a value",
+        when="corrected",
+        then="it is preserved",
+        command="uv run pytest",
+    )
+    function = PlanFunction(
+        name="correct",
+        file="src/api/x.py",
+        purpose="Apply the change.",
+        proves=upper,
+    )
+
+    assert check.criterion_id == str(criterion)
+    assert function.proves == str(criterion)
+
+
+def test_start_refuses_empty_files_or_checks_for_behavior_implementation(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    base = plan(contract)
+
+    for changes in ({"files": ()}, {"checks": ()}):
+        with pytest.raises(ImplementationCheckpointArgumentError):
+            start_implementation_checkpoint(
+                project_store,
+                contract.id,
+                1,
+                "Title",
+                "Objective",
+                "Implementer",
+                base.model_copy(update=changes),
+            )
+
+    assert _checkpoint_rows(project_store) == []
+
+
+def test_start_refuses_a_criterion_outside_the_contract_scope(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    base = plan(contract)
+    stranger = str(uuid4())
+
+    bad_check = base.model_copy(
+        update={"checks": (base.checks[0].model_copy(update={"criterion_id": stranger}),)}
+    )
+    bad_proves = base.model_copy(
+        update={"functions": (base.functions[0].model_copy(update={"proves": stranger}),)}
+    )
+
+    for submitted in (bad_check, bad_proves):
+        with pytest.raises(ImplementationCheckpointArgumentError) as raised:
+            start_implementation_checkpoint(
+                project_store, contract.id, 1, "Title", "Objective", "Implementer", submitted
+            )
+        message = str(raised.value)
+        assert stranger in message
+        assert "revision 1" in message
+
+    assert _checkpoint_rows(project_store) == []
 
 
 # Permitted transitions --------------------------------------------------------
@@ -336,6 +535,7 @@ def test_start_requires_title_objective_and_author(project_store, applied, repos
 def test_progress_moves_open_to_in_progress(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
 
     detail = record_implementation_checkpoint_update(
         project_store, checkpoint.id, "progress", "Started the work.", "Implementer"
@@ -352,6 +552,7 @@ def test_blocker_moves_in_progress_to_blocked_and_resolution_returns(
 ):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
 
     blocked = record_implementation_checkpoint_update(
         project_store, checkpoint.id, "progress", "Started.", "Implementer"
@@ -375,6 +576,7 @@ def test_blocker_moves_in_progress_to_blocked_and_resolution_returns(
 def test_candidate_attach_moves_in_progress_to_candidate_ready(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
     _transitions(project_store, checkpoint, ("progress", "Started."))
     _write(repository, "src/api/x.py", "X = 2\n")
     candidate = register_implementation_candidate(
@@ -396,6 +598,7 @@ def test_candidate_ready_can_return_to_in_progress_with_progress(
 ):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
     _transitions(project_store, checkpoint, ("progress", "Started."))
     _write(repository, "src/api/x.py", "X = 2\n")
     candidate = register_implementation_candidate(
@@ -413,6 +616,7 @@ def test_candidate_ready_can_return_to_in_progress_with_progress(
 def test_candidate_ready_can_complete(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
     _transitions(project_store, checkpoint, ("progress", "Started."))
     _write(repository, "src/api/x.py", "X = 2\n")
     candidate = register_implementation_candidate(
@@ -430,6 +634,7 @@ def test_candidate_ready_can_complete(project_store, applied, repository):
 def test_in_progress_can_complete(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
     _transitions(project_store, checkpoint, ("progress", "Started."))
 
     detail = complete_implementation_checkpoint(
@@ -453,6 +658,7 @@ def _assert_refused(project_store, checkpoint_id, call, current, target):
 def test_blocker_from_open_is_refused(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
 
     _assert_refused(
         project_store,
@@ -469,6 +675,7 @@ def test_blocker_from_open_is_refused(project_store, applied, repository):
 def test_blocker_resolved_from_open_is_refused(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
 
     _assert_refused(
         project_store,
@@ -484,6 +691,7 @@ def test_blocker_resolved_from_open_is_refused(project_store, applied, repositor
 def test_attach_from_open_is_refused(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
     _write(repository, "src/api/x.py", "X = 2\n")
     candidate = register_implementation_candidate(
         project_store, contract.id, 1, _commit(repository, "candidate"), "Implementer"
@@ -503,6 +711,7 @@ def test_attach_from_open_is_refused(project_store, applied, repository):
 def test_complete_from_open_is_refused(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
 
     _assert_refused(
         project_store,
@@ -513,6 +722,54 @@ def test_complete_from_open_is_refused(project_store, applied, repository):
         "open",
         "completed",
     )
+
+
+def test_proposed_checkpoint_refuses_all_agent_events(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    _write(repository, "src/api/x.py", "X = 2\n")
+    candidate = register_implementation_candidate(
+        project_store, contract.id, 1, _commit(repository, "candidate"), "Implementer"
+    )
+
+    for kind, target in (
+        ("progress", "in_progress"),
+        ("blocker", "blocked"),
+        ("blocker_resolved", "in_progress"),
+        ("verification_recorded", "verification_recorded"),
+        ("note", "note"),
+    ):
+        with pytest.raises(ImplementationCheckpointArgumentError) as raised:
+            record_implementation_checkpoint_update(
+                project_store, checkpoint.id, kind, "Agent event.", "Implementer"
+            )
+        message = str(raised.value)
+        assert "proposed" in message
+        assert target in message
+
+    for call, target in (
+        (
+            lambda: attach_implementation_candidate(
+                project_store, checkpoint.id, candidate.id, "Implementer"
+            ),
+            "candidate_ready",
+        ),
+        (
+            lambda: complete_implementation_checkpoint(
+                project_store, checkpoint.id, "Implementer", "Done."
+            ),
+            "completed",
+        ),
+    ):
+        with pytest.raises(ImplementationCheckpointArgumentError) as raised:
+            call()
+        assert "proposed" in str(raised.value)
+        assert target in str(raised.value)
+
+    assert get_implementation_checkpoint(project_store, checkpoint.id).checkpoint.status == (
+        "proposed"
+    )
+    assert _event_rows(project_store) == []
 
 
 def test_progress_from_blocked_is_refused(project_store, applied, repository):
@@ -578,7 +835,7 @@ def test_candidate_from_another_revision_is_refused(project_store, applied, repo
     )
     _authorize_revision(project_store, contract.id, 2)
     checkpoint = start_implementation_checkpoint(
-        project_store, contract.id, 2, "Revision two", "Objective", "Implementer"
+        project_store, contract.id, 2, "Revision two", "Objective", "Implementer", plan(contract)
     )
     _transitions(project_store, checkpoint, ("progress", "Started."))
 
@@ -656,6 +913,7 @@ def test_completion_requires_a_summary(project_store, applied, repository):
 def test_events_are_append_only_and_contiguous(project_store, applied, repository):
     contract = _contract(project_store, applied, repository)
     checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
     for kind, body in (
         ("progress", "Started."),
         ("note", "Observed a detail."),
@@ -696,6 +954,114 @@ def test_events_are_append_only_and_contiguous(project_store, applied, repositor
     }
 
 
+# Owner approval ---------------------------------------------------------------
+
+
+def test_approval_moves_proposed_to_open_and_records_attribution(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    before = _snapshot(project_store, repository)
+
+    outcome = _approve(project_store, checkpoint)
+
+    assert outcome.newly_approved is True
+    approved = outcome.checkpoint
+    assert approved.id == checkpoint.id
+    assert approved.status == "open"
+    assert approved.approved_by == "Owner"
+    assert approved.approved_at is not None
+    assert approved.updated_at >= checkpoint.updated_at
+    assert _event_rows(project_store) == []
+
+    detail = get_implementation_checkpoint(project_store, checkpoint.id)
+    assert detail.checkpoint == approved
+    assert detail.events == ()
+
+    after = _snapshot(project_store, repository)
+    assert after["counts"] == before["counts"]
+    assert after["record_revisions"] == before["record_revisions"]
+    assert after["contract_revisions"] == before["contract_revisions"]
+    assert after["evidence"] == before["evidence"]
+    assert after["graph_revision"] == before["graph_revision"]
+    assert after["head"] == before["head"]
+    assert after["git_status"] == before["git_status"]
+
+
+def test_second_approval_with_the_same_digest_is_a_no_op(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    first = _approve(project_store, checkpoint)
+    rows_before = _checkpoint_rows(project_store)
+
+    again = _approve(project_store, checkpoint)
+
+    assert again.newly_approved is False
+    assert again.checkpoint == first.checkpoint
+    assert _checkpoint_rows(project_store) == rows_before
+
+
+def test_approval_refuses_a_stored_plan_that_differs_from_the_preview(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    preview = preview_checkpoint_approval(project_store, checkpoint.id)
+    original_digest = preview.plan_digest
+    assert original_digest is not None
+    assert approve_implementation_checkpoint(
+        project_store, checkpoint.id, "Owner", original_digest
+    ).newly_approved
+
+    changed = plan(contract).model_copy(update={"approach": "A different plan entirely."})
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "UPDATE implementation_checkpoints SET plan = ? WHERE id = ?",
+            (canonical_plan_json(changed), str(checkpoint.id)),
+        )
+
+    with pytest.raises(CheckpointApprovalMismatchError, match="differs"):
+        approve_implementation_checkpoint(project_store, checkpoint.id, "Owner", original_digest)
+
+
+def test_approval_refuses_a_checkpoint_that_is_already_in_progress(
+    project_store, applied, repository
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    preview = preview_checkpoint_approval(project_store, checkpoint.id)
+    _approve(project_store, checkpoint)
+    record_implementation_checkpoint_update(
+        project_store, checkpoint.id, "progress", "Started.", "Implementer"
+    )
+
+    with pytest.raises(ImplementationCheckpointArgumentError) as raised:
+        approve_implementation_checkpoint(
+            project_store, checkpoint.id, "Owner", preview.plan_digest
+        )
+
+    assert "in_progress" in str(raised.value)
+
+
+def test_approval_requires_an_approver_and_a_digest(project_store, applied, repository):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    digest = preview_checkpoint_approval(project_store, checkpoint.id).plan_digest
+    assert digest is not None
+
+    with pytest.raises(ImplementationCheckpointArgumentError):
+        approve_implementation_checkpoint(project_store, checkpoint.id, "   ", digest)
+
+    with pytest.raises(ImplementationCheckpointArgumentError):
+        approve_implementation_checkpoint(project_store, checkpoint.id, "Owner", "not-a-digest")
+
+    assert get_implementation_checkpoint(project_store, checkpoint.id).checkpoint.status == (
+        "proposed"
+    )
+
+
 def test_list_returns_checkpoints_for_a_contract_with_status_filter(
     project_store, applied, repository
 ):
@@ -704,6 +1070,11 @@ def test_list_returns_checkpoints_for_a_contract_with_status_filter(
     _transitions(project_store, first, ("progress", "Started."))
     complete_implementation_checkpoint(project_store, first.id, "Implementer", "Done.")
     second = _start(project_store, contract, title="Second", objective="Another unit.")
+
+    proposed = list_implementation_checkpoints(project_store, contract.id, "proposed")
+    assert [checkpoint.id for checkpoint in proposed] == [second.id]
+
+    _approve(project_store, second)
 
     everything = list_implementation_checkpoints(project_store, contract.id)
     assert {checkpoint.id for checkpoint in everything} == {first.id, second.id}
@@ -768,18 +1139,18 @@ def test_no_deletion_path_exists_and_foreign_keys_restrict(project_store, applie
 # Schema -----------------------------------------------------------------------
 
 
-def test_fresh_database_is_schema_seventeen_with_both_checkpoint_tables(tmp_path):
+def test_fresh_database_is_schema_eighteen_with_both_checkpoint_tables(tmp_path):
     repository = tmp_path / "repository"
     repository.mkdir()
     store = ProjectStore(tmp_path / "fresh.sqlite3")
     store.initialize(repository, "Fresh Project")
 
     with sqlite3.connect(store.database_path) as connection:
-        assert CURRENT_SCHEMA_VERSION == 17
+        assert CURRENT_SCHEMA_VERSION == 18
         version = connection.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()[0]
-        assert version == 17
+        assert version == 18
 
         checkpoints = {
             row[1]: row
@@ -792,6 +1163,9 @@ def test_fresh_database_is_schema_seventeen_with_both_checkpoint_tables(tmp_path
             "title",
             "objective",
             "status",
+            "plan",
+            "approved_by",
+            "approved_at",
             "candidate_id",
             "created_at",
             "created_by",
@@ -799,6 +1173,7 @@ def test_fresh_database_is_schema_seventeen_with_both_checkpoint_tables(tmp_path
         }
         assert checkpoints["id"][3] == 1
         assert checkpoints["contract_id"][3] == 1
+        assert checkpoints["plan"][3] == 1
 
         events = {
             row[1]: row
@@ -835,9 +1210,43 @@ def test_fresh_database_is_schema_seventeen_with_both_checkpoint_tables(tmp_path
             )
         }
 
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO implementation_checkpoints (
+                    id, contract_id, contract_revision, title, objective, status,
+                    plan, approved_by, approved_at, candidate_id, created_at,
+                    created_by, updated_at
+                )
+                VALUES ('a', 'b', 1, 'T', 'O', 'proposed', NULL, NULL, NULL, NULL,
+                        'now', 'A', 'now')
+                """
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO implementation_checkpoints (
+                    id, contract_id, contract_revision, title, objective, status,
+                    plan, approved_by, approved_at, candidate_id, created_at,
+                    created_by, updated_at
+                )
+                VALUES ('a', 'b', 1, 'T', 'O', 'proposed', 'not json', NULL, NULL,
+                        NULL, 'now', 'A', 'now')
+                """
+            )
+
     assert "Completion is not acceptance" in checkpoint_sql
-    for status in ("open", "in_progress", "blocked", "candidate_ready", "completed"):
+    for status in (
+        "proposed",
+        "open",
+        "in_progress",
+        "blocked",
+        "candidate_ready",
+        "completed",
+    ):
         assert status in checkpoint_sql
+    assert "CHECK (json_valid(plan))" in checkpoint_sql
+    assert "plan TEXT NOT NULL" in checkpoint_sql
     assert "CHECK (contract_revision >= 1)" in checkpoint_sql
     assert checkpoint_fks == {
         ("implementation_contracts", "contract_id", "RESTRICT"),
@@ -882,14 +1291,14 @@ def test_migration_from_simulated_sixteen_adds_tables_and_keeps_the_graph(tmp_pa
         connection.execute("DROP TABLE implementation_checkpoints")
         connection.execute("UPDATE metadata SET value = 16 WHERE key = 'schema_version'")
 
-    assert store.migrate_schema() == 17
+    assert store.migrate_schema() == 18
 
     with sqlite3.connect(store.database_path) as connection:
         assert (
             connection.execute(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             ).fetchone()[0]
-            == 17
+            == 18
         )
         tables = {
             row[0]
@@ -907,7 +1316,7 @@ def test_migration_from_simulated_sixteen_adds_tables_and_keeps_the_graph(tmp_pa
         }
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 17
+    assert store.migrate_schema() == 18
     assert store.get_summary().graph_revision == before_graph
 
     with store.connect(require_schema=True) as connection:
@@ -943,6 +1352,7 @@ async def test_checkpoint_tools_are_registered_and_start_reads_back(
                 "title": "MCP unit",
                 "objective": "Exercise the tool surface.",
                 "created_by": "Tool Implementer",
+                "plan": plan(contract).model_dump(mode="json"),
             },
         )
         assert not started.is_error
@@ -962,7 +1372,7 @@ async def test_checkpoint_tools_are_registered_and_start_reads_back(
         "list_implementation_checkpoints",
     } <= names
     assert not fetched.is_error
-    assert fetched.structured_content["checkpoint"]["status"] == "open"
+    assert fetched.structured_content["checkpoint"]["status"] == "proposed"
     assert fetched.structured_content["events"] == []
 
     after = (
@@ -971,3 +1381,149 @@ async def test_checkpoint_tools_are_registered_and_start_reads_back(
         project_store.get_summary().graph_revision,
     )
     assert after == before
+
+
+# CLI approval -----------------------------------------------------------------
+
+
+def _cli_args(store, checkpoint):
+    return [
+        "approve-checkpoint",
+        "--state",
+        str(store.database_path),
+        "--checkpoint",
+        str(checkpoint.id),
+        "--approver",
+        "Owner",
+    ]
+
+
+def test_cli_approve_checkpoint_requires_an_interactive_terminal(
+    project_store, applied, repository, monkeypatch, capsys
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    monkeypatch.setattr("ody_mcp.cli._is_interactive_terminal", lambda: False)
+
+    with pytest.raises(SystemExit) as raised:
+        main(_cli_args(project_store, checkpoint))
+
+    assert raised.value.code == 1
+    captured = capsys.readouterr()
+    assert "requires an interactive terminal" in captured.err
+    assert get_implementation_checkpoint(project_store, checkpoint.id).checkpoint.status == (
+        "proposed"
+    )
+
+
+@pytest.mark.parametrize("answer", ["", "n", "no thanks"])
+def test_cli_cancellation_leaves_the_checkpoint_proposed(
+    project_store, applied, repository, monkeypatch, capsys, answer
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    monkeypatch.setattr("ody_mcp.cli._is_interactive_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+
+    main(_cli_args(project_store, checkpoint))
+
+    captured = capsys.readouterr()
+    assert "cancelled" in captured.out.lower()
+    detail = get_implementation_checkpoint(project_store, checkpoint.id)
+    assert detail.checkpoint.status == "proposed"
+    assert detail.checkpoint.approved_by is None
+    assert detail.checkpoint.approved_at is None
+
+
+@pytest.mark.parametrize("error", [EOFError, KeyboardInterrupt])
+def test_cli_eof_and_interrupt_leave_the_checkpoint_proposed(
+    project_store, applied, repository, monkeypatch, capsys, error
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    monkeypatch.setattr("ody_mcp.cli._is_interactive_terminal", lambda: True)
+
+    def raise_error(prompt=""):
+        raise error()
+
+    monkeypatch.setattr("builtins.input", raise_error)
+
+    main(_cli_args(project_store, checkpoint))
+
+    captured = capsys.readouterr()
+    assert "cancelled" in captured.out.lower()
+    detail = get_implementation_checkpoint(project_store, checkpoint.id)
+    assert detail.checkpoint.status == "proposed"
+    assert detail.checkpoint.approved_by is None
+
+
+def test_cli_approval_flips_proposed_to_open_with_attribution(
+    project_store, applied, repository, monkeypatch, capsys
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    monkeypatch.setattr("ody_mcp.cli._is_interactive_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+
+    main(_cli_args(project_store, checkpoint))
+
+    captured = capsys.readouterr()
+    for section in (
+        "Approach:",
+        "Responsibilities:",
+        "Files:",
+        "Functions:",
+        "New concepts:",
+        "Exclusions:",
+        "Decisions needed:",
+        "Checks:",
+        "Given:",
+        "When:",
+        "Then:",
+        "Command:",
+        "Risks:",
+        "Contract scope:",
+    ):
+        assert section in captured.out
+
+    detail = get_implementation_checkpoint(project_store, checkpoint.id)
+    assert detail.checkpoint.status == "open"
+    assert detail.checkpoint.approved_by == "Owner"
+    assert detail.checkpoint.approved_at is not None
+    assert detail.events == ()
+    assert "approved" in captured.out.lower()
+
+
+def test_cli_approving_an_open_checkpoint_reports_the_recorded_approval(
+    project_store, applied, repository, monkeypatch, capsys
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    _approve(project_store, checkpoint)
+    before = _checkpoint_rows(project_store)
+    monkeypatch.setattr("ody_mcp.cli._is_interactive_terminal", lambda: True)
+
+    main(_cli_args(project_store, checkpoint))
+
+    captured = capsys.readouterr()
+    assert "already approved" in captured.out.lower()
+    assert _checkpoint_rows(project_store) == before
+
+
+def test_cli_refuses_a_checkpoint_in_a_non_approvable_status(
+    project_store, applied, repository, monkeypatch, capsys
+):
+    contract = _contract(project_store, applied, repository)
+    checkpoint = _start(project_store, contract)
+    _transitions(project_store, checkpoint, ("progress", "Started."))
+    before = _checkpoint_rows(project_store)
+    monkeypatch.setattr("ody_mcp.cli._is_interactive_terminal", lambda: True)
+
+    with pytest.raises(SystemExit) as raised:
+        main(_cli_args(project_store, checkpoint))
+
+    assert raised.value.code == 1
+    captured = capsys.readouterr()
+    assert "in_progress" in captured.err
+    assert "Nothing was changed" in captured.err
+    assert _checkpoint_rows(project_store) == before

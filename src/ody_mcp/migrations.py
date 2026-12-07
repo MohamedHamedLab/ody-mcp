@@ -3,8 +3,19 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 17
+CURRENT_SCHEMA_VERSION = 18
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
+
+# Before schema 18 a checkpoint had no plan and no owner approval. The upgrade
+# records that fact honestly: every pre-existing row gets this exact minimal
+# valid plan instead of fabricated responsibilities, files or checks. The
+# canonical form (sorted keys, compact separators) is also the document a
+# legacy row keeps forever; no agent can approve it as a behaviour plan.
+LEGACY_CHECKPOINT_PLAN_JSON = (
+    '{"approach":"No structured plan was captured: this checkpoint predates the '
+    'schema-18 plan requirement.","checks":[],"decisions_needed":[],"exclusions":[],'
+    '"files":[],"functions":[],"new_concepts":[],"responsibilities":[],"risks":[]}'
+)
 
 
 class MigrationError(Exception):
@@ -639,6 +650,142 @@ def migrate_v16_to_v17(connection: sqlite3.Connection) -> None:
     """)
 
 
+def migrate_v17_to_v18(connection: sqlite3.Connection) -> None:
+    # A checkpoint now starts proposed with a structured plan and owner
+    # approval attribution. SQLite cannot widen the status CHECK in place, so
+    # this migration rebuilds the table exactly as v13 -> v14 rebuilt the
+    # contract revisions. Every old column keeps its exact value and both
+    # foreign keys stay in place.
+    #
+    # Pre-existing rows get the same honest placeholder plan: no plan existed
+    # before schema 18, so the row says so rather than inventing
+    # responsibilities, files or checks. ``approved_by`` and ``approved_at``
+    # stay NULL and statuses are unchanged. Legacy rows are deliberately not
+    # validated against the behaviour-contract non-empty files/checks rule;
+    # they were created under schema 17, before that rule existed.
+    columns = {
+        row[1] for row in connection.execute("PRAGMA table_info(implementation_checkpoints)")
+    }
+
+    if "plan" in columns:
+        return
+
+    # Event rows reference checkpoints, so the parent cannot be dropped while
+    # the old event table exists. Both tables are rebuilt together and every
+    # explicit index is recreated afterwards. Data is copied with explicit
+    # column lists; no row is edited.
+    indexes = connection.execute(
+        """
+        SELECT name, sql
+        FROM sqlite_master
+        WHERE type = 'index'
+          AND tbl_name IN ('implementation_checkpoints', 'implementation_checkpoint_events')
+          AND sql IS NOT NULL
+        ORDER BY name
+        """
+    ).fetchall()
+
+    connection.execute("""
+        CREATE TABLE implementation_checkpoints_v18 (
+            -- Completion is not acceptance and never implies owner approval.
+            id TEXT PRIMARY KEY NOT NULL,
+            contract_id TEXT NOT NULL,
+            contract_revision INTEGER NOT NULL CHECK (contract_revision >= 1),
+            title TEXT NOT NULL,
+            objective TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (
+                status IN (
+                    'proposed',
+                    'open',
+                    'in_progress',
+                    'blocked',
+                    'candidate_ready',
+                    'completed'
+                )
+            ),
+            plan TEXT NOT NULL CHECK (json_valid(plan)),
+            approved_by TEXT,
+            approved_at TEXT,
+            candidate_id TEXT,
+            created_at TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+
+            FOREIGN KEY (contract_id)
+                REFERENCES implementation_contracts(id)
+                ON DELETE RESTRICT,
+
+            FOREIGN KEY (candidate_id)
+                REFERENCES implementation_candidates(id)
+                ON DELETE RESTRICT
+        )
+    """)
+
+    connection.execute("""
+        CREATE TABLE implementation_checkpoint_events_v18 (
+            id TEXT PRIMARY KEY NOT NULL,
+            checkpoint_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK (sequence >= 1),
+            kind TEXT NOT NULL CHECK (
+                kind IN (
+                    'progress',
+                    'blocker',
+                    'blocker_resolved',
+                    'candidate_attached',
+                    'verification_recorded',
+                    'note'
+                )
+            ),
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+
+            UNIQUE (checkpoint_id, sequence),
+
+            FOREIGN KEY (checkpoint_id)
+                REFERENCES implementation_checkpoints_v18(id)
+                ON DELETE RESTRICT
+        )
+    """)
+
+    connection.execute(
+        """
+        INSERT INTO implementation_checkpoints_v18 (
+            id, contract_id, contract_revision, title, objective, status,
+            plan, approved_by, approved_at, candidate_id, created_at,
+            created_by, updated_at
+        )
+        SELECT
+            id, contract_id, contract_revision, title, objective, status,
+            ?, NULL, NULL, candidate_id, created_at, created_by, updated_at
+        FROM implementation_checkpoints
+        """,
+        (LEGACY_CHECKPOINT_PLAN_JSON,),
+    )
+
+    connection.execute("""
+        INSERT INTO implementation_checkpoint_events_v18 (
+            id, checkpoint_id, sequence, kind, body, created_at, created_by
+        )
+        SELECT
+            id, checkpoint_id, sequence, kind, body, created_at, created_by
+        FROM implementation_checkpoint_events
+    """)
+
+    connection.execute("DROP TABLE implementation_checkpoint_events")
+    connection.execute("DROP TABLE implementation_checkpoints")
+    connection.execute(
+        "ALTER TABLE implementation_checkpoints_v18 RENAME TO implementation_checkpoints"
+    )
+    connection.execute(
+        "ALTER TABLE implementation_checkpoint_events_v18 "
+        "RENAME TO implementation_checkpoint_events"
+    )
+
+    for _name, sql in indexes:
+        connection.execute(sql)
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -656,6 +803,7 @@ MIGRATIONS = {
     14: migrate_v14_to_v15,
     15: migrate_v15_to_v16,
     16: migrate_v16_to_v17,
+    17: migrate_v17_to_v18,
 }
 
 

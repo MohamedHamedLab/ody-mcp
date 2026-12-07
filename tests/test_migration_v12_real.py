@@ -349,14 +349,14 @@ def test_genuine_v11_database_backfills_contract_revisions(tmp_path):
 
     store = ProjectStore(database)
 
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 17
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 18
 
     after = _snapshot(database)
 
     with sqlite3.connect(database) as connection:
         connection.row_factory = sqlite3.Row
 
-        assert get_schema_version(connection) == 17
+        assert get_schema_version(connection) == 18
 
         contract_columns = {
             row[1]: row for row in connection.execute("PRAGMA table_info(implementation_contracts)")
@@ -448,5 +448,5 @@ def test_genuine_v11_database_backfills_contract_revisions(tmp_path):
         )
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 17
+    assert store.migrate_schema() == 18
     assert _snapshot(database) == after
