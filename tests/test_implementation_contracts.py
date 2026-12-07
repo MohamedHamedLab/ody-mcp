@@ -184,7 +184,7 @@ def test_contract_verification_scopes_commit_revision_and_criteria(
     )
     evidence.record(evidence_for(behavior, contract_id=authorized.id))
     report = get_implementation_contract(project_store, authorized.id, COMMIT)
-    assert report.verification.status == "incomplete"
+    assert report.verification.status == "stale"
     assert report.verification.uncovered_criteria == {
         behavior.id: list(behavior.acceptance_criteria)
     }
@@ -209,9 +209,39 @@ def test_contract_verification_scopes_commit_revision_and_criteria(
         evidence_for(behavior, contract_id=authorized.id, criteria=(criterion_id,))
     )
     report = get_implementation_contract(project_store, authorized.id, COMMIT)
-    assert report.verification.status == "passed"
+    assert report.verification.status == "failed"
     assert report.verification.uncovered_criteria == {}
     assert saved in [item.latest_evidence for item in report.verification.progress]
+
+
+def test_contract_verification_uses_shared_vocabulary_and_coverage(
+    project_store, authorized, graph
+):
+    requirement, behavior = (
+        next(
+            record
+            for record in authorized.scope.records
+            if record.id == graph[index].id
+        )
+        for index in (0, 2)
+    )
+    criterion_ids = tuple(criterion.id for criterion in behavior.acceptance_criteria)
+    evidence = EvidenceStore(project_store)
+    evidence.record(evidence_for(requirement, contract_id=authorized.id))
+    evidence.record(
+        evidence_for(behavior, contract_id=authorized.id, criteria=criterion_ids)
+    )
+
+    report = get_implementation_contract(project_store, authorized.id, COMMIT)
+
+    assert report.verification.status == "verified"
+    assert report.verification.uncovered_criteria == {}
+    assert all(item.status == "verified" for item in report.verification.progress)
+    covered = {
+        item.record_id: item.covered_criterion_ids
+        for item in report.verification.progress
+    }
+    assert covered == {requirement.id: [], behavior.id: list(criterion_ids)}
 
 
 def test_contract_migration_preserves_v6_evidence_and_graph(

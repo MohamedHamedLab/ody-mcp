@@ -6,6 +6,7 @@ from mcp import Client
 from ody_mcp.application.story_graph import StoryGraph, get_story_graph
 from ody_mcp.cli import main
 from ody_mcp.domain.evidence import ImplementationEvidence, VerificationEvidence
+from ody_mcp.domain.knowledge import AcceptanceCriterion
 from ody_mcp.domain.relationships import RecordReference, Relationship, RelationshipKind
 from ody_mcp.evidence_store import EvidenceStore
 from ody_mcp.knowledge_store import KnowledgeStore
@@ -17,7 +18,13 @@ OTHER_COMMIT = "b" * 40
 
 
 def record_evidence(
-    store, record, outcome=None, *, commit=COMMIT, method="acceptance tests"
+    store,
+    record,
+    outcome=None,
+    *,
+    commit=COMMIT,
+    method="acceptance tests",
+    criteria=(),
 ):
     return EvidenceStore(store).record(
         ImplementationEvidence(
@@ -32,12 +39,26 @@ def record_evidence(
                     outcome=outcome,
                     summary=f"Fixture result: {outcome}",
                     references=("ci://runs/42",),
+                    acceptance_criterion_ids=criteria,
                 )
                 if outcome is not None
                 else None
             ),
         )
     )
+
+
+def revise_behavior(store, behavior, criteria):
+    return KnowledgeStore(store).append_revision(
+        behavior.model_copy(
+            update={"revision": behavior.revision + 1, "acceptance_criteria": criteria}
+        ),
+        expected_revision=behavior.revision,
+    )
+
+
+def progress_for(result, record):
+    return next(item for item in result.progress if item.record_id == record.id)
 
 
 def test_story_graph_shows_real_links_and_excludes_external_nodes(project_store, graph):
@@ -66,8 +87,8 @@ def test_story_graph_shows_real_links_and_excludes_external_nodes(project_store,
     assert (
         result.context.behaviors[0].acceptance_criteria == behavior.acceptance_criteria
     )
-    assert result.status == "incomplete_verification"
-    assert result.record_counts == {"no_evidence": 2}
+    assert result.status == "not_verified"
+    assert result.record_counts == {"not_verified": 2}
     assert result.mermaid.startswith("flowchart LR\n")
     assert f"n{behavior.id.hex} -->|belongs to| n{story.id.hex}" in result.mermaid
     assert f"n{story.id.hex} -->|satisfies| n{requirement.id.hex}" in result.mermaid
@@ -77,15 +98,13 @@ def test_story_graph_shows_real_links_and_excludes_external_nodes(project_store,
     assert project_store.get_summary() == before
 
 
-def test_story_graph_evidence_matches_revision_commit_and_method(project_store, graph):
+def test_story_graph_evidence_must_match_revision_and_commit(project_store, graph):
     requirement, story, behavior, _ = graph
     record_evidence(project_store, requirement, "passed", commit=OTHER_COMMIT)
     record_evidence(project_store, behavior)
     partial = get_story_graph(project_store, story.id, COMMIT)
-    assert partial.record_counts == {
-        "evidence_out_of_scope": 1,
-        "implementation_recorded": 1,
-    }
+    assert partial.record_counts == {"stale": 1, "not_verified": 1}
+    assert partial.status == "stale"
 
     failed = record_evidence(project_store, requirement, "failed")
     blocked = record_evidence(project_store, behavior, "blocked")
@@ -93,39 +112,34 @@ def test_story_graph_evidence_matches_revision_commit_and_method(project_store, 
     mixed = get_story_graph(project_store, story.id, COMMIT)
     assert mixed.status == "failed"
     assert mixed.record_counts == {"failed": 1, "blocked": 1}
-    assert failed in mixed.progress[0].latest_verifications_by_method
-    assert blocked in mixed.progress[1].latest_verifications_by_method
+    assert (
+        failed
+        in progress_for(mixed, requirement).observations_by_method["acceptance tests"]
+    )
+    assert (
+        blocked
+        in progress_for(mixed, behavior).observations_by_method["acceptance tests"]
+    )
 
-    passed = record_evidence(project_store, requirement, "passed")
-    assert get_story_graph(project_store, story.id, COMMIT).status == "blocked"
-    record_evidence(project_store, behavior, "passed")
-    ready = get_story_graph(project_store, story.id, COMMIT)
-    assert ready.status == "passed"
-    assert ready.record_counts == {"passed": 2}
-    assert ready.progress[0].latest_evidence == passed
-    assert failed not in ready.progress[0].latest_verifications_by_method
-    assert "Recorded checks passed" in ready.mermaid
-    assert get_story_graph(project_store, story.id).status == "commit_required"
+    assert get_story_graph(project_store, story.id).status == "not_verified"
 
     revised = requirement.model_copy(
         update={"revision": 2, "statement": "Revised requirement."}
     )
     KnowledgeStore(project_store).append_revision(revised, expected_revision=1)
     changed = get_story_graph(project_store, story.id, COMMIT)
-    assert changed.status == "incomplete_verification"
-    assert changed.progress[0].record_revision == 2
-    assert changed.progress[0].latest_evidence == passed
-    assert changed.progress[0].latest_verifications_by_method == []
+    requirement_progress = progress_for(changed, revised)
+    assert requirement_progress.record_revision == 2
+    assert requirement_progress.status == "stale"
+    assert requirement_progress.observations == []
+    assert failed in requirement_progress.stale_evidence
 
 
 def test_story_graph_handles_missing_specification_and_schema_v5(project_store, graph):
     _, story, _, _ = graph
     isolated = story.model_copy(update={"id": uuid4()})
     KnowledgeStore(project_store).append_revision(isolated, expected_revision=0)
-    assert (
-        get_story_graph(project_store, isolated.id, COMMIT).status
-        == "incomplete_specification"
-    )
+    assert get_story_graph(project_store, isolated.id, COMMIT).status == "not_verified"
 
     with project_store.connect() as connection:
         connection.execute("DROP TABLE implementation_evidence")
@@ -133,11 +147,120 @@ def test_story_graph_handles_missing_specification_and_schema_v5(project_store, 
         connection.execute("UPDATE metadata SET value = 5 WHERE key = 'schema_version'")
 
     report = get_story_graph(project_store, story.id, COMMIT)
-    assert report.status == "evidence_unavailable"
+    assert report.status == "not_verified"
     assert not report.evidence_available
-    assert report.record_counts == {"evidence_unavailable": 2}
+    assert report.record_counts == {"not_verified": 2}
     assert len(report.context.relationships) == 4
     assert project_store.get_summary().schema_version == 5
+
+
+def test_passing_observation_without_criteria_does_not_verify_behavior(
+    project_store, graph
+):
+    _, story, behavior, _ = graph
+    record_evidence(project_store, behavior, "passed")
+
+    result = get_story_graph(project_store, story.id, COMMIT)
+
+    behavior_progress = progress_for(result, behavior)
+    assert behavior_progress.status == "not_verified"
+    assert behavior_progress.covered_criterion_ids == []
+    assert behavior_progress.uncovered_criteria == list(behavior.acceptance_criteria)
+    assert result.status == "not_verified"
+    assert "Recorded checks passed" not in result.mermaid
+
+
+def test_behavior_with_one_of_two_criteria_is_partially_verified(project_store, graph):
+    _, story, behavior, _ = graph
+    first = AcceptanceCriterion(id=uuid4(), statement="First criterion.")
+    second = AcceptanceCriterion(id=uuid4(), statement="Second criterion.")
+    revised = revise_behavior(project_store, behavior, (first, second))
+
+    record_evidence(project_store, revised, "passed", criteria=(first.id,))
+    result = get_story_graph(project_store, story.id, COMMIT)
+
+    behavior_progress = progress_for(result, revised)
+    assert behavior_progress.status == "partially_verified"
+    assert behavior_progress.covered_criterion_ids == [first.id]
+    assert behavior_progress.uncovered_criteria == [second]
+    assert result.status == "partially_verified"
+
+
+def test_same_method_failure_is_not_hidden_by_a_later_pass(project_store, graph):
+    _, story, behavior, _ = graph
+    first = AcceptanceCriterion(id=uuid4(), statement="First criterion.")
+    second = AcceptanceCriterion(id=uuid4(), statement="Second criterion.")
+    revised = revise_behavior(project_store, behavior, (first, second))
+
+    failed = record_evidence(project_store, revised, "failed", criteria=(first.id,))
+    passed = record_evidence(project_store, revised, "passed", criteria=(second.id,))
+    result = get_story_graph(project_store, story.id, COMMIT)
+
+    behavior_progress = progress_for(result, revised)
+    observations = behavior_progress.observations_by_method["acceptance tests"]
+    assert failed in observations
+    assert passed in observations
+    assert behavior_progress.status == "failed"
+    assert result.status == "failed"
+    assert result.status != "verified"
+
+
+def test_evidence_for_another_commit_is_stale(project_store, graph):
+    requirement, story, behavior, _ = graph
+    record_evidence(project_store, requirement, "passed", commit=OTHER_COMMIT)
+    record_evidence(
+        project_store,
+        behavior,
+        "passed",
+        commit=OTHER_COMMIT,
+        criteria=(behavior.acceptance_criteria[0].id,),
+    )
+
+    result = get_story_graph(project_store, story.id, COMMIT)
+
+    assert result.status == "stale"
+    assert result.record_counts == {"stale": 2}
+    for item in result.progress:
+        assert item.status == "stale"
+        assert item.observations == []
+        assert item.stale_evidence
+
+
+def test_evidence_for_another_revision_is_stale(project_store, graph):
+    _, story, behavior, _ = graph
+    criterion = behavior.acceptance_criteria[0]
+    recorded = record_evidence(
+        project_store, behavior, "passed", criteria=(criterion.id,)
+    )
+    revised = revise_behavior(project_store, behavior, (criterion,))
+
+    result = get_story_graph(project_store, story.id, COMMIT)
+
+    behavior_progress = progress_for(result, revised)
+    assert behavior_progress.status == "stale"
+    assert behavior_progress.observations == []
+    assert recorded in behavior_progress.stale_evidence
+    assert result.status == "stale"
+
+
+def test_all_criteria_covered_on_exact_commit_is_verified(project_store, graph):
+    requirement, story, behavior, _ = graph
+    first = AcceptanceCriterion(id=uuid4(), statement="First criterion.")
+    second = AcceptanceCriterion(id=uuid4(), statement="Second criterion.")
+    revised = revise_behavior(project_store, behavior, (first, second))
+
+    record_evidence(project_store, requirement, "passed")
+    record_evidence(project_store, revised, "passed", criteria=(first.id, second.id))
+    result = get_story_graph(project_store, story.id, COMMIT)
+
+    behavior_progress = progress_for(result, revised)
+    assert behavior_progress.status == "verified"
+    assert behavior_progress.covered_criterion_ids == [first.id, second.id]
+    assert behavior_progress.uncovered_criteria == []
+    assert progress_for(result, requirement).status == "verified"
+    assert result.status == "verified"
+    assert result.record_counts == {"verified": 2}
+    assert "Verified" in result.mermaid
 
 
 @pytest.mark.anyio

@@ -286,7 +286,22 @@ def build_server(store: ProjectStore) -> MCPServer:
         story_id: UUID,
         source_commit: SourceCommit | None = None,
     ) -> StoryGraph:
-        """Return a Mermaid story graph and recorded verification status for the specified commit."""
+        """
+        Return a Mermaid story graph with verification status derived for
+        the specified commit.
+
+        The status is derived from recorded evidence, not recorded as a
+        rollup. It is one of not_verified, partially_verified, failed,
+        blocked, stale or verified. A record is verified only when every
+        acceptance criterion of every behaviour in scope has a passing
+        observation at the exact record revision and commit; a requirement
+        needs one applicable passing observation. Evidence for another
+        revision or commit is stale and does not override applicable
+        evidence. A later pass cannot hide an earlier failure, and a
+        passing observation without acceptance-criterion IDs cannot verify
+        a behaviour. Without a requested commit, the status is
+        not_verified.
+        """
         return read_story_graph(store, story_id, source_commit)
 
     @_register_tool()
@@ -344,7 +359,22 @@ def build_server(store: ProjectStore) -> MCPServer:
     def get_implementation_contract(
         contract_id: UUID, source_commit: SourceCommit | None = None
     ) -> ImplementationContractReport:
-        """Read an owner-authorized scope, its freshness and linked verification for a commit."""
+        """
+        Read an owner-authorized scope, its freshness and linked
+        verification for a commit.
+
+        Verification status is derived using the same vocabulary and
+        arithmetic as the story graph: not_verified, partially_verified,
+        failed, blocked, stale or verified. A record is verified only when
+        every acceptance criterion of every behaviour in the contract has a
+        passing observation at the exact record revision and commit; a
+        requirement needs one applicable passing observation. Evidence for
+        another revision or commit is stale and does not override
+        applicable evidence. A later pass cannot hide an earlier failure,
+        and a passing observation without acceptance-criterion IDs cannot
+        verify a behaviour. Without a requested commit, no verification
+        report is produced.
+        """
         return read_implementation_contract(store, contract_id, source_commit)
 
     @_register_tool()

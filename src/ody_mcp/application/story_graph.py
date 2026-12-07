@@ -7,61 +7,48 @@ from ..domain.evidence import SourceCommit
 from ..migrations import get_schema_version
 from ..store import ProjectStore
 from .queries import EngineeringQueries, StoryContext
-from .verification_status import ProgressStatus, RecordProgress, record_progress
+from .verification_status import (
+    RecordProgress,
+    VerificationStatus,
+    aggregate_status,
+    record_progress,
+)
 
 
 class StoryGraph(BaseModel):
     context: StoryContext
     source_commit: SourceCommit | None
     evidence_available: bool
-    status: ProgressStatus
-    record_counts: dict[ProgressStatus, int]
+    status: VerificationStatus
+    record_counts: dict[VerificationStatus, int]
     progress: list[RecordProgress]
     mermaid: str
 
 
 _STATUS_LABELS = {
-    ProgressStatus.PASSED: "Recorded checks passed",
-    ProgressStatus.FAILED: "Check failed",
-    ProgressStatus.BLOCKED: "Verification blocked",
-    ProgressStatus.IMPLEMENTATION_RECORDED: "Implementation recorded",
-    ProgressStatus.NO_EVIDENCE: "No evidence",
-    ProgressStatus.EVIDENCE_OUT_OF_SCOPE: "Evidence for another revision or commit",
-    ProgressStatus.EVIDENCE_UNAVAILABLE: "Evidence storage unavailable",
-    ProgressStatus.COMMIT_REQUIRED: "Choose a commit",
-    ProgressStatus.INCOMPLETE_SPECIFICATION: "Missing requirements or behaviors",
-    ProgressStatus.INCOMPLETE_VERIFICATION: "Verification incomplete",
+    VerificationStatus.NOT_VERIFIED: "Not verified",
+    VerificationStatus.PARTIALLY_VERIFIED: "Partially verified",
+    VerificationStatus.FAILED: "Check failed",
+    VerificationStatus.VERIFIED: "Verified",
+    VerificationStatus.BLOCKED: "Verification blocked",
+    VerificationStatus.STALE: "Evidence for another revision or commit",
+}
+
+_STATUS_STYLES = {
+    VerificationStatus.VERIFIED: "passed",
+    VerificationStatus.FAILED: "failed",
+    VerificationStatus.BLOCKED: "blocked",
+    VerificationStatus.PARTIALLY_VERIFIED: "partial",
+    VerificationStatus.STALE: "stale",
+    VerificationStatus.NOT_VERIFIED: "pending",
 }
 
 _MERMAID_ENTITIES = str.maketrans({char: f"#{ord(char)};" for char in '"#&<>[]{}`\\'})
 
 
-def _story_status(
-    context: StoryContext,
-    counts: Counter[ProgressStatus],
-    evidence_available: bool,
-    source_commit: SourceCommit | None,
-) -> ProgressStatus:
-    if counts[ProgressStatus.FAILED]:
-        return ProgressStatus.FAILED
-    if counts[ProgressStatus.BLOCKED]:
-        return ProgressStatus.BLOCKED
-    if not context.requirements or not context.behaviors:
-        return ProgressStatus.INCOMPLETE_SPECIFICATION
-    if not evidence_available:
-        return ProgressStatus.EVIDENCE_UNAVAILABLE
-    if source_commit is None:
-        return ProgressStatus.COMMIT_REQUIRED
-    if counts[ProgressStatus.PASSED] == len(context.requirements) + len(
-        context.behaviors
-    ):
-        return ProgressStatus.PASSED
-    return ProgressStatus.INCOMPLETE_VERIFICATION
-
-
 def _render_mermaid(
     context: StoryContext,
-    story_status: ProgressStatus,
+    story_status: VerificationStatus,
     progress: list[RecordProgress],
     source_commit: SourceCommit | None,
 ) -> str:
@@ -88,11 +75,7 @@ def _render_mermaid(
             label += f" · {_STATUS_LABELS[status]}"
             if record.id == context.story.id and source_commit is not None:
                 label += f" · commit {source_commit[:12]}"
-            style = {
-                ProgressStatus.PASSED: "passed",
-                ProgressStatus.FAILED: "failed",
-                ProgressStatus.BLOCKED: "blocked",
-            }.get(status, "pending")
+            style = _STATUS_STYLES[status]
         lines.append(f'    n{record.id.hex}["{label}"]:::{style}')
     for relationship in context.relationships:
         label = relationship.kind.value.replace("_", " ")
@@ -104,6 +87,8 @@ def _render_mermaid(
             "    classDef passed fill:#dcfce7,stroke:#15803d,color:#14532d",
             "    classDef failed fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d",
             "    classDef blocked fill:#fef3c7,stroke:#b45309,color:#78350f",
+            "    classDef partial fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e",
+            "    classDef stale fill:#fae8ff,stroke:#a21caf,color:#701a75",
             "    classDef pending fill:#f1f5f9,stroke:#64748b,color:#0f172a",
             "    classDef decision fill:#ede9fe,stroke:#6d28d9,color:#4c1d95",
         )
@@ -132,7 +117,7 @@ def get_story_graph(
         and relationship.target.id in visible_ids
     ]
     record_counts = Counter(item.status for item in progress)
-    status = _story_status(context, record_counts, evidence_available, source_commit)
+    status = aggregate_status(progress)
     return StoryGraph(
         context=context,
         source_commit=source_commit,
