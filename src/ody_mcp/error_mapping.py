@@ -25,6 +25,13 @@ from .implementation_store import (
     ImplementationAuthorizationRequiredError,
     ImplementationContractError,
 )
+from .integrations.git import (
+    GitArgumentError,
+    GitCommandError,
+    GitNotARepositoryError,
+    GitObjectNotFoundError,
+    GitUnavailableError,
+)
 from .knowledge_store import (
     AmbiguousRecordQueryError,
     DuplicateRecordError,
@@ -107,6 +114,11 @@ _MAPPINGS: tuple[tuple[type[BaseException], ErrorCode], ...] = (
     (RequestConflictError, ErrorCode.REQUEST_CONFLICT),
     (EvidenceIntegrityError, ErrorCode.EVIDENCE_INTEGRITY_ERROR),
     (EvidenceStoreError, ErrorCode.EVIDENCE_INVALID),
+    (GitArgumentError, ErrorCode.INVALID_ARGUMENT),
+    (GitNotARepositoryError, ErrorCode.INVALID_ARGUMENT),
+    (GitObjectNotFoundError, ErrorCode.COMMIT_NOT_FOUND),
+    (GitUnavailableError, ErrorCode.GIT_UNAVAILABLE),
+    (GitCommandError, ErrorCode.INTERNAL_ERROR),
     (
         ImplementationAuthorizationRequiredError,
         ErrorCode.AUTHORIZATION_REQUIRED,
