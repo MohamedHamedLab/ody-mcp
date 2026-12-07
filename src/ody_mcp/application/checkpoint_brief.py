@@ -31,6 +31,7 @@ from ..domain.knowledge import AcceptanceCriterion, Behavior
 from ..implementation_store import load_contract
 from ..store import ProjectStore
 from .generated_markdown import (
+    CHECKPOINT_BRIEF_BODY_BOUNDS,
     single_line_value,
     validate_generated_markdown,
 )
@@ -231,7 +232,12 @@ def _concept_blocks(plan) -> list[list[str]]:
 
 
 def _validate_brief(document: str) -> None:
-    body = validate_generated_markdown(document, error_type=BriefRenderError)
+    body = validate_generated_markdown(
+        document,
+        error_type=BriefRenderError,
+        min_body_lines=CHECKPOINT_BRIEF_BODY_BOUNDS.minimum,
+        max_body_lines=CHECKPOINT_BRIEF_BODY_BOUNDS.maximum,
+    )
     lines = body.splitlines()
 
     non_blank = [line for line in lines if line.strip()]

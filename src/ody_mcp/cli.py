@@ -36,6 +36,12 @@ from .application.checkpoint_brief import (
     verify_brief_matches_checkpoint,
 )
 from .application.checkpoint_report import render_checkpoint_report_for
+from .application.contract_document import (
+    ContractBriefError,
+    ContractBriefStaleError,
+    render_contract_document,
+    verify_contract_brief_matches,
+)
 from .application.engineering_handoff import get_engineering_handoff
 from .application.generated_markdown import write_atomically
 from .application.implementation_baseline import BaselineInspection, inspect_baseline
@@ -60,6 +66,12 @@ from .application.proposal_approval import (
     ProposalPreview,
     approve_proposal,
     preview_proposal,
+)
+from .application.proposal_document import (
+    ProposalBriefError,
+    ProposalBriefStaleError,
+    render_proposal_document,
+    verify_proposal_brief_matches,
 )
 from .application.story_graph import get_story_graph
 from .application.traceability_document import render_traceability_document_for
@@ -217,6 +229,47 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write the traceability document to this path instead of the default .ody path.",
     )
 
+    proposal_brief_parser = commands.add_parser(
+        "proposal-brief",
+        help="Render one proposal revision as a digest-bound Markdown brief.",
+        description=(
+            "Render one exact proposal revision as a generated Markdown brief: what "
+            "it changes, the full text of each record, relationships, open questions "
+            "and whether it is ready for approval. Read-only: no prompt and no "
+            "database writes. The default path is "
+            ".ody/proposals/proposal-<id>-r<n>.md under the project root."
+        ),
+    )
+    proposal_brief_parser.add_argument("--state", type=Path, required=True)
+    proposal_brief_parser.add_argument("--proposal", type=UUID, required=True)
+    proposal_brief_parser.add_argument("--revision", type=int, required=True)
+    proposal_brief_parser.add_argument(
+        "--out",
+        type=Path,
+        help="Write the brief to this path instead of the default .ody path.",
+    )
+
+    contract_brief_parser = commands.add_parser(
+        "contract-brief",
+        help="Render one contract revision as a digest-bound Markdown brief.",
+        description=(
+            "Render one exact implementation contract revision as a generated "
+            "Markdown brief: the scoped records, the behaviour being implemented, "
+            "constraining decisions, the scope being authorised, how it will be "
+            "checked and what it does not check. Read-only: no prompt and no "
+            "database writes. The default path is "
+            ".ody/contracts/contract-<id>-r<n>.md under the project root."
+        ),
+    )
+    contract_brief_parser.add_argument("--state", type=Path, required=True)
+    contract_brief_parser.add_argument("--contract", type=UUID, required=True)
+    contract_brief_parser.add_argument("--revision", type=int, required=True)
+    contract_brief_parser.add_argument(
+        "--out",
+        type=Path,
+        help="Write the brief to this path instead of the default .ody path.",
+    )
+
     graph_parser = commands.add_parser(
         "story-graph",
         help="Print a Mermaid diagram of a story and its recorded verification.",
@@ -295,6 +348,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Kind of work this implementation authorization covers.",
     )
+    contract_parser.add_argument(
+        "--file",
+        type=Path,
+        help=(
+            "A rendered contract brief. In --contract mode, it must carry the same "
+            "contract and revision digest as the stored revision or authorization "
+            "is refused. Not valid with --proposal."
+        ),
+    )
 
     revoke_parser = commands.add_parser(
         "revoke-implementation",
@@ -339,6 +401,15 @@ def _build_parser() -> argparse.ArgumentParser:
     approve_parser.add_argument("--state", type=Path, required=True)
     approve_parser.add_argument("--proposal", type=UUID, required=True)
     approve_parser.add_argument("--revision", type=int, required=True)
+    approve_parser.add_argument(
+        "--file",
+        type=Path,
+        help=(
+            "A rendered proposal brief. When supplied, it must carry the same "
+            "proposal, revision and digest as the stored revision or approval is "
+            "refused before prompting."
+        ),
+    )
     approve_parser.add_argument(
         "--approver",
         help=(
@@ -623,6 +694,22 @@ def _run_approval(
         args.revision,
     )
 
+    if args.file is not None:
+        try:
+            verify_proposal_brief_matches(
+                args.file,
+                args.proposal,
+                args.revision,
+                preview.digest,
+            )
+        except ProposalBriefStaleError as error:
+            parser.exit(1, f"{error}\nNothing was changed.\n")
+        except ProposalBriefError as error:
+            parser.exit(
+                1,
+                f"Ody error [INVALID_ARGUMENT]: {error}\nNothing was changed.\n",
+            )
+
     _render_preview(preview)
 
     if preview.status is ProposalStatus.APPLIED:
@@ -847,6 +934,22 @@ def _run_contract_revision_authorization(
     if preview.digest is None:
         parser.exit(1, "Revision digest is unavailable.\nNothing was changed.\n")
 
+    if args.file is not None:
+        try:
+            verify_contract_brief_matches(
+                args.file,
+                args.contract,
+                args.revision,
+                preview.digest,
+            )
+        except ContractBriefStaleError as error:
+            parser.exit(1, f"{error}\nNothing was changed.\n")
+        except ContractBriefError as error:
+            parser.exit(
+                1,
+                f"Ody error [INVALID_ARGUMENT]: {error}\nNothing was changed.\n",
+            )
+
     if preview.state in ("revoked", "superseded"):
         parser.exit(
             1,
@@ -1060,6 +1163,10 @@ def _validate_implementation_authorization_arguments(
         parser.error("provide exactly one of --proposal or --contract")
 
     if args.contract is None:
+        if args.file is not None:
+            raise ImplementationScopeArgumentError(
+                "--file applies only to contract mode (--contract), not --proposal."
+            )
         return
 
     proposal_only = {
@@ -1256,6 +1363,42 @@ def _run_brief(store: ProjectStore, args: argparse.Namespace) -> None:
     print(target)
 
 
+def _run_proposal_brief(store: ProjectStore, args: argparse.Namespace) -> None:
+    if args.out is not None:
+        target = args.out.expanduser().resolve()
+    else:
+        summary = store.get_summary()
+        target = (
+            Path(summary.repository_root)
+            / ".ody"
+            / "proposals"
+            / f"proposal-{str(args.proposal)[:12]}-r{args.revision}.md"
+        ).resolve()
+
+    # Render before touching the filesystem so a broken revision writes nothing.
+    document = render_proposal_document(store, args.proposal, args.revision)
+    write_atomically(target, document, prefix=".proposal-brief-")
+    print(target)
+
+
+def _run_contract_brief(store: ProjectStore, args: argparse.Namespace) -> None:
+    if args.out is not None:
+        target = args.out.expanduser().resolve()
+    else:
+        summary = store.get_summary()
+        target = (
+            Path(summary.repository_root)
+            / ".ody"
+            / "contracts"
+            / f"contract-{str(args.contract)[:12]}-r{args.revision}.md"
+        ).resolve()
+
+    # Render before touching the filesystem so a broken revision writes nothing.
+    document = render_contract_document(store, args.contract, args.revision)
+    write_atomically(target, document, prefix=".contract-brief-")
+    print(target)
+
+
 def _run_report(store: ProjectStore, args: argparse.Namespace) -> None:
     if args.out is not None:
         target = args.out.expanduser().resolve()
@@ -1433,6 +1576,12 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         elif args.command == "brief":
             _run_brief(store, args)
+
+        elif args.command == "proposal-brief":
+            _run_proposal_brief(store, args)
+
+        elif args.command == "contract-brief":
+            _run_contract_brief(store, args)
 
         elif args.command == "report":
             _run_report(store, args)

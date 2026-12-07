@@ -19,7 +19,8 @@ build/
 *.sqlite-journal
 *.sqlite3-journal
 
-# Generated, derived checkpoint output
+# Generated, derived document output
+.ody/contracts/
 .ody/checkpoints/
 .ody/reports/
 .ody/status.md

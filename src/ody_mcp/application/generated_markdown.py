@@ -9,9 +9,20 @@ documents enforce the same shape:
   table;
 - no line over 100 characters and no trailing whitespace;
 - exactly one trailing newline;
-- a body between 30 and 90 lines;
+- a body within that document's declared line bounds;
 - at most two consecutive plain-text lines, so prose cannot replace sections;
 - every substituted value is single-line and its ``|`` characters are escaped.
+
+Body bounds are explicit per document. The checkpoint brief keeps 30-90 lines;
+the proposal and contract briefs use 20-140 so a document that must carry the
+full text of several records still fits honestly.
+
+A document may also declare a verbatim indent. A non-blank body line that
+starts with that indent is verbatim record text: it is excluded from the
+plain-text run and resets the run to zero, so a wrapped verbatim block never
+counts as composed prose. Every other rule — the line limit, trailing
+whitespace, tables, control characters and the trailing newline — still applies
+to verbatim lines unchanged.
 
 The writer renders its own output before returning it and refuses a document
 that breaks the shape. Writing is atomic: a temporary file in the destination
@@ -22,6 +33,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 from ..domain.implementation import ImplementationScopeArgumentError
 from ..domain.text import SingleLineTextError, ensure_single_line
@@ -29,6 +41,21 @@ from ..domain.text import SingleLineTextError, ensure_single_line
 MAX_LINE_LENGTH = 100
 MIN_BODY_LINES = 30
 MAX_BODY_LINES = 90
+
+VERBATIM_INTRO = "Reproduced in full, exactly as stored:"
+VERBATIM_INDENT = "    "
+
+
+class BodyLineBounds(NamedTuple):
+    """The inclusive body-line bounds for one generated document."""
+
+    minimum: int
+    maximum: int
+
+
+CHECKPOINT_BRIEF_BODY_BOUNDS = BodyLineBounds(30, 90)
+PROPOSAL_BRIEF_BODY_BOUNDS = BodyLineBounds(20, 140)
+CONTRACT_BRIEF_BODY_BOUNDS = BodyLineBounds(20, 140)
 
 _FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
 _NUMBERED_LINE = re.compile(r"\d+\. ")
@@ -94,11 +121,15 @@ def validate_generated_markdown(
     require_front_matter: bool = True,
     min_body_lines: int = MIN_BODY_LINES,
     max_body_lines: int = MAX_BODY_LINES,
+    verbatim_indent: str | None = None,
 ) -> str:
     """Validate one generated document and return its body.
 
     The body is what follows the closing front-matter delimiter when front
-    matter is required, otherwise the whole document.
+    matter is required, otherwise the whole document. When ``verbatim_indent``
+    is supplied, a non-blank body line starting with that indent is verbatim
+    record text: it is excluded from the plain-text run and resets the run to
+    zero. No other rule is relaxed for such a line.
     """
     front = None
     if require_front_matter:
@@ -143,6 +174,9 @@ def validate_generated_markdown(
             )
         if _is_table_separator(line):
             raise error_type(f"The document has a table separator on body line {number}: {line!r}.")
+        if verbatim_indent is not None and line.startswith(verbatim_indent):
+            plain_run = 0
+            continue
         stripped = line.lstrip()
         if stripped.startswith("#") or stripped.startswith("- ") or _NUMBERED_LINE.match(stripped):
             plain_run = 0

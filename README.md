@@ -361,6 +361,8 @@ for another focused change. [Verification guidance](.opencode/skills/verificatio
 | `status` | Inspect project identity, schema version, and graph revision. |
 | `handoff` | Print the read-only engineering handoff bundle as JSON. |
 | `brief` | Render one checkpoint plan as a locked Markdown brief with a plan digest. |
+| `proposal-brief` | Render one proposal revision as a digest-bound Markdown brief to read before `approve`. |
+| `contract-brief` | Render one contract revision as a digest-bound Markdown brief to read before `authorize-implementation`. |
 | `report` | Render one checkpoint report of what was built and observed. |
 | `status-report` | Render the engineering handoff as a generated project status document. |
 | `traceability-report` | Render the traceability report as a generated Markdown document. |
@@ -492,6 +494,12 @@ contract ID and revision number:
 uv run ody-mcp authorize-implementation \
   --state "$ody_state" --contract "$ody_contract_id" --revision "$ody_revision"
 ```
+
+Add `--file <path>` with a rendered contract brief to check its contract id,
+revision and digest before the prompt. A stale brief is refused naming both
+digests and nothing is applied; a malformed or wrong-kind file fails with
+`INVALID_ARGUMENT`. `--file` is not valid in `--proposal` mode. Without
+`--file`, the command behaves exactly as before.
 
 The command shows the contract ID, requested and current revision, state,
 creation time, rationale and revision digest; the proposal ID, approval ID,
@@ -1008,6 +1016,35 @@ sha256 digest of the canonical plan JSON. Once a brief exists,
 longer matches the stored plan, naming both digests, so approval binds to the
 recorded plan rather than to edited prose. Approving without `--file` is
 unchanged.
+
+`approve` accepts the same `--file` pattern for a proposal brief. It checks the
+brief's `kind`, proposal id, revision and digest before prompting and refuses a
+stale file naming both digests. [Decision briefs](#decision-briefs) explains
+the proposal and contract documents.
+
+### Decision briefs
+
+`ody-mcp proposal-brief` renders one exact proposal revision as a generated
+Markdown brief at `.ody/proposals/proposal-<id>-r<n>.md`, or wherever `--out`
+points. It shows what the revision changes, the full text of every created or
+revised record, relationship additions and retirements, open questions and a
+one-line readiness verdict with every blocking issue. `ody-mcp contract-brief`
+does the same for one contract revision at `.ody/contracts/contract-<id>-r<n>.md`:
+the scoped records, the behaviour the work must satisfy, the active decisions
+that constrain it, the exact scope being authorised, how the revision will be
+checked and what it does not check. Both are read-only and write nothing except
+the document. `.ody/proposals/` and `.ody/contracts/` are gitignored.
+
+Each brief's front matter records the proposal digest or contract revision
+digest. `approve --file <path>` and
+`authorize-implementation --contract <id> --revision <n> --file <path>` verify
+that digest before prompting: a stale file is refused with both digests named
+and nothing is applied, and a malformed or wrong-kind file fails with
+`INVALID_ARGUMENT`. Without `--file`, both commands behave exactly as before.
+Record text is reproduced in full and marked as verbatim, never truncated;
+composed prose keeps the two-line limit. Both briefs allow a body of 20-140
+lines, while the checkpoint brief keeps 30-90. The approval or authorisation
+still binds to the recorded revision and digest, not to the file.
 
 ### Generated reports
 
