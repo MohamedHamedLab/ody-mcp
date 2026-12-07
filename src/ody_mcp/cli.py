@@ -110,6 +110,7 @@ from .implementation_store import (
     authorize_implementation,
     preview_implementation_scope,
 )
+from .profiles import PROFILE_NAMES
 from .server import build_server
 from .store import (
     ProjectMismatchError,
@@ -147,6 +148,7 @@ def _build_parser() -> argparse.ArgumentParser:
     serve_parser = commands.add_parser("serve")
     serve_parser.add_argument("--project", type=Path, required=True)
     serve_parser.add_argument("--state", type=Path, required=True)
+    serve_parser.add_argument("--profile", choices=PROFILE_NAMES, default="full")
 
     status_parser = commands.add_parser("status")
     status_parser.add_argument("--state", type=Path, required=True)
@@ -1891,7 +1893,11 @@ def main(argv: Sequence[str] | None = None) -> None:
                 _run_implementation_authorization(store, args)
 
         elif args.command == "serve":
-            summary = store.get_summary()
+            serve_store = ProjectStore(
+                args.state,
+                read_only=(args.profile == "reader"),
+            )
+            summary = serve_store.get_summary()
 
             project_root = args.project.expanduser().resolve()
 
@@ -1901,7 +1907,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             if summary.repository_root != str(project_root):
                 raise ProjectMismatchError("Database belongs to a different project.")
 
-            server = build_server(store)
+            server = build_server(serve_store, profile=args.profile)
             server.run(transport="stdio")
 
         elif args.command == "approve":
