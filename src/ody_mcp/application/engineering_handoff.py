@@ -37,10 +37,12 @@ from ..store import (
     schema_status_for,
 )
 from ..version import application_version
+from .acceptance import AcceptanceReadiness, readiness_for_connection
 from .implementation_acceptance import (
     acceptance_drift_for_connection,
     acceptance_for_candidate_connection,
 )
+from .implementation_checkpoints import WITHDRAWAL_SCHEMA
 from .implementation_contract_freshness import (
     FreshnessSeverity,
     FreshnessState,
@@ -64,7 +66,7 @@ from .verification_status import (
 MAX_HANDOFF_RECORDS = 25
 MAX_HANDOFF_EVENTS = 10
 MAX_HANDOFF_PATHS = 25
-MAX_HANDOFF_ACTIONS = 8
+MAX_HANDOFF_ACTIONS = 9
 MAX_HANDOFF_REVIEWS = 10
 MAX_HANDOFF_OPEN_FINDINGS = 10
 
@@ -347,6 +349,8 @@ def _acceptance_section(
 def _acceptance_action(
     acceptance: HandoffAcceptance,
     has_candidate: bool,
+    readiness: AcceptanceReadiness | None,
+    awaiting_attachment: bool,
 ) -> HandoffNextAction:
     if not acceptance.available:
         return HandoffNextAction(
@@ -367,6 +371,24 @@ def _acceptance_action(
                 f"The candidate is already accepted by {acceptance.accepted_by}; "
                 f"acceptance drift is {acceptance.drift_state}."
             ),
+            available=False,
+        )
+    if awaiting_attachment:
+        return HandoffNextAction(
+            action="request_owner_acceptance",
+            reason="Attach the candidate to the active checkpoint before requesting acceptance.",
+            available=False,
+        )
+    if readiness is None or not readiness.eligible:
+        reason = "Candidate readiness is unknown."
+        if readiness is not None:
+            blockers = readiness.blocking
+            reason = " ".join(issue.message for issue in blockers[:3])
+            if len(blockers) > 3:
+                reason += f" See acceptance readiness for {len(blockers) - 3} more blockers."
+        return HandoffNextAction(
+            action="request_owner_acceptance",
+            reason=reason,
             available=False,
         )
     return HandoffNextAction(
@@ -954,11 +976,23 @@ def _next_actions(
     checkpoint_row: sqlite3.Row | None,
     has_candidate: bool,
     acceptance: HandoffAcceptance,
+    readiness: AcceptanceReadiness | None = None,
+    candidate_is_attached: bool = False,
+    withdrawal_available: bool = False,
     stale_revision_checkpoints: tuple[sqlite3.Row, ...] = (),
 ) -> tuple[HandoffNextAction, ...]:
     checkpoint_status = checkpoint_row["status"] if checkpoint_row is not None else None
     authorized = contract_section.revision_state == "authorized"
     stale = contract_section.freshness_state is FreshnessState.STALE
+    can_start = has_contract and authorized and not stale and not checkpoint.exists
+    can_attach = authorized and not stale and checkpoint_status == "in_progress"
+    attach_reason = "Attachment requires an in-progress checkpoint and a current contract."
+    if can_attach:
+        attach_reason = (
+            "Attach the registered candidate to the in-progress checkpoint."
+            if has_candidate
+            else "Register and attach the candidate for the in-progress checkpoint."
+        )
 
     actions = (
         HandoffNextAction(
@@ -975,13 +1009,13 @@ def _next_actions(
             action="start_checkpoint",
             reason=(
                 "An authorized contract revision exists and no active checkpoint covers it."
-                if has_contract and authorized and not checkpoint.exists
+                if can_start
                 else (
-                    "A checkpoint requires an authorized contract revision and "
-                    "no active checkpoint."
+                    "A checkpoint requires a current, authorized contract revision "
+                    "and no active checkpoint."
                 )
             ),
-            available=has_contract and authorized and not checkpoint.exists,
+            available=can_start,
         ),
         HandoffNextAction(
             action="authorize_draft_contract",
@@ -994,16 +1028,8 @@ def _next_actions(
         ),
         HandoffNextAction(
             action="attach_candidate",
-            reason=(
-                "The active checkpoint has no candidate."
-                if checkpoint.exists and not has_candidate
-                else "An active checkpoint already has a candidate, or none is active."
-            ),
-            available=(
-                checkpoint.exists
-                and not has_candidate
-                and checkpoint_status in ("open", "in_progress")
-            ),
+            reason=attach_reason,
+            available=can_attach,
         ),
         HandoffNextAction(
             action="draft_contract_revision",
@@ -1023,8 +1049,19 @@ def _next_actions(
             ),
             available=stale,
         ),
-        _acceptance_action(acceptance, has_candidate),
+        _acceptance_action(
+            acceptance, has_candidate, readiness, checkpoint.exists and not candidate_is_attached
+        ),
     )
+    if checkpoint_status == "proposed" and withdrawal_available:
+        actions = (
+            *actions,
+            HandoffNextAction(
+                action="withdraw_checkpoint",
+                reason="The owner may withdraw this proposed plan before requesting a replacement.",
+                available=True,
+            ),
+        )
     if stale_revision_checkpoints:
         stale = stale_revision_checkpoints[0]
         others = len(stale_revision_checkpoints) - 1
@@ -1151,6 +1188,11 @@ def get_engineering_handoff(
         verification = _verification_section(connection, contract, candidate_row)
         review = _review_section(connection, schema_version, candidate_row)
         acceptance = _acceptance_section(connection, schema_version, candidate_row)
+        readiness = (
+            readiness_for_connection(connection, UUID(candidate_row["id"]))
+            if candidate_row is not None and acceptance.available and not acceptance.present
+            else None
+        )
         blockers = _blockers_section(
             connection,
             contract,
@@ -1166,6 +1208,9 @@ def get_engineering_handoff(
             checkpoint_row=checkpoint_row,
             has_candidate=candidate_row is not None,
             acceptance=acceptance,
+            readiness=readiness,
+            candidate_is_attached=candidate_section.is_attached_to_checkpoint,
+            withdrawal_available=schema_version >= WITHDRAWAL_SCHEMA,
             stale_revision_checkpoints=other_revision_checkpoints,
         )
 

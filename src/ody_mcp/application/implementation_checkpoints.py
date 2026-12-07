@@ -36,15 +36,24 @@ from ..domain.checkpoints import (
     ImplementationPlan,
     canonical_plan_json,
 )
-from ..domain.implementation import ImplementationScopeArgumentError
+from ..domain.implementation import (
+    ImplementationContract,
+    ImplementationScope,
+    ImplementationScopeArgumentError,
+    normalise_repository_path,
+)
 from ..domain.knowledge import Behavior
 from ..domain.text import SingleLineTextError, ensure_single_line
 from ..implementation_store import load_contract
+from ..integrations.git import GitError, changed_entries, is_ancestor, resolve_commit
 from ..store import ProjectStore, require_schema_version
 from .implementation_baseline import load_contract_baseline
+from .implementation_contract_freshness import FreshnessSeverity, evaluate_contract_freshness
+from .scope_check import classify_path
 
 _FEATURE = "Implementation checkpoints"
 _MINIMUM_SCHEMA = 18
+WITHDRAWAL_SCHEMA = 21
 
 _CHECKPOINT_COLUMNS = (
     "id",
@@ -109,9 +118,23 @@ def _refuse_transition(current: str, target: str) -> None:
     )
 
 
+def load_current_checkpoint_contract(
+    connection: sqlite3.Connection, contract_id: UUID, revision: int
+) -> ImplementationContract:
+    contract = load_contract(connection, contract_id, revision)
+    freshness = evaluate_contract_freshness(connection, contract)
+    for reason in freshness.reasons:
+        if reason.severity is FreshnessSeverity.STALE:
+            raise ImplementationCheckpointArgumentError(
+                f"Implementation contract {contract_id} revision {revision} is stale: "
+                f"{reason.message}"
+            )
+    return contract
+
+
 def validate_plan_for_scope(
     plan: ImplementationPlan,
-    scope,
+    scope: ImplementationScope,
     *,
     contract_revision: int | None = None,
 ) -> None:
@@ -144,6 +167,19 @@ def validate_plan_for_scope(
                 f"of{revision_text}."
             )
 
+    planned_files = {file.path for file in plan.files}
+    for path in sorted(planned_files | {function.file for function in plan.functions}):
+        classification = classify_path(path, scope.allowed_paths, scope.prohibited_paths)
+        if classification != "allowed":
+            raise ImplementationCheckpointArgumentError(
+                f"Plan path {path!r} is outside the authorized{revision_text} scope "
+                f"({classification})."
+            )
+        if path not in planned_files:
+            raise ImplementationCheckpointArgumentError(
+                f"Plan function file {path!r} is missing from the planned files."
+            )
+
     for function in plan.functions:
         if function.proves and function.proves not in criterion_ids:
             raise ImplementationCheckpointArgumentError(
@@ -152,7 +188,9 @@ def validate_plan_for_scope(
             )
 
 
-def _require_baseline(connection: sqlite3.Connection, contract_id: UUID, revision: int) -> None:
+def _require_baseline(
+    connection: sqlite3.Connection, contract_id: UUID, revision: int
+) -> tuple[str, str]:
     baseline = load_contract_baseline(connection, contract_id, revision)
     if baseline is None:
         raise ImplementationCheckpointArgumentError(
@@ -178,6 +216,67 @@ def _require_baseline(connection: sqlite3.Connection, contract_id: UUID, revisio
             "repository root and baseline commit captured at authorization."
         )
 
+    return baseline.repository_root, baseline.baseline_commit
+
+
+def _checkpoint_baseline(repository: str, contract_baseline: str) -> str:
+    try:
+        head = resolve_commit(repository, "HEAD")
+        based_on_contract = is_ancestor(repository, contract_baseline, head)
+    except GitError as error:
+        raise ImplementationCheckpointArgumentError(
+            f"Could not capture the checkpoint baseline: {error}"
+        ) from error
+    if not based_on_contract:
+        raise ImplementationCheckpointArgumentError(
+            f"Current HEAD {head} does not descend from contract baseline {contract_baseline}."
+        )
+    return head
+
+
+def validate_candidate_for_checkpoint(
+    connection: sqlite3.Connection, row: sqlite3.Row, commit: str
+) -> None:
+    checkpoint = _checkpoint_from_row(row)
+    repository, contract_baseline = _require_baseline(
+        connection, checkpoint.contract_id, checkpoint.contract_revision
+    )
+    baseline = checkpoint.baseline_commit or contract_baseline
+    try:
+        if not is_ancestor(repository, baseline, commit):
+            raise ImplementationCheckpointArgumentError(
+                f"Candidate commit {commit} does not descend from checkpoint baseline {baseline}."
+            )
+        entries = changed_entries(repository, baseline, commit, include_untracked=False)
+    except GitError as error:
+        raise ImplementationCheckpointArgumentError(
+            f"Could not compare the candidate with the checkpoint baseline: {error}"
+        ) from error
+
+    planned = {file.path for file in checkpoint.plan.files}
+    changed = {entry.target_path for entry in entries}
+    changed.update(
+        entry.source_path
+        for entry in entries
+        if entry.status == "renamed" and entry.source_path is not None
+    )
+    unplanned = sorted(path for path in changed if normalise_repository_path(path) not in planned)
+    if unplanned:
+        raise ImplementationCheckpointArgumentError(
+            "Candidate changes paths outside the approved checkpoint plan: "
+            + ", ".join(repr(path) for path in unplanned)
+            + "."
+        )
+
+
+def _checkpoint_columns(connection: sqlite3.Connection) -> str:
+    baseline = (
+        "baseline_commit"
+        if _require_schema(connection) >= WITHDRAWAL_SCHEMA
+        else ("NULL AS baseline_commit")
+    )
+    return ", ".join((*_CHECKPOINT_COLUMNS, baseline))
+
 
 def _checkpoint_from_row(row: sqlite3.Row) -> ImplementationCheckpoint:
     try:
@@ -196,6 +295,7 @@ def _checkpoint_from_row(row: sqlite3.Row) -> ImplementationCheckpoint:
                 else None
             ),
             candidate_id=UUID(row["candidate_id"]) if row["candidate_id"] is not None else None,
+            baseline_commit=row["baseline_commit"] if "baseline_commit" in row.keys() else None,
             created_at=datetime.fromisoformat(row["created_at"]),
             created_by=row["created_by"],
             updated_at=datetime.fromisoformat(row["updated_at"]),
@@ -226,7 +326,7 @@ def _event_from_row(row: sqlite3.Row) -> ImplementationCheckpointEvent:
 def _select_checkpoint(connection: sqlite3.Connection, checkpoint_id: UUID) -> sqlite3.Row:
     row = connection.execute(
         f"""
-        SELECT {", ".join(_CHECKPOINT_COLUMNS)}
+        SELECT {_checkpoint_columns(connection)}
         FROM implementation_checkpoints
         WHERE id = ?
         """,
@@ -308,12 +408,15 @@ def _update_status(
     connection.execute(
         """
         UPDATE implementation_checkpoints
-        SET status = ?, updated_at = ?, candidate_id = COALESCE(?, candidate_id)
+        SET status = ?, updated_at = ?,
+            candidate_id = CASE WHEN ? = 'in_progress' THEN NULL
+                                ELSE COALESCE(?, candidate_id) END
         WHERE id = ?
         """,
         (
             status,
             updated_at,
+            status,
             None if candidate_id is None else str(candidate_id),
             str(checkpoint_id),
         ),
@@ -351,8 +454,8 @@ def _target_status(kind: CheckpointUpdateKind, current: CheckpointStatus) -> Che
         _refuse_transition(current, "in_progress")
 
     # note and verification_recorded append an event without changing status,
-    # but a completed checkpoint is terminal and accepts no further events.
-    if current != "completed":
+    # but terminal checkpoints accept no further agent events.
+    if current in NON_TERMINAL_CHECKPOINT_STATUSES:
         return current
     _refuse_transition(current, current)
 
@@ -380,11 +483,11 @@ def start_implementation_checkpoint(
 
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        _require_schema(connection)
+        schema_version = _require_schema(connection)
         # The existing loader keeps the draft, revoked and superseded errors.
-        contract = load_contract(connection, contract_id, revision)
+        contract = load_current_checkpoint_contract(connection, contract_id, revision)
         validate_plan_for_scope(plan, contract.scope, contract_revision=revision)
-        _require_baseline(connection, contract_id, revision)
+        repository, contract_baseline = _require_baseline(connection, contract_id, revision)
 
         active = connection.execute(
             f"""
@@ -427,6 +530,12 @@ def start_implementation_checkpoint(
                 now,
             ),
         )
+        if schema_version >= WITHDRAWAL_SCHEMA:
+            baseline_commit = _checkpoint_baseline(repository, contract_baseline)
+            connection.execute(
+                "UPDATE implementation_checkpoints SET baseline_commit = ? WHERE id = ?",
+                (baseline_commit, str(checkpoint_id)),
+            )
         return _checkpoint_from_row(_select_checkpoint(connection, checkpoint_id))
 
 
@@ -452,6 +561,10 @@ def record_implementation_checkpoint_update(
         row = _select_checkpoint(connection, checkpoint_id)
         current = row["status"]
         target = _target_status(kind, current)
+        if kind in ("progress", "blocker_resolved"):
+            load_current_checkpoint_contract(
+                connection, UUID(row["contract_id"]), row["contract_revision"]
+            )
 
         now = datetime.now(UTC).isoformat()
         _append_event(connection, checkpoint_id, kind, body, author, now)
@@ -475,7 +588,7 @@ def attach_implementation_candidate(
 
         candidate = connection.execute(
             """
-            SELECT contract_id, contract_revision
+            SELECT contract_id, contract_revision, candidate_commit, scope_verdict
             FROM implementation_candidates
             WHERE id = ?
             """,
@@ -500,6 +613,16 @@ def attach_implementation_candidate(
         current = checkpoint["status"]
         if current != "in_progress":
             _refuse_transition(current, "candidate_ready")
+
+        load_current_checkpoint_contract(
+            connection, UUID(checkpoint["contract_id"]), checkpoint["contract_revision"]
+        )
+        if candidate["scope_verdict"] != "clean":
+            raise ImplementationCheckpointArgumentError(
+                f"Candidate {candidate_id} has contract scope verdict "
+                f"{candidate['scope_verdict']!r}; attachment requires clean scope."
+            )
+        validate_candidate_for_checkpoint(connection, checkpoint, candidate["candidate_commit"])
 
         now = datetime.now(UTC).isoformat()
         _append_event(
@@ -569,6 +692,7 @@ def list_implementation_checkpoints(
         "blocked",
         "candidate_ready",
         "completed",
+        "withdrawn",
     ):
         raise ImplementationCheckpointArgumentError(
             f"Unsupported checkpoint status filter {status!r}."
@@ -580,7 +704,7 @@ def list_implementation_checkpoints(
         if status is None:
             rows = connection.execute(
                 f"""
-                SELECT {", ".join(_CHECKPOINT_COLUMNS)}
+                SELECT {_checkpoint_columns(connection)}
                 FROM implementation_checkpoints
                 WHERE contract_id = ?
                 ORDER BY created_at, id
@@ -590,7 +714,7 @@ def list_implementation_checkpoints(
         else:
             rows = connection.execute(
                 f"""
-                SELECT {", ".join(_CHECKPOINT_COLUMNS)}
+                SELECT {_checkpoint_columns(connection)}
                 FROM implementation_checkpoints
                 WHERE contract_id = ? AND status = ?
                 ORDER BY created_at, id

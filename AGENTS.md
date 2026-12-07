@@ -32,6 +32,8 @@ uv run ody-mcp revoke-implementation --state <db> --contract <uuid> --revision <
                                                     # interactive; human-only
 uv run ody-mcp approve-checkpoint --state <db> --checkpoint <uuid>
                                                     # interactive; human-only
+uv run ody-mcp withdraw-checkpoint --state <db> --checkpoint <uuid> --reason <text>
+                                                    # interactive; human-only
 uv run ody-mcp accept-implementation --state <db> --candidate <uuid>
                                                     # interactive; human-only
 uv run ody-mcp handoff --state <db> [--contract <uuid>]        # read-only; prints JSON
@@ -51,7 +53,9 @@ confirmation and then approves and applies it atomically. It is CLI-only and
 must be run by the human — it is not exposed as an MCP tool, and agents must
 not execute it on the human's behalf.
 
-`approve`, `authorize-implementation`, `revoke-implementation`, `approve-checkpoint` and `accept-implementation` all preview an exact record, require interactive confirmation and are human-only: CLI only, never exposed as MCP tools.
+`approve`, `authorize-implementation`, `revoke-implementation`, `approve-checkpoint`,
+`withdraw-checkpoint` and `accept-implementation` all preview an exact record and
+require interactive human confirmation. They are available only through the CLI.
 
 `handoff` and `story-graph` print to stdout. The seven renderers — `brief`,
 `report`, `status-report`, `traceability-report`, `proposal-brief`,

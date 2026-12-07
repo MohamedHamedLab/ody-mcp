@@ -20,7 +20,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .implementation import normalise_repository_path
+from .implementation import BASELINE_COMMIT_PATTERN, normalise_repository_path
 from .knowledge import NonEmptyText
 from .text import SingleLineText, SingleLineTextAllowEmpty
 
@@ -35,6 +35,7 @@ CheckpointStatus = Literal[
     "blocked",
     "candidate_ready",
     "completed",
+    "withdrawn",
 ]
 CheckpointUpdateKind = Literal[
     "progress",
@@ -50,6 +51,7 @@ CheckpointEventKind = Literal[
     "candidate_attached",
     "verification_recorded",
     "note",
+    "withdrawn",
 ]
 
 NON_TERMINAL_CHECKPOINT_STATUSES: tuple[CheckpointStatus, ...] = (
@@ -203,6 +205,7 @@ class ImplementationCheckpoint(BaseModel):
     approved_by: NonEmptyText | None = None
     approved_at: datetime | None = None
     candidate_id: UUID | None = None
+    baseline_commit: str | None = Field(default=None, pattern=BASELINE_COMMIT_PATTERN)
     created_at: datetime
     created_by: NonEmptyText
     updated_at: datetime

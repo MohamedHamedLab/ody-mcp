@@ -75,6 +75,7 @@ class ReadinessCode(StrEnum):
     VERIFICATION_BLOCKED = "VERIFICATION_BLOCKED"
     EVIDENCE_MISSING = "EVIDENCE_MISSING"
     BLOCKING_FINDINGS_OPEN = "BLOCKING_FINDINGS_OPEN"
+    PRIOR_REVIEW_RISK_WAIVER = "PRIOR_REVIEW_RISK_WAIVER"
     NON_BLOCKING_FINDINGS_OPEN = "NON_BLOCKING_FINDINGS_OPEN"
     REVIEW_MISSING = "REVIEW_MISSING"
     BASELINE_UNKNOWN = "BASELINE_UNKNOWN"
@@ -495,6 +496,19 @@ def _review_issues(connection: sqlite3.Connection, candidate) -> list[ReadinessI
         )
 
     for finding in load_findings_for_candidate(connection, candidate.id):
+        if finding.blocking and finding.status == "accepted_risk":
+            issues.append(
+                _issue(
+                    "review",
+                    ReadinessCode.PRIOR_REVIEW_RISK_WAIVER,
+                    ReadinessSeverity.ADVISORY,
+                    f"Finding {finding.id} was previously waived during review by "
+                    f"{finding.closed_by}. Reason: {finding.accepted_risk_reason}. "
+                    f"Scope: {finding.accepted_risk_scope}. "
+                    f"Review by: {finding.accepted_risk_until or 'unspecified'}.",
+                    finding.id,
+                )
+            )
         if finding.status not in OPEN_FINDING_STATUSES:
             continue
         if finding.blocking:

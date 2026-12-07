@@ -70,19 +70,30 @@ A chunk is a piece of observable behavior you can understand, test, and review i
 
 **Before the chunk**, ask for the behavior, the expected changes, the test the engineer will run, and any decision you need to make. Use this prompt:
 
-> Plan only the first checkpoint under contract [ID]. Describe the outcome in one sentence, walk me through a normal case and a failure case, and show the files you expect to change and the checks you intend to run. Wait for me to authorize this checkpoint. Once I authorize it, implement and test only that checkpoint. Show me the diff, the observed test results, and the independent review. Stop again for my acceptance before committing or starting the next checkpoint.
+> Plan only the first checkpoint under contract [ID]. Describe the outcome in one sentence, walk me through a normal case and a failure case, and show the files you expect to change and the checks you intend to run. Wait for me to authorize this checkpoint. Once I authorize it, implement and test only that checkpoint. Show me the diff, the observed test results, and the independent review. Wait for my authorization before creating a candidate commit. Have the exact commit independently reviewed before I decide on acceptance.
 
-When you're ready, say **“Go with checkpoint 1 under contract [ID]. Stop after the review.”** Several checkpoints can use the same current contract when each stays inside its scope. Give each checkpoint its own go-ahead.
+For a recorded checkpoint, the Lead gives you its plan and exact
+`ody-mcp approve-checkpoint` command. Run it in your terminal before starting.
+If you want a smaller or different plan, run `ody-mcp withdraw-checkpoint`
+with the checkpoint ID and reason, then have the Lead propose a replacement.
+Several checkpoints can use the same current contract. On schema v21 each
+proposal records the Git baseline for its own candidate comparison.
 
 **During the chunk**, the Implementation Engineer follows the approved behavior through the existing code, adds or updates the relevant test, and makes the smallest suitable change. For a new behavior or defect, ask to see the test fail for the expected reason before the fix and pass after it. Use **Allow once** for proposed shell and edit operations you understand. Keep OpenCode in interactive mode so those prompts are available.
 
-**After the chunk**, ask for a short walkthrough of the diff and run the example yourself if that helps you judge it. In ODyseAI, accept one checkpoint per commit. Tell the orchestrator explicitly when you accept it and authorize the commit, then review the next chunk separately. If a finding changes product behavior, scope, or architecture, ask for a revised plan before continuing.
+**After the chunk**, ask for a walkthrough of the diff. Authorize the exact
+candidate commit when you are ready for independent review. The engineer
+registers that commit, attaches it to the checkpoint, and has the Quality
+Engineer verify that exact candidate. When readiness is clear, run the
+owner's `ody-mcp accept-implementation` command with the candidate and
+checkpoint IDs. If a finding changes product behavior, scope, or
+architecture, review the implications before continuing.
 
 ## 6. Ask for evidence you can check
 
 The Independent Reviewer challenges the interpretation before implementation. The Quality Engineer independently inspects the code and runs checks afterwards. Ask the Quality Engineer to start with the approved criteria and actual diff so the review has its own basis.
 
-> For each acceptance criterion, show me the behavior you checked, the test or manual steps, the actual result, and a file or output I can inspect. Verify the approved path and a failure case. Tell me which checks used a test double and which ran the real integration. List gaps and disagreements before recommending acceptance. After I accept the checkpoint and authorize the commit, verify the exact commit and ask me before recording the evidence in Ody.
+> For each acceptance criterion, show me the behavior you checked, the test or manual steps, the actual result, and a file or output I can inspect. Verify the approved path and a failure case. Tell me which checks used a test double and which ran the real integration. List gaps and disagreements before recommending acceptance. Show the evidence for the exact candidate commit before I decide whether to accept it.
 
 You should be able to answer three questions from the review:
 

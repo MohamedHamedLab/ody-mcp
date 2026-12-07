@@ -683,7 +683,7 @@ def test_migration_v19_to_v20_preserves_every_table_and_adds_an_empty_one(tmp_pa
         ).fetchone()[0]
 
     assert MIGRATIONS[19].__name__ == "migrate_v19_to_v20"
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 20
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 21
 
     with sqlite3.connect(database) as connection:
         after_tables = {
@@ -725,7 +725,7 @@ def test_migration_v19_to_v20_preserves_every_table_and_adds_an_empty_one(tmp_pa
             ).fetchone()[0]
             == before_graph
         )
-        assert get_schema_version(connection) == 20
+        assert get_schema_version(connection) == 21
 
     after = {
         table: sorted(
@@ -734,7 +734,7 @@ def test_migration_v19_to_v20_preserves_every_table_and_adds_an_empty_one(tmp_pa
         )
         for table in after_tables
     }
-    assert store.migrate_schema() == 20
+    assert store.migrate_schema() == 21
     with sqlite3.connect(database) as connection:
         for table in after_tables:
             again = sorted(

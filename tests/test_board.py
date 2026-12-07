@@ -1,0 +1,180 @@
+import errno
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import MagicMock
+from uuid import uuid4
+
+import pytest
+
+from ody_mcp import board, cli
+from ody_mcp.application.proposal_document import render_proposal_document
+from ody_mcp.application.proposal_drafting import draft_proposal
+from ody_mcp.cli import main
+from ody_mcp.domain.knowledge import Requirement, RequirementKind, UserStory
+from ody_mcp.domain.proposals import AddRelationship, CreateRecord
+from ody_mcp.domain.relationships import RecordReference, Relationship, RelationshipKind
+from ody_mcp.store import ProjectStore
+
+
+def test_board_discovers_opencode_state_from_a_nested_directory(project_store, monkeypatch, capsys):
+    project = Path(project_store.get_summary().repository_root)
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    docs = project / "docs"
+    docs.mkdir()
+    (project / ".opencode").mkdir()
+    command = json.dumps(["ody-mcp", "serve", "--state", str(project_store.database_path)])
+    (project / ".opencode/opencode.jsonc").write_text(
+        '{ "$schema": "https://example.org/config.json", /* local config */\n'
+        '  "mcp": { "servers": { "ody": { // selected project\n'
+        f'  "command": {command}, }}, }}, }}, }}',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(docs)
+    server = MagicMock()
+    server.server_port = 8344
+    listen = MagicMock(return_value=server)
+    launch = MagicMock()
+    monkeypatch.setattr(board, "ThreadingHTTPServer", listen)
+    monkeypatch.setattr(board.webbrowser, "open", launch)
+
+    main(["board"])
+
+    assert listen.call_args.args[0] == ("127.0.0.1", 8344)
+    server.serve_forever.assert_called_once()
+    launch.assert_called_once_with("http://127.0.0.1:8344/?live=1", new=2)
+    assert "http://127.0.0.1:8344/" in capsys.readouterr().out
+
+
+def test_board_rejects_a_database_registered_to_another_checkout(
+    project_store, tmp_path, monkeypatch, capsys
+):
+    listen = MagicMock()
+    monkeypatch.setattr(board, "ThreadingHTTPServer", listen)
+    with pytest.raises(SystemExit) as error:
+        main(["board", "--project", str(tmp_path), "--state", str(project_store.database_path)])
+
+    assert error.value.code == 1
+    assert "Database belongs to a different project" in capsys.readouterr().err
+    listen.assert_not_called()
+
+
+def test_board_uses_saved_draft_stories_and_relationships(project_store):
+    project = Path(project_store.get_summary().repository_root)
+    milestone = project / "docs/milestones"
+    milestone.mkdir(parents=True)
+    (milestone / "README.md").write_text(
+        "| 01 | [Old milestone archive](01-old/MILESTONE.md) | Done |\n",
+        encoding="utf-8",
+    )
+    story = UserStory(
+        id=uuid4(),
+        revision=1,
+        title="Save an answer <v1>",
+        actor="Owner",
+        need="Save an answer",
+        benefit="Return later",
+    )
+    requirement = Requirement(
+        id=uuid4(),
+        revision=1,
+        title="Persist answers",
+        requirement_kind=RequirementKind.FUNCTIONAL,
+        statement="An owner can resume.",
+    )
+    result = draft_proposal(
+        project_store,
+        title="Intake proposal",
+        summary="Store an answer.",
+        rationale="Resume the first section.",
+        expected_graph_revision=0,
+        operations=(
+            CreateRecord(record=story),
+            CreateRecord(record=requirement),
+            AddRelationship(
+                relationship=Relationship(
+                    id=uuid4(),
+                    source=RecordReference(id=story.id, kind=story.kind),
+                    target=RecordReference(id=requirement.id, kind=requirement.kind),
+                    kind=RelationshipKind.SATISFIES,
+                )
+            ),
+        ),
+    )
+    reader = ProjectStore(project_store.database_path, read_only=True)
+    page = board.render(project, reader, {"live": "1"})
+    assert "Old milestone archive" not in page
+    assert "Discussion" in page and "Intake proposal" in page
+    assert "Save an answer &lt;v1&gt;" in page
+    assert "Approval pending" in page
+    assert "Approved stories 0" in page
+    assert 'http-equiv="refresh" content="20"' in page
+
+    graph = board.render(project, reader, {"view": "graph"})
+    assert "Draft story graph" in graph
+    assert "No approved stories" in graph
+    assert "Satisfies" in graph and "Persist answers" in graph
+
+    brief_folder = project / ".ody/proposals"
+    brief_folder.mkdir(parents=True)
+    identifier = result.proposal_id
+    document = render_proposal_document(project_store, identifier, 1)
+    brief = brief_folder / f"proposal-{str(identifier)[:12]}-r1.md"
+    brief.write_text(document, encoding="utf-8")
+    assert "Open proposal Markdown" in board.render(project, reader, {"view": "pipeline"})
+    params = {"kind": "proposal", "id": str(identifier), "revision": "1"}
+    assert board.read_brief(project, reader, params) == document
+
+
+def test_serve_runs_the_board_on_the_same_project_until_mcp_exits(
+    project_store, monkeypatch, capsys
+):
+    project = project_store.get_summary().repository_root
+    listener = MagicMock(server_port=8899)
+    listen = MagicMock(return_value=listener)
+    read_only_store = MagicMock(wraps=ProjectStore)
+    mcp = MagicMock()
+    launch = MagicMock()
+    monkeypatch.setattr(board, "ThreadingHTTPServer", listen)
+    monkeypatch.setattr(board, "ProjectStore", read_only_store)
+    monkeypatch.setattr(board.webbrowser, "open", launch)
+    monkeypatch.setattr(cli, "build_server", lambda *args, **kwargs: mcp)
+
+    main(
+        [
+            "serve",
+            "--project",
+            project,
+            "--state",
+            str(project_store.database_path),
+            "--board",
+            "--board-port",
+            "8899",
+        ]
+    )
+
+    read_only_store.assert_called_once_with(project_store.database_path, read_only=True)
+    assert listen.call_args.args[0] == ("127.0.0.1", 8899)
+    mcp.run.assert_called_once_with(transport="stdio")
+    listener.serve_forever.assert_called_once()
+    listener.shutdown.assert_called_once()
+    listener.__exit__.assert_called_once()
+    launch.assert_not_called()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "http://127.0.0.1:8899/" in captured.err
+
+
+def test_serve_keeps_mcp_available_if_board_port_is_busy(project_store, monkeypatch, capsys):
+    project = project_store.get_summary().repository_root
+    listen = MagicMock(side_effect=OSError(errno.EADDRINUSE, "Address already in use"))
+    mcp = MagicMock()
+    monkeypatch.setattr(board, "ThreadingHTTPServer", listen)
+    monkeypatch.setattr(cli, "build_server", lambda *args, **kwargs: mcp)
+
+    main(["serve", "--project", project, "--state", str(project_store.database_path), "--board"])
+
+    mcp.run.assert_called_once_with(transport="stdio")
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Cannot listen on port 8344" in captured.err
