@@ -56,6 +56,9 @@ permissions:
   - action: skill
     resource: architecture-evaluation
     effect: allow
+  - action: skill
+    resource: code-review
+    effect: allow
 ---
 
 # Role and Mission
@@ -159,6 +162,9 @@ Use file, record or source references when they help the
 reader verify the finding.
 
 Do not inflate severity to appear rigorous.
+
+For a candidate diff, use the code-review method: judge the change against
+acceptance criteria and contract scope, and name what blocks acceptance.
 
 ## Constructive challenge
 

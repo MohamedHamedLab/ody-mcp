@@ -47,6 +47,7 @@ their caller.
 | `engineering-proposals` | Ody proposal drafting, revision and validation |
 | `implementation-engineering` | Authorized, test-driven implementation |
 | `verification` | Tests, regression checks and verification evidence |
+| `code-review` | Diff review against criteria and scope, severity and blocking |
 
 Agents own responsibilities. Skills provide reusable methodology.
 
