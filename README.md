@@ -48,9 +48,11 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v10** with an empty engineering graph.
+`init` creates a new database at **schema v11** with an empty engineering graph.
 Ody supports databases at schema v5 or later. Implementation evidence requires
-v6 or later, and implementation contracts require v7. Request ids require v8:
+v6 or later, and implementation contracts require v7. Recording an
+implementation contract's execution scope requires v11; reading existing
+contracts remains available from v7. Request ids require v8:
 on a v5-v7 database, `draft_change` and `revise_proposal` still work without a
 `request_id`. Record revision graph attribution requires v9: on a v5-v8
 database, `get_record` still returns the latest or exact revision, but an
@@ -60,8 +62,10 @@ withdrawal reports `SCHEMA_UPGRADE_REQUIRED` until the database is migrated.
 The v7 to v8 upgrade adds the `request_receipts` table used for replay. The v8
 to v9 upgrade adds a nullable graph revision to every record revision and an
 index for as-of lookup. The v9 to v10 upgrade adds nullable withdrawal
-attribution columns to proposals. Run an explicit migration when upgrading an
-existing database:
+attribution columns to proposals. The v10 to v11 upgrade adds nullable
+`baseline_commit` and `allowed_paths` columns to implementation contracts for
+queryability; the stored contract payload remains the source of truth. Run an
+explicit migration when upgrading an existing database:
 
 ```bash
 uv run ody-mcp migrate --state "$ody_state"
@@ -395,12 +399,32 @@ preview all eligible records.
 ```bash
 uv run ody-mcp authorize-implementation \
   --state "$ody_state" --proposal "$ody_proposal_id" --revision "$ody_revision" \
-  --record "$ody_record_id"
+  --record "$ody_record_id" \
+  --baseline-commit "$ody_baseline_commit" \
+  --allow src/ody_mcp --allow tests --prohibit docs --exclude vendor
 ```
 
-The owner reviews the scope and acceptance criteria before confirming.
-Share the resulting contract ID with the Implementation and Quality Engineers.
-They can confirm which revisions it covers and whether any have been superseded.
+`--baseline-commit` records the commit the work starts from. `--allow` and
+`--prohibit` record relative repository paths the work may and must not touch;
+repeat either flag for multiple paths. `--exclude` records paths excluded from
+the scope, and `--work-type` selects `behavior_implementation` (the default),
+`refactor`, `infrastructure` or `investigation`. A behavior implementation
+contract requires a baseline commit and at least one allowed path. Paths must
+be relative, use forward slashes and cannot traverse upward; Ody normalises
+them and refuses duplicates or a path listed as both allowed and prohibited.
+
+A contract records the selected record revisions, the baseline commit, allowed
+and prohibited paths, exclusions, assumptions, open questions and work type.
+The owner reviews those details, the scope digest and the acceptance criteria
+before confirming. Share the resulting contract ID with the Implementation and
+Quality Engineers. They can confirm which revisions it covers, which execution
+scope was recorded and whether any revisions have been superseded.
+
+The execution scope is **recorded, not enforced**. Ody does not check that the
+recorded commit exists, does not compare a diff against the allowed and
+prohibited paths, and does not support symbol-level restrictions; none of those
+actions are claimed. Contracts authorized before schema v11 report
+`scope_recorded: false` and keep their original scope digest.
 
 ### Governance limitations
 
@@ -508,7 +532,10 @@ The following capabilities are not implemented, and nothing in this README
 should be read as claiming they are:
 
 - Mechanical enforcement that edits stay inside an implementation contract
-  scope. Ody records contracts, but does not enforce them.
+  scope. Ody records contracts, but does not enforce them: it does not check
+  that a recorded baseline commit exists, does not verify a diff against the
+  recorded paths, and does not support symbol-level restrictions. Recording
+  execution scope is not enforcement.
 - Review findings and acceptance records.
 - Drift detection.
 - Record retirement. The `retire_record` change operation is not implemented;

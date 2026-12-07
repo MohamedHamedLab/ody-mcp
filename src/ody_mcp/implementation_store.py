@@ -1,14 +1,19 @@
 import hashlib
 import json
 import sqlite3
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 from .application.proposal_workflow import current_graph_revision
 from .domain.implementation import (
+    DEFAULT_WORK_TYPE,
     ImplementationContract,
     ImplementationRecord,
     ImplementationScope,
+    ImplementationScopeArgumentError,
+    WorkType,
 )
 from .domain.knowledge import Behavior, Requirement
 from .domain.proposals import CreateRecord, ProposalStatus, ReviseRecord
@@ -17,9 +22,15 @@ from .knowledge_store import load_record
 from .proposal_store import get_approval, load_proposal, load_revision, proposal_digest
 from .store import ProjectStore, require_schema_version
 
+UNSET = object()
+
 
 class ImplementationContractError(Exception):
     pass
+
+
+class ImplementationScopeConflictError(ImplementationScopeArgumentError):
+    """An existing contract was authorized with different execution details."""
 
 
 class ImplementationAuthorizationRequiredError(
@@ -37,11 +48,24 @@ def _require_contract_schema(connection: sqlite3.Connection) -> None:
     )
 
 
+def _execution_scope(scope: ImplementationScope) -> dict[str, Any]:
+    return {
+        "baseline_commit": scope.baseline_commit,
+        "allowed_paths": scope.allowed_paths,
+        "prohibited_paths": scope.prohibited_paths,
+        "exclusions": scope.exclusions,
+        "assumptions": scope.assumptions,
+        "open_questions": scope.open_questions,
+        "work_type": scope.work_type,
+    }
+
+
 def _load_scope(
     connection: sqlite3.Connection,
     proposal_id: UUID,
     revision: int,
     record_ids: tuple[UUID, ...],
+    execution_scope: Mapping[str, Any] | None = None,
 ) -> ImplementationScope:
     proposal = load_proposal(connection, proposal_id)
     approval = get_approval(connection, proposal_id)
@@ -89,6 +113,7 @@ def _load_scope(
         title=saved.title,
         records=records,
         digest=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        **(execution_scope or {}),
     )
 
 
@@ -103,9 +128,10 @@ def _current_scope(
     proposal_id: UUID,
     revision: int,
     record_ids: tuple[UUID, ...],
+    execution_scope: Mapping[str, Any] | None = None,
 ) -> ImplementationScope:
     _require_contract_schema(connection)
-    scope = _load_scope(connection, proposal_id, revision, record_ids)
+    scope = _load_scope(connection, proposal_id, revision, record_ids, execution_scope)
     if superseded_records(connection, scope):
         raise ImplementationContractError(
             "The selected scope includes changed records. Review the current approved revisions."
@@ -118,28 +144,71 @@ def preview_implementation_scope(
     proposal_id: UUID,
     revision: int,
     record_ids: tuple[UUID, ...] = (),
+    *,
+    baseline_commit: str | None = None,
+    allowed_paths: tuple[str, ...] = (),
+    prohibited_paths: tuple[str, ...] = (),
+    exclusions: tuple[str, ...] = (),
+    assumptions: tuple[str, ...] = (),
+    open_questions: tuple[str, ...] = (),
+    work_type: WorkType = DEFAULT_WORK_TYPE,
 ) -> ImplementationScope:
+    execution_scope = {
+        "baseline_commit": baseline_commit,
+        "allowed_paths": allowed_paths,
+        "prohibited_paths": prohibited_paths,
+        "exclusions": exclusions,
+        "assumptions": assumptions,
+        "open_questions": open_questions,
+        "work_type": work_type,
+    }
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
-        return _current_scope(connection, proposal_id, revision, record_ids)
+        return _current_scope(connection, proposal_id, revision, record_ids, execution_scope)
 
 
 def authorize_implementation(
     store: ProjectStore,
     scope: ImplementationScope,
     authorized_by: str,
+    *,
+    baseline_commit: str | None | object = UNSET,
+    allowed_paths: tuple[str, ...] | object = UNSET,
+    prohibited_paths: tuple[str, ...] | object = UNSET,
+    exclusions: tuple[str, ...] | object = UNSET,
+    assumptions: tuple[str, ...] | object = UNSET,
+    open_questions: tuple[str, ...] | object = UNSET,
+    work_type: WorkType | object = UNSET,
 ) -> ImplementationContract:
     """Persist the exact scope confirmed in the owner's interactive CLI."""
     if not authorized_by.strip():
         raise ImplementationContractError("An authorizer is required.")
 
+    execution_scope = {
+        "baseline_commit": scope.baseline_commit if baseline_commit is UNSET else baseline_commit,
+        "allowed_paths": scope.allowed_paths if allowed_paths is UNSET else allowed_paths,
+        "prohibited_paths": (
+            scope.prohibited_paths if prohibited_paths is UNSET else prohibited_paths
+        ),
+        "exclusions": scope.exclusions if exclusions is UNSET else exclusions,
+        "assumptions": scope.assumptions if assumptions is UNSET else assumptions,
+        "open_questions": scope.open_questions if open_questions is UNSET else open_questions,
+        "work_type": scope.work_type if work_type is UNSET else work_type,
+    }
+
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")
+        require_schema_version(
+            connection,
+            feature="Implementation execution scope",
+            minimum=11,
+        )
         current = _current_scope(
             connection,
             scope.approval.proposal_id,
             scope.approval.proposal_revision,
             tuple(record.id for record in scope.records),
+            execution_scope,
         )
         if current != scope:
             raise ImplementationContractError(
@@ -154,7 +223,13 @@ def authorize_implementation(
             (str(current.approval.proposal_id), current.digest),
         ).fetchone()
         if existing is not None:
-            return load_contract(connection, UUID(existing["id"]))
+            contract = load_contract(connection, UUID(existing["id"]))
+            if contract.scope != current:
+                raise ImplementationScopeConflictError(
+                    "The proposal is already authorized with different execution details "
+                    "and cannot be re-scoped until revocation exists."
+                )
+            return contract
 
         contract = ImplementationContract(
             id=uuid4(),
@@ -165,14 +240,18 @@ def authorize_implementation(
         )
         connection.execute(
             """
-            INSERT INTO implementation_contracts (id, proposal_id, scope_digest, payload)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO implementation_contracts (
+                id, proposal_id, scope_digest, payload, baseline_commit, allowed_paths
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 str(contract.id),
                 str(current.approval.proposal_id),
                 current.digest,
                 contract.model_dump_json(),
+                current.baseline_commit,
+                json.dumps(list(current.allowed_paths)),
             ),
         )
         return contract
@@ -198,6 +277,7 @@ def load_contract(connection: sqlite3.Connection, contract_id: UUID) -> Implemen
             scope.approval.proposal_id,
             scope.approval.proposal_revision,
             tuple(record.id for record in scope.records),
+            _execution_scope(scope),
         )
     ):
         raise ImplementationContractError("Stored contract does not match its approved scope.")

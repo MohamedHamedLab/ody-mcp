@@ -19,10 +19,12 @@ after the operator confirms.
 import argparse
 import getpass
 import os
+import re
 import sys
 import traceback
 from collections.abc import Sequence
 from pathlib import Path
+from typing import get_args
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
@@ -34,6 +36,11 @@ from .application.proposal_approval import (
 )
 from .application.story_graph import get_story_graph
 from .domain.evidence import SourceCommit
+from .domain.implementation import (
+    DEFAULT_WORK_TYPE,
+    WorkType,
+    require_owner_execution_scope,
+)
 from .domain.knowledge import (
     Behavior,
     Decision,
@@ -61,6 +68,12 @@ def _source_commit(value: str) -> SourceCommit:
         return TypeAdapter(SourceCommit).validate_python(value)
     except ValidationError as error:
         raise argparse.ArgumentTypeError("Provide a full lowercase Git commit hash.") from error
+
+
+def _baseline_commit(value: str) -> str:
+    if not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", value):
+        raise argparse.ArgumentTypeError("Provide a full lowercase Git commit hash.")
+    return value
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -109,6 +122,41 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Limit scope to this requirement or behavior. Repeat for multiple records.",
     )
     contract_parser.add_argument("--approver", help="The human authorizing implementation.")
+    contract_parser.add_argument(
+        "--baseline-commit",
+        type=_baseline_commit,
+        help=(
+            "Commit the implementation starts from. Recorded, not verified against "
+            "Git in this phase."
+        ),
+    )
+    contract_parser.add_argument(
+        "--allow",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Repository path the work may touch. Repeat for multiple paths.",
+    )
+    contract_parser.add_argument(
+        "--prohibit",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Repository path the work must not touch. Repeat for multiple paths.",
+    )
+    contract_parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Repository path excluded from the recorded scope. Repeat as needed.",
+    )
+    contract_parser.add_argument(
+        "--work-type",
+        choices=get_args(WorkType),
+        default=DEFAULT_WORK_TYPE,
+        help="Kind of work this implementation authorization covers.",
+    )
 
     approve_parser = commands.add_parser(
         "approve",
@@ -444,12 +492,38 @@ def _run_approval(
 def _run_implementation_authorization(store: ProjectStore, args: argparse.Namespace) -> None:
     _require_interactive_terminal()
 
-    scope = preview_implementation_scope(store, args.proposal, args.revision, tuple(args.record))
+    require_owner_execution_scope(
+        work_type=args.work_type,
+        baseline_commit=args.baseline_commit,
+        allowed_paths=args.allow,
+    )
+
+    scope = preview_implementation_scope(
+        store,
+        args.proposal,
+        args.revision,
+        tuple(args.record),
+        baseline_commit=args.baseline_commit,
+        allowed_paths=tuple(args.allow),
+        prohibited_paths=tuple(args.prohibit),
+        exclusions=tuple(args.exclude),
+        work_type=args.work_type,
+    )
     print(f"Implementation scope for {scope.title}")
     print(
         f"Applied proposal {scope.approval.proposal_id} revision {scope.approval.proposal_revision}"
     )
     print(f"Scope digest {scope.digest}")
+    print(f"Work type: {scope.work_type}")
+    print(f"Baseline commit: {scope.baseline_commit or 'not recorded'}")
+    print(f"Allowed paths: {', '.join(scope.allowed_paths) or 'none recorded'}")
+    print(f"Prohibited paths: {', '.join(scope.prohibited_paths) or 'none recorded'}")
+    print(f"Exclusions: {', '.join(scope.exclusions) or 'none recorded'}")
+    print(
+        "Execution scope is recorded, not enforced: Ody does not check that the "
+        "baseline commit exists, that edits stay inside the allowed paths, or "
+        "restrict changes to specific symbols."
+    )
     for record in scope.records:
         print(
             f"- {record.kind.value.title()} {record.title} "

@@ -26,6 +26,7 @@ class ContractVerification(BaseModel):
 class ImplementationContractReport(BaseModel):
     contract: ImplementationContract
     state: ContractState
+    scope_recorded: bool
     graph_revision: int
     superseded_record_ids: list[UUID]
     verification: ContractVerification | None = None
@@ -66,6 +67,7 @@ def get_implementation_contract(
     return ImplementationContractReport(
         contract=contract,
         state="stale" if superseded else "authorized",
+        scope_recorded=contract.scope.scope_recorded,
         graph_revision=graph_revision,
         superseded_record_ids=[record.id for record in superseded],
         verification=verification,
