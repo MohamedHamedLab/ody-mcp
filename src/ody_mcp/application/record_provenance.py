@@ -78,7 +78,6 @@ def get_record_provenance(
             or match["status"] != ProposalStatus.APPLIED
             or match["current_revision"] != stored.revision
             or approval.proposal_digest != proposal_digest(stored)
-            or approval.base_graph_revision != stored.base_graph_revision
             or not any(
                 isinstance(operation, (CreateRecord, ReviseRecord)) and operation.record == record
                 for operation in stored.operations

@@ -8,6 +8,7 @@ from ody_mcp.application.proposal_approval import approve_proposal
 from ody_mcp.application.proposal_drafting import draft_proposal, revise_proposal
 from ody_mcp.cli import main
 from ody_mcp.domain.evidence import ImplementationEvidence, VerificationEvidence
+from ody_mcp.domain.knowledge import Requirement, RequirementKind
 from ody_mcp.domain.proposals import ReviseRecord
 from ody_mcp.evidence_store import EvidenceStore, EvidenceStoreError
 from ody_mcp.implementation_store import (
@@ -120,6 +121,31 @@ def test_contract_requires_separate_authorization_and_exact_applied_scope(
     assert contract.authorized_by == "Fixture authorizer"
     assert contract.authorized_graph_revision == before.graph_revision
     assert project_store.get_summary() == before
+
+
+def test_scope_stays_valid_after_an_unrelated_change_before_approval(project_store, pending):
+    KnowledgeStore(project_store).append_revision(
+        Requirement(
+            id=uuid4(),
+            revision=1,
+            title="Unrelated requirement",
+            requirement_kind=RequirementKind.FUNCTIONAL,
+            statement="Owners can start reviews.",
+        ),
+        expected_revision=0,
+    )
+
+    approval = apply_fixture(project_store, pending)
+
+    assert approval.base_graph_revision != pending.base_graph_revision
+
+    scope = preview_implementation_scope(project_store, pending.proposal_id, pending.revision)
+    contract = authorize_implementation(project_store, scope, "Fixture authorizer")
+    report = get_implementation_contract(project_store, contract.id)
+
+    assert contract.scope == scope
+    assert report.contract == contract
+    assert report.state == "authorized"
 
 
 def test_contract_becomes_stale_when_scoped_revision_changes(project_store, authorized, graph):

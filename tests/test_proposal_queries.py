@@ -297,3 +297,32 @@ def test_record_provenance_record_approval_and_revision_agree(stores):
     assert provenance.origin.approval.proposal_revision == 1
     assert provenance.origin.approval.proposal_digest == digest_of(reader, proposal_id, 1)
     assert provenance.origin.provenance is None
+
+
+def test_record_provenance_survives_an_unrelated_change_before_approval(stores):
+    reader, writer = stores
+    revision = make_revision()
+    record = revision.operations[0].record
+    proposal_id = revision.proposal_id
+    store_proposal(reader, revision)
+
+    KnowledgeStore(writer).append_revision(
+        requirement("Unrelated"),
+        expected_revision=0,
+    )
+
+    approve_proposal(
+        writer,
+        proposal_id,
+        1,
+        approver="Provenance Approver",
+        expected_digest=digest_of(reader, proposal_id, 1),
+    )
+
+    provenance = get_record_provenance(reader, record.id, 1)
+    stored = ProposalStore(reader).get_revision(proposal_id, 1)
+
+    assert provenance.origin is not None
+    assert provenance.origin.approval.base_graph_revision == 1
+    assert stored.base_graph_revision == 0
+    assert provenance.origin.approval.base_graph_revision != stored.base_graph_revision
