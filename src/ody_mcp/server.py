@@ -181,16 +181,22 @@ def build_server(store: ProjectStore) -> MCPServer:
     def get_record(
         record_id: UUID,
         revision: int | None = None,
+        at_graph_revision: int | None = None,
     ) -> KnowledgeRecord:
         """
         Retrieve an engineering record by its stable identity.
 
         If revision is omitted, return its latest recorded
         revision. Otherwise, return the specified revision.
+        Optionally return the latest revision recorded at or
+        before a graph revision. Revisions written before
+        schema 9 have unknown attribution and are not returned
+        by an as-of graph revision query.
         """
         return queries.get_record(
             record_id,
             revision,
+            at_graph_revision=at_graph_revision,
         )
 
     @_register_tool()

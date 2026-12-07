@@ -60,10 +60,13 @@ class EngineeringQueries:
         self,
         record_id: UUID,
         revision: int | None = None,
+        *,
+        at_graph_revision: int | None = None,
     ) -> KnowledgeRecord:
         return self.knowledge.get_record(
             record_id,
             revision,
+            at_graph_revision=at_graph_revision,
         )
 
     def get_record_history(

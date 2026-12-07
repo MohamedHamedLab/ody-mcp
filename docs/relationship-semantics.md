@@ -164,13 +164,24 @@ and an edge in place then may have been retired since.
 Part of that question can be answered. Because retired rows are kept, the edge
 interval can show whether a particular edge was active at a given graph
 revision, and a contract records the graph revision at which it was authorised.
-What Ody does **not** fully store is the historical graph itself: there is no
-snapshot mapping each graph revision to the exact set of record revisions and
-their contents, and evidence records a Git commit rather than a graph revision.
-So for evidence not tied to a contract, and for any question about what a
-record *said* at the time rather than which edge existed, the historical state
-cannot be reconstructed from the current graph. This document does not decide
-whether snapshots should be built; it records that they are absent.
+From schema 9, every record revision also carries the graph revision that
+produced it. `get_record(at_graph_revision=...)` returns the latest revision
+recorded at or before a requested graph revision, so a record's content at a
+graph revision can be inspected when attribution is available.
+
+Attribution is not retroactive. Record revisions written before schema 9 keep a
+NULL graph revision. They remain readable by exact revision or through record
+history, but an as-of query excludes them rather than guessing when they were
+written. Relationship attribution already existed through
+`introduced_at_revision` and `retired_at_revision`; schema 9 closes the record
+half of the same question.
+
+What Ody still does not fully store is the historical graph itself: there is no
+snapshot mapping each graph revision to the exact set of record revisions,
+relationships and their contents, and evidence records a Git commit rather than
+a graph revision. Attribution supports targeted as-of record queries; it is not
+a complete replay capability. This document does not decide whether snapshots
+should be built; it records that they are absent.
 
 ## What relationships cannot tell you
 
