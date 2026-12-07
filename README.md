@@ -1056,10 +1056,15 @@ writes a checkpoint report to `.ody/reports/checkpoint-<id>-report.md`,
 derived output, regenerated from recorded state rather than edited, and
 `.ody/reports/`, `.ody/status.md` and `.ody/traceability.md` are gitignored.
 
-All generated documents share one writer and one set of format rules: no
-tables, no line over 100 characters, a body between 30 and 90 lines, exactly
-one trailing newline, and an atomic write that leaves no file when rendering
-fails. The checkpoint report states what was built, what ran, results against
+All generated documents share one writer and the same core format rules: no
+tables, no line over 100 characters, exactly one trailing newline, and an
+atomic write that leaves no file when rendering fails. Body bounds are
+per document: 30-90 lines for the checkpoint brief and 20-140 for the proposal
+and contract briefs. The proposal brief's revision blocks pair each changed
+field as `was`/`now`, name unchanged fields once and print each acceptance
+criterion once, labelled unchanged, changed, added or removed; wrapped
+messages use an indented continuation rather than a second bullet. The
+checkpoint report states what was built, what ran, results against
 the plan, scope and what is still open, using only recorded evidence and the
 stored scope verdict; it never attributes a change from event prose. The status
 document projects the handoff; the traceability document keeps structural
