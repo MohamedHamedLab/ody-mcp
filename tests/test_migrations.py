@@ -19,6 +19,8 @@ from ody_mcp.migrations import (
     migrate_v5_to_v6,
     migrate_v6_to_v7,
     migrate_v7_to_v8,
+    migrate_v8_to_v9,
+    migrate_v9_to_v10,
 )
 from ody_mcp.proposal_store import canonical_payload, proposal_digest
 from ody_mcp.store import (
@@ -325,7 +327,13 @@ def v8_snapshot(database):
             ],
             "proposals": [
                 tuple(row)
-                for row in connection.execute("SELECT * FROM change_proposals ORDER BY id")
+                for row in connection.execute(
+                    """
+                    SELECT id, status, current_revision, created_at
+                    FROM change_proposals
+                    ORDER BY id
+                    """
+                )
             ],
             "proposal_revisions": [
                 tuple(row)
@@ -354,10 +362,10 @@ def test_migration_v8_to_v9_preserves_rows_and_leaves_attribution_unknown(tmp_pa
     assert len(before["revisions"]) == 2
 
     store = ProjectStore(database)
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 9
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 10
 
     after = v8_snapshot(database)
-    assert after["schema_version"] == 9
+    assert after["schema_version"] == 10
 
     for key in ("graph_revision", "revisions", "proposals", "proposal_revisions", "approvals"):
         assert after[key] == before[key], key
@@ -395,9 +403,143 @@ def test_migration_v8_to_v9_preserves_rows_and_leaves_attribution_unknown(tmp_pa
             assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
 
     # Running the migration again must not change the schema or data.
-    assert store.migrate_schema() == 9
+    assert store.migrate_schema() == 10
     assert v8_snapshot(database) == after
 
 
 def test_minimum_supported_schema_version_stays_five():
     assert MINIMUM_SUPPORTED_SCHEMA_VERSION == 5
+
+
+def build_v9_database(database):
+    build_v8_database(database)
+
+    with sqlite3.connect(database) as connection:
+        migrate_v8_to_v9(connection)
+        connection.execute("UPDATE metadata SET value = 9 WHERE key = 'schema_version'")
+
+
+def v9_snapshot(database):
+    with sqlite3.connect(database) as connection:
+        return {
+            "schema_version": get_schema_version(connection),
+            "graph_revision": connection.execute(
+                "SELECT value FROM metadata WHERE key = 'graph_revision'"
+            ).fetchone()[0],
+            "tables": sorted(
+                row[0]
+                for row in connection.execute(
+                    """
+                    SELECT name
+                    FROM sqlite_master
+                    WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                    """
+                )
+            ),
+            "engineering_records": [
+                tuple(row)
+                for row in connection.execute("SELECT * FROM engineering_records ORDER BY id")
+            ],
+            "record_revisions": [
+                tuple(row)
+                for row in connection.execute(
+                    """
+                    SELECT *
+                    FROM engineering_record_revisions
+                    ORDER BY record_id, revision
+                    """
+                )
+            ],
+            "relationships": [
+                tuple(row)
+                for row in connection.execute("SELECT * FROM engineering_relationships ORDER BY id")
+            ],
+            "proposals": [
+                tuple(row)
+                for row in connection.execute(
+                    """
+                    SELECT id, status, current_revision, created_at
+                    FROM change_proposals
+                    ORDER BY id
+                    """
+                )
+            ],
+            "proposal_revisions": [
+                tuple(row)
+                for row in connection.execute(
+                    """
+                    SELECT proposal_id, revision, base_graph_revision, payload, digest, created_at
+                    FROM change_proposal_revisions
+                    ORDER BY proposal_id, revision
+                    """
+                )
+            ],
+            "approvals": [
+                tuple(row)
+                for row in connection.execute("SELECT * FROM proposal_approvals ORDER BY id")
+            ],
+            "request_receipts": [
+                tuple(row)
+                for row in connection.execute("SELECT * FROM request_receipts ORDER BY request_id")
+            ],
+        }
+
+
+def test_migration_v9_to_v10_adds_nullable_withdrawal_columns(tmp_path):
+    database = tmp_path / "v9.sqlite3"
+    build_v9_database(database)
+
+    before = v9_snapshot(database)
+    assert before["schema_version"] == 9
+    assert before["graph_revision"] == 2
+    assert len(before["record_revisions"]) == 2
+    assert len(before["proposals"]) == 1
+
+    store = ProjectStore(database)
+    assert MIGRATIONS[9] is migrate_v9_to_v10
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 10
+
+    after = v9_snapshot(database)
+    assert after["schema_version"] == 10
+
+    for key in (
+        "graph_revision",
+        "tables",
+        "engineering_records",
+        "record_revisions",
+        "relationships",
+        "proposals",
+        "proposal_revisions",
+        "approvals",
+        "request_receipts",
+    ):
+        assert after[key] == before[key], key
+
+    with sqlite3.connect(database) as connection:
+        columns = {row[1]: row for row in connection.execute("PRAGMA table_info(change_proposals)")}
+
+        for name in ("withdrawn_at", "withdrawn_by", "withdrawn_reason"):
+            assert columns[name][2] == "TEXT"
+            assert columns[name][3] == 0
+
+        assert (
+            connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM change_proposals
+                WHERE withdrawn_at IS NOT NULL
+                   OR withdrawn_by IS NOT NULL
+                   OR withdrawn_reason IS NOT NULL
+                """
+            ).fetchone()[0]
+            == 0
+        )
+
+        for payload, digest in connection.execute(
+            "SELECT payload, digest FROM change_proposal_revisions"
+        ):
+            assert proposal_digest(ProposalRevision.model_validate_json(payload)) == digest
+
+    # A second migration is a no-op.
+    assert store.migrate_schema() == 10
+    assert v9_snapshot(database) == after

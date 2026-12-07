@@ -95,12 +95,26 @@ def proposal_digest(revision: ProposalRevision) -> str:
     return hashlib.sha256(canonical_payload(revision).encode("utf-8")).hexdigest()
 
 
+def optional_column(row, name: str):
+    """
+    Read a column that may not exist on legacy schema versions.
+
+    Databases at schema 5-9 are supported but predate the withdrawal
+    columns, so they must still decode proposals without them.
+    """
+
+    return row[name] if name in row.keys() else None
+
+
 def _proposal_from_row(row) -> ChangeProposal:
     return ChangeProposal(
         id=UUID(row["id"]),
         status=ProposalStatus(row["status"]),
         current_revision=row["current_revision"],
         created_at=row["created_at"],
+        withdrawn_at=optional_column(row, "withdrawn_at"),
+        withdrawn_by=optional_column(row, "withdrawn_by"),
+        withdrawn_reason=optional_column(row, "withdrawn_reason"),
     )
 
 

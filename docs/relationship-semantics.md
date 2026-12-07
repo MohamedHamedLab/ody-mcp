@@ -198,3 +198,37 @@ should be built; it records that they are absent.
   cycles, not whether the author picked the semantically correct direction.
 - A retired edge means the connection is asserted no longer to hold. It does not
   mean either record was deleted or that past evidence is invalidated.
+
+## Record lifecycle and retirement
+
+Records are never physically deleted. Ody's SQLite schema enforces that with
+foreign keys, not application convention alone. The constraints are declared
+as unnamed inline `FOREIGN KEY ... REFERENCES ... ON DELETE RESTRICT` clauses;
+there are no named constraints. The exact clauses verified are:
+
+- `engineering_record_revisions.record_id -> engineering_records.id ON DELETE RESTRICT`
+- `engineering_relationships.source_id -> engineering_records.id ON DELETE RESTRICT`
+- `engineering_relationships.target_id -> engineering_records.id ON DELETE RESTRICT`
+- `implementation_evidence.(record_id, record_revision) -> engineering_record_revisions(record_id, revision) ON DELETE RESTRICT`
+- `change_proposal_revisions.proposal_id -> change_proposals.id ON DELETE RESTRICT`
+- `proposal_approvals.proposal_id -> change_proposals.id ON DELETE RESTRICT`
+- `proposal_approvals.(proposal_id, proposal_revision) -> change_proposal_revisions(proposal_id, revision) ON DELETE RESTRICT`
+- `implementation_contracts.proposal_id -> proposal_approvals.proposal_id` (no `ON DELETE` clause; SQLite applies the default `NO ACTION`)
+
+Approvals and contracts pin proposals and scopes, not record rows directly.
+Records are protected by their revisions, the evidence recorded against those
+revisions, and the relationship endpoints that reference them. Deleting a
+record with a revision raises a foreign-key error and leaves the record
+readable.
+
+A record is retired or superseded only by a change that goes through the
+proposal workflow and is owner-approved. Retiring a record changes
+authoritative knowledge, so it needs the same authority as any other change.
+
+The `retire_record` change operation is **not implemented**. There is no
+supported path to retire a record today. A retirement operation would be added
+to the proposal operation union. It would apply as a new record revision marked
+retired, leaving all historical references intact.
+
+Withdrawal is different. Withdrawing a draft abandons a proposal; it does not
+retire knowledge, delete history or change any engineering record.

@@ -15,6 +15,10 @@ from ody_mcp.application.proposal_drafting import (
     ProposalDraftingError,
     StaleGraphRevisionError,
 )
+from ody_mcp.application.proposal_withdrawal import (
+    InvalidWithdrawalArgumentError,
+    ProposalWithdrawalError,
+)
 from ody_mcp.application.proposal_workflow import ProposalExecutionError
 from ody_mcp.application.queries import QueryError
 from ody_mcp.error_mapping import public_failure
@@ -25,6 +29,7 @@ from ody_mcp.implementation_store import (
     ImplementationContractError,
 )
 from ody_mcp.knowledge_store import (
+    AmbiguousRecordQueryError,
     DuplicateRecordError,
     KnowledgeStoreError,
     RecordKindChangeError,
@@ -147,6 +152,15 @@ def test_public_failure_renders_code_and_message() -> None:
         (AuthorizationRequiredError("terminal"), ErrorCode.AUTHORIZATION_REQUIRED),
         (ImplementationContractError("contract"), ErrorCode.CONTRACT_STALE),
         (ProposalExecutionError("execution"), ErrorCode.INVALID_ARGUMENT),
+        (ProposalWithdrawalError("withdrawal"), ErrorCode.INVALID_ARGUMENT),
+        (
+            InvalidWithdrawalArgumentError("argument"),
+            ErrorCode.INVALID_ARGUMENT,
+        ),
+        (
+            AmbiguousRecordQueryError("ambiguous"),
+            ErrorCode.INVALID_ARGUMENT,
+        ),
         (QueryError("query"), ErrorCode.INVALID_ARGUMENT),
         (MigrationError("migration"), ErrorCode.SCHEMA_VERSION_UNSUPPORTED),
         (sqlite3.OperationalError("database"), ErrorCode.INTERNAL_ERROR),

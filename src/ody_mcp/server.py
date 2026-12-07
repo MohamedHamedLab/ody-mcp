@@ -41,6 +41,9 @@ from .application.proposal_queries import (
 from .application.proposal_queries import (
     compare_proposal_revisions as compare_revisions,
 )
+from .application.proposal_withdrawal import (
+    withdraw_proposal as withdraw_draft,
+)
 from .application.proposal_workflow import ProposalValidator
 from .application.queries import (
     EngineeringQueries,
@@ -71,6 +74,7 @@ from .domain.implementation import ImplementationContract
 from .domain.knowledge import KnowledgeRecord, RecordKind
 from .domain.proposals import (
     ChangeOperation,
+    ChangeProposal,
     OpenQuestion,
     ProposalProvenance,
     ProposalStatus,
@@ -592,6 +596,29 @@ def build_server(store: ProjectStore) -> MCPServer:
                 proposal_id,
                 revision,
             )
+        )
+
+    @_register_tool()
+    def withdraw_proposal(
+        proposal_id: UUID,
+        withdrawn_by: str,
+        reason: str | None = None,
+    ) -> ChangeProposal:
+        """
+        Abandon a draft proposal, recording who withdrew it, when and an
+        optional reason.
+
+        Withdrawal changes only the proposal's lifecycle state; it
+        withdraws nothing from engineering knowledge, applies no
+        operations and does not advance the graph revision. An applied
+        proposal cannot be withdrawn. Repeating the call returns the
+        existing withdrawal unchanged. No engineering record is retired.
+        """
+        return withdraw_draft(
+            store,
+            proposal_id,
+            withdrawn_by=withdrawn_by,
+            reason=reason,
         )
 
     return server

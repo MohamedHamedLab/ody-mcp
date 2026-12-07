@@ -21,6 +21,7 @@ from ..proposal_store import (
     load_history,
     load_proposal,
     load_revision,
+    optional_column,
     proposal_digest,
 )
 from ..store import ProjectStore
@@ -47,6 +48,9 @@ class ProposalListEntry(BaseModel):
     status: ProposalStatus
     current_revision: int
     created_at: datetime
+    withdrawn_at: datetime | None = None
+    withdrawn_by: str | None = None
+    withdrawn_reason: str | None = None
 
 
 class ProposalListPage(BaseModel):
@@ -68,6 +72,9 @@ class ProposalDetail(BaseModel):
     digest: str
     revision: ProposalRevision
     approval: Approval | None = None
+    withdrawn_at: datetime | None = None
+    withdrawn_by: str | None = None
+    withdrawn_reason: str | None = None
 
 
 class ProposalValidationResult(BaseModel):
@@ -88,6 +95,10 @@ class ProposalHistoryEntry(BaseModel):
     created_at: datetime
     title: str
     summary: str
+    status: ProposalStatus
+    withdrawn_at: datetime | None = None
+    withdrawn_by: str | None = None
+    withdrawn_reason: str | None = None
 
 
 class RevisionChange[T](BaseModel):
@@ -229,6 +240,9 @@ def get_proposal_detail(
         digest=proposal_digest(stored),
         revision=stored,
         approval=approval,
+        withdrawn_at=proposal.withdrawn_at,
+        withdrawn_by=proposal.withdrawn_by,
+        withdrawn_reason=proposal.withdrawn_reason,
     )
 
 
@@ -279,6 +293,9 @@ def list_proposal_page(
                 status=ProposalStatus(row["status"]),
                 current_revision=row["current_revision"],
                 created_at=row["created_at"],
+                withdrawn_at=optional_column(row, "withdrawn_at"),
+                withdrawn_by=optional_column(row, "withdrawn_by"),
+                withdrawn_reason=optional_column(row, "withdrawn_reason"),
             )
             for row in rows
         ],
@@ -307,6 +324,10 @@ def get_proposal_history_entries(
             created_at=revision.created_at,
             title=revision.title,
             summary=revision.summary,
+            status=proposal.status,
+            withdrawn_at=proposal.withdrawn_at,
+            withdrawn_by=proposal.withdrawn_by,
+            withdrawn_reason=proposal.withdrawn_reason,
         )
         for revision in history
     ]

@@ -15,6 +15,7 @@ from .application.proposal_drafting import (
     ProposalDraftingError,
     StaleGraphRevisionError,
 )
+from .application.proposal_withdrawal import ProposalWithdrawalError
 from .application.proposal_workflow import ProposalExecutionError
 from .application.queries import QueryError
 from .errors import AuthorizationRequiredError, ErrorCode, PublicFailure
@@ -24,6 +25,7 @@ from .implementation_store import (
     ImplementationContractError,
 )
 from .knowledge_store import (
+    AmbiguousRecordQueryError,
     DuplicateRecordError,
     KnowledgeStoreError,
     RecordIntegrityError,
@@ -74,6 +76,7 @@ _MAPPINGS: tuple[tuple[type[BaseException], ErrorCode], ...] = (
     (RevisionConflictError, ErrorCode.REVISION_CONFLICT),
     (RecordKindChangeError, ErrorCode.RECORD_INTEGRITY_ERROR),
     (RecordIntegrityError, ErrorCode.RECORD_INTEGRITY_ERROR),
+    (AmbiguousRecordQueryError, ErrorCode.INVALID_ARGUMENT),
     (KnowledgeStoreError, ErrorCode.RECORD_INTEGRITY_ERROR),
     (ProposalNotFoundError, ErrorCode.PROPOSAL_NOT_FOUND),
     (ProposalRevisionConflictError, ErrorCode.REVISION_CONFLICT),
@@ -110,6 +113,7 @@ _MAPPINGS: tuple[tuple[type[BaseException], ErrorCode], ...] = (
     (AuthorizationRequiredError, ErrorCode.AUTHORIZATION_REQUIRED),
     (ImplementationContractError, ErrorCode.CONTRACT_STALE),
     (ProposalExecutionError, ErrorCode.INVALID_ARGUMENT),
+    (ProposalWithdrawalError, ErrorCode.INVALID_ARGUMENT),
     (QueryError, ErrorCode.INVALID_ARGUMENT),
     (MigrationError, ErrorCode.SCHEMA_VERSION_UNSUPPORTED),
     (sqlite3.Error, ErrorCode.INTERNAL_ERROR),

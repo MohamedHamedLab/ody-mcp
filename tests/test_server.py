@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import pytest
 from mcp import Client
 
@@ -104,6 +106,18 @@ async def test_search_records_through_mcp(store):
 
         assert not result.is_error
         assert result.structured_content["records"] == []
+
+
+@pytest.mark.anyio
+async def test_get_record_rejects_both_revision_and_graph_revision(store):
+    async with Client(build_server(store)) as client:
+        result = await client.call_tool(
+            "get_record",
+            {"record_id": str(uuid4()), "revision": 1, "at_graph_revision": 1},
+        )
+
+    assert result.is_error
+    assert "INVALID_ARGUMENT:" in result.content[0].text
 
 
 @pytest.mark.anyio

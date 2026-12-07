@@ -1,6 +1,6 @@
 import sqlite3
 
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 
@@ -278,6 +278,16 @@ def migrate_v8_to_v9(connection: sqlite3.Connection) -> None:
     """)
 
 
+def migrate_v9_to_v10(connection: sqlite3.Connection) -> None:
+    # Older simulations may already carry the columns; adding a column is
+    # the only effect, so skip those already present.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(change_proposals)")}
+
+    for name in ("withdrawn_at", "withdrawn_by", "withdrawn_reason"):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE change_proposals ADD COLUMN {name} TEXT")
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -287,6 +297,7 @@ MIGRATIONS = {
     6: migrate_v6_to_v7,
     7: migrate_v7_to_v8,
     8: migrate_v8_to_v9,
+    9: migrate_v9_to_v10,
 }
 
 

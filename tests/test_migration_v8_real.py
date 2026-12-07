@@ -410,12 +410,12 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
 
     store = ProjectStore(database)
 
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 9
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 10
 
     after = _snapshot(database)
 
     with sqlite3.connect(database) as connection:
-        assert get_schema_version(connection) == 9
+        assert get_schema_version(connection) == 10
 
         revision_columns = {
             row[1]: row
@@ -425,14 +425,20 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
     assert revision_columns["graph_revision"][2] == "INTEGER"
     assert revision_columns["graph_revision"][3] == 0
 
+    appended_columns = {
+        "engineering_record_revisions": ("graph_revision",),
+        "change_proposals": ("withdrawn_at", "withdrawn_by", "withdrawn_reason"),
+    }
+
     for table in GOVERNED_TABLES:
-        if table == "engineering_record_revisions":
+        if table in appended_columns:
+            names = appended_columns[table]
             before_columns = before[table]["columns"]
             after_columns = after[table]["columns"]
 
             assert after_columns[: len(before_columns)] == before_columns
-            assert len(after_columns) == len(before_columns) + 1
-            assert after_columns[-1][1] == "graph_revision"
+            assert len(after_columns) == len(before_columns) + len(names)
+            assert tuple(column[1] for column in after_columns[-len(names) :]) == names
 
             before_rows = before[table]["rows"]
             after_rows = after[table]["rows"]
@@ -441,7 +447,7 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
 
             for old_row, new_row in zip(before_rows, after_rows, strict=True):
                 assert new_row[: len(old_row)] == old_row
-                assert new_row[-1] is None
+                assert new_row[-len(names) :] == (None,) * len(names)
         else:
             assert after[table]["columns"] == before[table]["columns"], table
             assert after[table]["rows"] == before[table]["rows"], table

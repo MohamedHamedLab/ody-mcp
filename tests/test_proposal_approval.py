@@ -335,7 +335,16 @@ def raw_snapshot(database) -> dict:
                 )
             ],
             "relationships": rows("engineering_relationships", "id"),
-            "proposals": rows("change_proposals", "id"),
+            "proposals": [
+                tuple(row)
+                for row in connection.execute(
+                    """
+                    SELECT id, status, current_revision, created_at
+                    FROM change_proposals
+                    ORDER BY id
+                    """
+                )
+            ],
             "proposal_revisions": rows(
                 "change_proposal_revisions",
                 "proposal_id, revision",
