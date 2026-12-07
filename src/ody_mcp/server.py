@@ -13,6 +13,12 @@ from .application.impact import (
     ImpactAnalysis,
     ImpactAnalyzer,
 )
+from .application.implementation_contract_validation import (
+    ImplementationContractValidation,
+)
+from .application.implementation_contract_validation import (
+    validate_implementation_contract as validate_contract,
+)
 from .application.implementation_contracts import (
     ContractRevisionHistory,
     ImplementationContractReport,
@@ -441,6 +447,23 @@ def build_server(store: ProjectStore) -> MCPServer:
     ) -> list[ImplementationContract]:
         """List owner-authorized implementation contracts saved for an applied proposal."""
         return read_implementation_contracts(store, proposal_id, limit, offset)
+
+    @_register_tool()
+    def validate_implementation_contract(
+        contract_id: UUID,
+        revision: Annotated[int, Field(ge=1)] | None = None,
+    ) -> ImplementationContractValidation:
+        """
+        Validate one implementation contract revision without modifying anything.
+
+        Checks existence, decoding, current and authorized state, approval
+        lineage, scoped revisions, behavior presence, constraining decisions,
+        criterion membership and scope completeness. Baseline commit existence
+        and repository identity, diff scope and path enforcement, verification
+        specification coverage, and symbol-level restrictions are not checked.
+        eligible means no known blocker, not verified safety.
+        """
+        return validate_contract(store, contract_id, revision)
 
     @_register_tool()
     def revise_implementation_contract(

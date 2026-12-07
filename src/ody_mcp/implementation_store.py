@@ -332,7 +332,7 @@ def _select_contract_revision(
     return row
 
 
-def _decode_contract_revision(
+def decode_contract_revision(
     contract_id: UUID,
     revision: int,
     payload: str,
@@ -378,7 +378,7 @@ def load_contract(
     else:
         selected = _select_contract_revision(connection, contract_id, revision)
         selected_revision = selected["revision"]
-        contract = _decode_contract_revision(
+        contract = decode_contract_revision(
             contract_id, selected_revision, selected["payload"], selected["digest"]
         )
         if selected["state"] != "authorized":

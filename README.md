@@ -445,7 +445,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **25 tools** over local stdio. The server uses the Python
+Ody exposes **26 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
 ### Version and capability reporting
@@ -458,8 +458,8 @@ returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
 `unsupported_newer`), `supported_schema_versions` (`minimum` and `current`) and
 the `graph_revision`. The capability flags include `request_receipts`,
 `implementation_evidence`, `implementation_contracts`, `contract_revisions`,
-`proposal_withdrawal`, `unicode_search`, `approval_preview`,
-`canonical_record_decoding`, `impact_prioritisation` and
+`contract_validation`, `proposal_withdrawal`, `unicode_search`,
+`approval_preview`, `canonical_record_decoding`, `impact_prioritisation` and
 `public_error_vocabulary`.
 
 A client can compare these values with what it expects to detect an outdated
@@ -520,13 +520,14 @@ Supply `confirmed=true` after obtaining authorization to record evidence.
 Each entry can include the check, outcome, summary, test paths, and references.
 A retry with the same ID and content returns the original observation.
 
-### Implementation contracts (4 tools)
+### Implementation contracts (5 tools)
 
 | Tool | Result |
 | --- | --- |
 | `list_implementation_contracts` | Saved contracts for an applied proposal. |
 | `get_implementation_contract` | An authorized revision's scope and freshness, with verification status when supplied a full commit hash. |
 | `get_implementation_contract_history` | Every revision of a contract with its number, state, digest, creation time, rationale and whether it is current. |
+| `validate_implementation_contract` | Read-only check of one revision's structural integrity, engineering binding and scope completeness, with explicit not-checked boundaries. |
 | `revise_implementation_contract` | Stage the next contract revision as a draft. It never authorizes work. |
 
 A contract keeps every revision. Revision 1 is the originally authorized
@@ -552,6 +553,29 @@ requires a passing observation for every acceptance criterion of every behavior
 in scope at the exact record revision and commit, a requirement needs one
 applicable passing observation, and failed or blocked observations take
 precedence. Uncovered criteria are reported separately.
+
+#### Contract validation
+
+`validate_implementation_contract` answers whether a contract revision is
+still valid and implementable without changing anything. It checks that the
+contract and requested revision exist, that the stored document decodes and
+matches its digest and identity, that the revision is current and
+`authorized`, that the recorded proposal approval still matches the contract's
+lineage, that scoped record revisions still exist and remain current, that a
+behavior implementation contract scopes at least one behavior, that
+constraining decisions have not changed since authorization, that every
+contracted acceptance criterion belongs to the scoped behavior revision, and
+that the scope records allowed paths, a valid baseline commit and no
+unresolved open questions. Open questions carry no blocking flag, so every
+entry is treated as blocking.
+
+Every result also lists what was not checked: baseline commit existence and
+repository identity (Phase 4 Git adapter), diff scope and allowed/prohibited
+path enforcement (Phase 4), required verification specifications and
+per-criterion coverage by checks (Phase 5), and symbol-level restrictions,
+which are not supported. These `not_checked` findings never make a contract
+ineligible. `eligible` means that no known blocker was found, not that the
+contract has been verified as safe to proceed.
 
 ## Not yet implemented
 
