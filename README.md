@@ -13,7 +13,7 @@ planned in the V2 roadmap.
 
 [Get started](#get-started) · [Workflow](#how-a-feature-goes-from-idea-to-verified-code) · [Scenarios](#example-scenarios) · [CLI reference](#cli-reference) · [MCP tools](#mcp-server-and-tools) · [V2 roadmap](ODY-V2-ROADMAP.md)
 
-![Captured terminal output showing Ody project status on schema v7 and two passing correction tests.](docs/images/ody-cli.png)
+![Captured terminal output showing Ody project status and two passing correction tests.](docs/images/ody-cli.png)
 
 *Actual CLI output and test results from a disposable ODyseAI correction demo.
 The [story graph below](#story-graph-and-completion) shows what evidence the tests
@@ -48,14 +48,19 @@ status command shows its schema version and engineering graph revision.
 
 ### Database and schema
 
-`init` creates a new database at **schema v7** with an empty engineering graph.
-Existing databases at schema v5 or later support the knowledge and proposal
-tools. Implementation evidence requires v6 or later. Implementation contracts
-require v7. Run an explicit migration when upgrading an existing database:
+`init` creates a new database at **schema v8** with an empty engineering graph.
+Ody supports databases at schema v5 or later. Implementation evidence requires
+v6 or later, and implementation contracts require v7. Request ids require v8:
+on a v5-v7 database, `draft_change` and `revise_proposal` still work without a
+`request_id`. The v7 to v8 upgrade adds the `request_receipts` table used for
+replay. Run an explicit migration when upgrading an existing database:
 
 ```bash
 uv run ody-mcp migrate --state "$ody_state"
 ```
+
+The migration advances only `schema_version`; it does not change
+`graph_revision` or proposal digests.
 
 Keep experiments in a separate initialized database. Use owner approval to
 bring agreed product knowledge into the real project.
@@ -183,12 +188,12 @@ session. [Prompts for each checkpoint](WORKING-WITH-ODY.md)
 
 ## Story graph and completion
 
-![Rendered Ody story graph showing passing confirmation checks, missing evidence for declining a correction, and incomplete verification for the story.](docs/images/ody-story-graph.png)
+![Rendered Ody story graph for the correction demo, showing passing confirmation checks and missing evidence for declining a correction.](docs/images/ody-story-graph.png)
 
 The disposable demo ran two passing tests, one for suggesting a correction
 and one for confirming it. The graph shows passing evidence for those checks
-and a gap for declining the correction. The story stays **Verification
-incomplete** on the selected commit.
+and a gap for declining the correction. On the captured run, the story was not
+fully verified on the selected commit.
 
 Find the story with `list_records(kind="story")` or `search_records` and call
 `get_story_graph(story_id, source_commit)`. The result includes the linked
@@ -201,11 +206,19 @@ uv run ody-mcp story-graph --state "$ody_state" --story "$ody_story_id" \
   --source-commit "$ody_source_commit" > story.mmd
 ```
 
-For each current record revision, the graph derives its status from the latest
-recorded result for each verification method on the selected commit. Use the
-[implementation contract report](#implementation-contracts-2-tools) to check
-coverage by individual acceptance criterion. Read older revisions or commits
-to see the evidence behind earlier decisions.
+Verification status is derived from evidence, never recorded. The six values
+are `not_verified`, `partially_verified`, `failed`, `verified`, `blocked` and
+`stale`. Precedence is any failure, then any block, then full verification,
+then partial verification, then stale evidence, otherwise not verified.
+`verified` requires a passing observation for every acceptance criterion of
+every behavior in scope at the exact record revision and Git commit. A passing
+observation without acceptance-criterion IDs cannot verify a behavior, and
+uncovered criteria are listed. Evidence for another revision or commit is
+`stale`. Observations with the same method are grouped and all evaluated, so a
+later pass cannot hide an earlier failure or block. Requirements have no
+acceptance criteria, so one applicable passing observation verifies a
+requirement. The [implementation contract report](#implementation-contracts-2-tools)
+uses the same vocabulary and coverage arithmetic; it differs only in scope.
 
 ## Example scenarios
 
@@ -282,21 +295,42 @@ its result to see whether the revision is current, whether changes apply
 cleanly, and whether blocking questions need a decision. The owner decides
 whether the proposal describes the behavior the team should build.
 
+`draft_change` and `revise_proposal` accept an optional `request_id`. Reusing
+it with an identical payload replays the original proposal or revision instead
+of writing a second one. Reusing it with different content, or across the two
+operations, raises a conflict. Receipts are stored in schema v8 and replay
+survives reopening the database; on schema v5-v7 the same tools work without
+request ids.
+
 ## Human approval
 
 Set `ody_proposal_id` and `ody_revision` to the exact values returned by the
 Lead. The owner runs the command in an interactive terminal and confirms
-after reading its preview.
+after reading its preview. Without an interactive stdin and stdout, the
+command refuses with `AUTHORIZATION_REQUIRED`.
 
 ```bash
 uv run ody-mcp approve \
   --state "$ody_state" --proposal "$ody_proposal_id" --revision "$ody_revision"
 ```
 
-The preview identifies the exact revision, digest, and proposed operations.
-On confirmation, Ody verifies the previewed state and applies the revision
-in one transaction. The result records the approval and advances the engineering
-graph revision. Approval applies once per proposal. [Approval implementation](src/ody_mcp/application/proposal_approval.py)
+Ody builds the preview from a read-only snapshot that is rolled back before
+the prompt. The preview shows the project name, id and repository root; the
+proposal id, title, revision, status and eligibility; the exact SHA-256 digest;
+the base and current graph revision; the summary, rationale and provenance
+(owner intent, owner decisions and source references); record creations;
+revised records with their current and proposed content, field changes and
+added, removed or changed acceptance criteria; relationship additions and
+retirements with source and target titles and any problems; blocking and
+non-blocking open questions; validation issues; and any existing approval.
+
+On confirmation, Ody re-reads and re-verifies everything in one
+`BEGIN IMMEDIATE` transaction using the previewed digest and project identity.
+Approval therefore applies only to the exact revision that was shown. Repeating
+approval for the same applied revision and digest is idempotent and returns the
+existing approval. Repeating it for a different revision or digest fails with
+`APPROVAL_MISMATCH` or a digest mismatch and changes nothing. Approval applies
+once per proposal. [Approval implementation](src/ody_mcp/application/proposal_approval.py)
 
 ## Implementation authorization
 
@@ -318,8 +352,9 @@ They can confirm which revisions it covers and whether any have been superseded.
 ### Governance limitations
 
 Ody records approvals and scope through the local owner workflow. Approver
-names are local input. The host and client determine which tools and files
-an agent can access, so use the [OpenCode role permissions](.opencode/README.md#authority-boundaries)
+names are local input, and Ody is not an authenticated or isolated security
+boundary. The host and client determine which tools and files an agent can
+access, so use the [OpenCode role permissions](.opencode/README.md#authority-boundaries)
 alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
@@ -327,20 +362,40 @@ alongside the Ody contract and review the scope for each checkpoint.
 Ody exposes **21 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](src/ody_mcp/server.py)
 
+### Version and capability reporting
+
+`get_project_summary` reports the running `ody_version`, an optional
+`build_identity` taken from `ODY_BUILD_ID` or `ODY_BUILD_COMMIT`, and
+`mcp_protocol_version` (populated over MCP and null on the CLI path). It also
+returns a sorted `tool_inventory`, a `capabilities` map, `schema_version`,
+`schema_status` (`current`, `upgrade_available`, `unsupported_older` or
+`unsupported_newer`), `supported_schema_versions` (`minimum` and `current`) and
+the `graph_revision`. The capability flags include `request_receipts`,
+`implementation_evidence`, `implementation_contracts`, `unicode_search`,
+`approval_preview`, `canonical_record_decoding`, `impact_prioritisation` and
+`public_error_vocabulary`.
+
+A client can compare these values with what it expects to detect an outdated
+or incompatible server. Ody does not perform that comparison itself.
+
 ### Knowledge and impact (10 tools)
 
 | Tool | Result |
 | --- | --- |
-| `get_project_summary` | Project identity, schema version, and graph revision. |
+| `get_project_summary` | Project identity, version and schema details, capabilities, and graph revision. |
 | `get_record` | Latest or exact revision of an engineering record. |
 | `list_records` | Paginated records with an optional kind filter. |
-| `search_records` | Case-insensitive text search across current record content. |
+| `search_records` | Unicode NFC, case-folded substring search across current record content; no tokenisation, stemming or ranking. |
 | `get_record_history` | Recorded revisions of one record in order. |
 | `get_record_provenance` | Applied proposal and recorded approval for a record revision, when available. |
 | `get_relationships` | Active links to a record, optionally at an earlier graph revision. |
 | `get_story` | A story with its requirements, behaviors, decisions, and relationships. |
 | `get_story_graph` | Story context, Mermaid source, and verification status for a selected commit. |
 | `analyze_impact` | Potentially affected records and the relationship paths to them. |
+
+`search_records` normalises both stored text and the query to NFC and applies
+`casefold`, then performs a substring test. Composed and decomposed spellings
+of the same text match. It does not tokenise, stem, rank or strip diacritics.
 
 ### Proposals (7 tools)
 
@@ -374,9 +429,23 @@ A retry with the same ID and content returns the original observation.
 
 For contract-based verification, record evidence with the `contract_id` and
 the behavior's checked `verification.acceptance_criterion_ids`. The report
-uses evidence scoped to that contract and commit. Passing coverage requires
-passing observations for the scoped records and criteria, with current failed
-or blocked checks reported.
+uses evidence scoped to that contract and commit. Its status follows the same
+derived vocabulary and coverage arithmetic as the story graph: `verified`
+requires a passing observation for every acceptance criterion of every behavior
+in scope at the exact record revision and commit, a requirement needs one
+applicable passing observation, and failed or blocked observations take
+precedence. Uncovered criteria are reported separately.
+
+## Not yet implemented
+
+The following capabilities are not implemented, and nothing in this README
+should be read as claiming they are:
+
+- Mechanical enforcement that edits stay inside an implementation contract
+  scope. Ody records contracts, but does not enforce them.
+- Review findings and acceptance records.
+- Drift detection.
+- Role and profile management.
 
 ## Development
 
