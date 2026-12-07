@@ -4,6 +4,8 @@ Every test uses a temporary Git repository and a temporary database. The
 checks are read-only: they detect out-of-scope change, they do not prevent it.
 """
 
+import json
+import os
 import subprocess
 
 import pytest
@@ -47,6 +49,10 @@ def _git(root, *arguments):
 
 def _head(repository):
     return _git(repository, "rev-parse", "HEAD")
+
+
+def _blob(repository, relative_path):
+    return _git(repository, "hash-object", "--no-filters", "--", relative_path)
 
 
 def _write(repository, relative_path, content):
@@ -425,7 +431,223 @@ def test_pre_existing_dirty_path_that_gains_a_category_is_reported(
 
     assert result.ignored_pre_existing == ()
     assert [(item.path, item.reason) for item in result.unauthorized_paths] == [
-        ("pre.txt", "not_allowed")
+        ("pre.txt", "pre_existing_modified")
+    ]
+
+
+def test_pre_existing_dirty_path_modified_after_authorisation_is_reported(
+    project_store, applied, repository
+):
+    _write(repository, "tracked.txt", "pre-existing edit\n")
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        allow_dirty=True,
+    )
+    _write(repository, "tracked.txt", "changed after authorisation\n")
+
+    result = check_scope(project_store, contract.id, 1)
+
+    assert result.ignored_pre_existing == ()
+    assert [(item.path, item.change_type, item.reason) for item in result.unauthorized_paths] == [
+        ("tracked.txt", "modified", "pre_existing_modified")
+    ]
+
+
+def test_pre_existing_untracked_content_change_is_reported(project_store, applied, repository):
+    _write(repository, "pre.txt", "original untracked\n")
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        allow_dirty=True,
+    )
+    _write(repository, "pre.txt", "changed untracked\n")
+
+    result = check_scope(project_store, contract.id, 1)
+
+    assert result.ignored_pre_existing == ()
+    assert [(item.path, item.change_type, item.reason) for item in result.unauthorized_paths] == [
+        ("pre.txt", "added", "pre_existing_modified")
+    ]
+
+
+def test_pre_existing_dirty_file_deleted_is_reported(project_store, applied, repository):
+    _write(repository, "tracked.txt", "pre-existing edit\n")
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        allow_dirty=True,
+    )
+    (repository / "tracked.txt").unlink()
+
+    result = check_scope(project_store, contract.id, 1)
+
+    assert result.ignored_pre_existing == ()
+    assert [(item.path, item.change_type, item.reason) for item in result.unauthorized_paths] == [
+        ("tracked.txt", "deleted", "pre_existing_missing")
+    ]
+
+
+def test_pre_existing_untracked_file_deleted_is_reported_without_adapter_entry(
+    project_store, applied, repository
+):
+    _write(repository, "pre.txt", "pre-existing untracked\n")
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        allow_dirty=True,
+    )
+    (repository / "pre.txt").unlink()
+
+    result = check_scope(project_store, contract.id, 1)
+
+    assert result.ignored_pre_existing == ()
+    assert ("pre.txt", "deleted") in {
+        (item.path, item.change_type) for item in result.changed_paths
+    }
+    assert [(item.path, item.change_type, item.reason) for item in result.unauthorized_paths] == [
+        ("pre.txt", "deleted", "pre_existing_missing")
+    ]
+
+
+def test_pre_existing_dirty_file_staged_instead_of_unstaged_is_reported(
+    project_store, applied, repository
+):
+    _write(repository, "src/api/x.py", "pre-existing edit\n")
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        allow_dirty=True,
+    )
+    _git(repository, "add", "src/api/x.py")
+
+    result = check_scope(project_store, contract.id, 1)
+
+    assert result.ignored_pre_existing == ()
+    assert [(item.path, item.reason) for item in result.unauthorized_paths] == [
+        ("src/api/x.py", "pre_existing_modified")
+    ]
+    assert "src/api/x.py" not in {item.path for item in result.authorized_paths}
+
+
+def test_pre_existing_allowed_path_content_change_is_not_authorised(
+    project_store, applied, repository
+):
+    _write(repository, "src/api/x.py", "pre-existing edit\n")
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        allow_dirty=True,
+    )
+    _write(repository, "src/api/x.py", "changed after authorisation\n")
+
+    result = check_scope(project_store, contract.id, 1)
+
+    assert result.ignored_pre_existing == ()
+    assert [(item.path, item.reason) for item in result.unauthorized_paths] == [
+        ("src/api/x.py", "pre_existing_modified")
+    ]
+    assert "src/api/x.py" not in {item.path for item in result.authorized_paths}
+
+
+def test_identical_bytes_rewritten_stays_excluded(project_store, applied, repository):
+    path = _write(repository, "tracked.txt", "pre-existing edit\n")
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        allow_dirty=True,
+    )
+    path.write_text("pre-existing edit\n", encoding="utf-8")
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+
+    result = check_scope(project_store, contract.id, 1)
+
+    assert result.ignored_pre_existing == ("tracked.txt",)
+    assert result.unauthorized_paths == ()
+    assert result.verdict is ScopeVerdict.CLEAN
+
+
+def test_pre_existing_prohibited_path_content_change_keeps_prohibited_reason(
+    project_store, applied, repository
+):
+    _write(repository, "docs/readme.md", "pre-existing docs edit\n")
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        prohibited=("docs/",),
+        allow_dirty=True,
+    )
+    _write(repository, "docs/readme.md", "changed after authorisation\n")
+
+    result = check_scope(project_store, contract.id, 1)
+
+    assert [(item.path, item.reason) for item in result.unauthorized_paths] == [
+        ("docs/readme.md", "prohibited")
+    ]
+
+
+def test_authorisation_records_a_blob_id_for_every_dirty_path(project_store, applied, repository):
+    _write(repository, "tracked.txt", "pre-existing edit\n")
+    _write(repository, "pre.txt", "pre-existing untracked\n")
+    (repository / "src/api/deep/y.py").unlink()
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        allow_dirty=True,
+    )
+
+    with project_store.connect(require_schema=True) as connection:
+        connection.execute("BEGIN")
+        row = connection.execute(
+            """
+            SELECT baseline_dirty_paths
+            FROM implementation_contract_revisions
+            WHERE contract_id = ? AND revision = 1
+            """,
+            (str(contract.id),),
+        ).fetchone()
+    entries = {item["path"]: item for item in json.loads(row["baseline_dirty_paths"])}
+
+    assert all("blob_id" in item for item in entries.values())
+    assert entries["tracked.txt"]["blob_id"] == _blob(repository, "tracked.txt")
+    assert entries["pre.txt"]["blob_id"] == _blob(repository, "pre.txt")
+    assert entries["src/api/deep/y.py"]["blob_id"] is None
+
+
+def test_candidate_commit_subtracts_no_pre_existing_dirt(project_store, applied, repository):
+    _write(repository, "tracked.txt", "pre-existing edit\n")
+    contract = scope_contract(
+        project_store,
+        applied,
+        repository,
+        allowed=("src/api/",),
+        allow_dirty=True,
+    )
+    candidate = _commit(repository, "commit the pre-existing edit")
+
+    result = check_scope(project_store, contract.id, 1, candidate_commit=candidate)
+
+    assert result.ignored_pre_existing == ()
+    assert [(item.path, item.reason) for item in result.unauthorized_paths] == [
+        ("tracked.txt", "pre_existing_modified")
     ]
 
 

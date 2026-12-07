@@ -444,11 +444,12 @@ Every authorization path captures the repository root, the resolved baseline
 commit and the working-tree dirty state on the contract revision row (schema
 15). A dirty working tree is refused by default; `--allow-dirty` authorizes
 anyway and records the staged, unstaged and untracked paths as pre-existing at
-authorization. That snapshot is the mechanism a later scope check uses to
-separate the owner's pre-existing edits from the implementer's. Drafting and
-revising a contract while the tree is dirty remain allowed: refusal belongs to
-authorization, not drafting. Rows written before schema 15 keep an unknown
-baseline rather than a fabricated one.
+authorization, including a working-tree content identifier for each path. That
+snapshot is the mechanism a later scope check uses to separate the owner's
+pre-existing edits from the implementer's. Drafting and revising a contract
+while the tree is dirty remain allowed: refusal belongs to authorization, not
+drafting. Rows written before schema 15 keep an unknown baseline rather than a
+fabricated one.
 
 A contract records the selected record revisions, the baseline commit, allowed
 and prohibited paths, exclusion statements, assumptions, open questions and
@@ -497,11 +498,14 @@ authorisation applies to the exact revision that was displayed and records the
 graph revision without changing it. Re-authorising the same revision and
 digest is an idempotent no-op; a different digest is an explicit mismatch.
 
-The execution scope is **recorded, not enforced**. Authorization captures and
-resolves the baseline and records the working tree, including pre-existing
-paths when `--allow-dirty` is used, but Ody does not compare a diff against the
-allowed and prohibited paths and does not support symbol-level restrictions;
-none of those actions are claimed. Contract capture is a snapshot at
+The execution scope is **recorded at authorisation and checked on request**.
+Authorization resolves the baseline and records the working tree, including
+each pre-existing path's dirty categories and working-tree content identifier
+when `--allow-dirty` is used; authorisation itself does not compare a diff.
+`check_implementation_scope` performs that comparison against the working tree
+or a candidate commit. It detects out-of-scope change; it does not prevent an
+edit, and symbol-level restrictions are unsupported. Contract capture is a
+snapshot at
 authorization: it does not continuously verify the commit or the working tree
 afterwards. Contracts authorized before schema v11 report `scope_recorded:
 false` and keep their original scope digest; revisions authorized before schema
@@ -744,16 +748,23 @@ reported itself; its files are.
 
 Paths that were already dirty when the revision was authorized are subtracted
 only when comparing with the working tree, because the recorded dirty facts
-describe the working tree. A path is ignored only when its current dirty
-categories are a non-empty subset of the categories recorded for it at
-authorization. If it gains a category that was not recorded — an untracked file
-becomes staged, or an unstaged modification also becomes staged — it is
-reported normally. The baseline records paths and categories, not blob content,
-so a further content-only edit inside the same dirty category cannot be
-distinguished from the authorized dirty state and remains excluded. That is a
-known limitation. In candidate-commit mode the pre-existing working-tree dirt
-is not subtracted: a commit is the candidate artifact, and committing a path
-that was dirty at authorization is a change relative to the baseline.
+describe the working tree. A path is ignored only when both hold: its current
+dirty categories are a non-empty subset of the categories recorded for it at
+authorization, and its current working-tree content identifier equals the one
+recorded. Content is compared, not modification time, so identical bytes
+rewritten are still excluded while a real content change is reported. A path
+that gains a category — an untracked file becomes staged, or an unstaged
+modification also becomes staged — is reported. A recorded path that is now
+missing is reported too, including a deleted untracked file that Git does not
+list in the diff; a path that was already absent at authorization and is still
+absent stays excluded. These cases use the unauthorized reasons
+`pre_existing_modified` and `pre_existing_missing`; a prohibited path keeps
+reason `prohibited`. A pre-existing path that changed never lands in
+`authorized_paths`. Baseline rows written before content identifiers existed
+have an unknown content identity and are reported rather than silently
+excluded. In candidate-commit mode the pre-existing working-tree dirt is not
+subtracted: a commit is the candidate artifact, and committing a path that was
+dirty at authorization is a change relative to the baseline.
 
 A `candidate_commit` compares the baseline commit to that commit only and
 ignores the working tree. Ody verifies that the candidate resolves and that the
