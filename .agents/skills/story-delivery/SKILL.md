@@ -1,0 +1,67 @@
+---
+name: story-delivery
+description: Refine owner requirements into reviewable delivery stories and execute approved checkpoints with board-visible evidence.
+---
+
+# Story delivery
+
+When the owner asks to plan delivery from a requirement, use this workflow.
+Use the current requirement, active records, code and tests. Respect consumer
+instructions about excluded or archived material. Use the consumer's story
+and checkpoint templates when installed, or the copies in this skill's
+templates directory.
+
+## Discuss and save
+
+The Product Orchestrator coordinates the discussion and gives one coherent
+recommendation. Ask the Product Analyst to challenge customer behavior and
+exceptions, the Software Architect to check material design choices against
+the code, and the Independent Reviewer to identify assumptions that could
+change scope. Bring in the relevant specialist for a specific question.
+
+When asked to save a story, the Engineering Lead calls
+`ody_save_delivery_story` (native) with the current graph revision and the story plan:
+
+- **User outcome** — actor, need, benefit, and the current source of intent.
+- **Expected behavior** — short, observable rules. Record unsettled decisions
+  during discussion. Resolve blocking questions before saving a plan for approval.
+- **Approach** — one short component-level design and repository-relative
+  allowed paths, based on the actual code.
+- **End-to-end check** — concrete action and expected result.
+- **Checkpoints in order** — one title, outcome and check per checkpoint.
+  Detail files and functions when preparing the next checkpoint.
+
+Save each story the owner asked to track. The board’s **Stories** tab shows
+draft outcomes, checks, and checkpoint order. To revise a draft, call the
+same tool with its story ID and expected revision. Include the full updated plan and relevant requirement and decision links. After the owner approves a story, rely on its saved
+scope. Discuss material scope changes before further work and record them
+as a follow-up story. Planning commands that the owner explicitly requests
+as read-only stay read-only.
+
+## Approve, build and review one checkpoint
+
+1. Give the owner the interactive command
+   `ody-mcp approve-story --state <db> --story <id> --revision <n>`.
+   Use the project’s configured state and launcher. The owner runs it.
+2. Read `ody_get_delivery_story`. Use the first **Ready to plan** checkpoint,
+   its exact contract and revision, title, outcome and criterion IDs.
+   Explain the expected behavior and solution design, group files by responsibility, and show what each check proves. Then
+   call `ody_start_implementation_checkpoint`. Include each checkpoint
+   criterion. The final checkpoint also includes the end-to-end check.
+3. Link the saved plan on the board. Give the owner the interactive
+   `ody-mcp approve-checkpoint` command. Wait for the checkpoint to be
+   **Approved to build** before delegating source edits.
+4. Record a progress event when building starts. Work within the approved
+   files and functions. Record a blocker if the plan needs an owner decision.
+   Run checks, register the exact Git candidate, record evidence against its
+   criteria, and attach it to the checkpoint. Ask the Quality Engineer or
+   Independent Reviewer to review the same candidate where appropriate.
+5. Share the board’s progress and test evidence link. The owner runs
+   `ody-mcp accept-implementation --state <db> --candidate <id> --checkpoint <id>`.
+   The story shows the next checkpoint once the current result is accepted.
+   Closing the story requires recorded verification of its end-to-end check.
+
+Keep the owner decision in the native story and checkpoint workflow. Agents draft
+and verify work within its authorized scope. The owner approves the story and
+checkpoint, then accepts the reviewed candidate. Use the same plan and evidence
+when updating the delivery progress, graph and board.
