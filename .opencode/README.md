@@ -90,7 +90,7 @@ The shared permission baseline also denies OpenCode's generic Code Mode
 | Role | Ody access | File editing and shell |
 | --- | --- | --- |
 | Orchestrator, Analyst, Researcher, Reviewer, Architect | Knowledge reads and delivery reads | Denied |
-| Engineering Lead | Reads, native story drafting, checkpoint planning | Edits limited to delivery Markdown. Shell denied. |
+| Engineering Lead | Reads, native story drafting, checkpoint planning | Edits limited to delivery Markdown. Shell limited to `git status`, `git diff --stat` and the checkpoint format check. |
 | Implementation Engineer | Knowledge reads, checkpoint and evidence tools | Per-operation confirmation within authorized implementation scope |
 | Quality Engineer | Knowledge reads, evidence and review tools | Per-operation confirmation for edits in test paths and for verification commands |
 

@@ -13,6 +13,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from ody_mcp.profiles import tools_for_profile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -239,10 +241,12 @@ def test_claude_agent_capabilities_match_map():
         assert web_tools.issubset(tools) == capabilities["web"]
         assert len(web_tools & set(tools)) == (2 if capabilities["web"] else 0)
 
-        agent_tokens = [tool for tool in tools if tool.startswith("Agent(")]
-        expected_agents = [f"Agent({sub})" for sub in capabilities["subagents"]]
+        agent_tokens = [
+            tool for tool in tools if tool == "Agent" or tool.startswith("Agent(")
+        ]
+        expected_agents = ["Agent"] if capabilities["subagents"] else []
         assert agent_tokens == expected_agents
-        assert all("," not in token for token in agent_tokens)
+        assert all(not tool.startswith("Agent(") for tool in tools)
 
         mcp_names = [
             tool.removeprefix("mcp__ody__")
@@ -569,3 +573,154 @@ def test_run_write_first_run_preserves_unrecorded_files(tmp_path, monkeypatch):
     assert generator.run_write(expected) == 0
     assert (root / "hand" / "SKILL.md").exists()
     assert (root / "generated" / "SKILL.md").exists()
+
+
+def test_claude_md_imports_parent_agents_file():
+    claude_md = (ROOT / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "@../AGENTS.md" in claude_md
+    assert (ROOT / ".claude" / ".." / "AGENTS.md").resolve() == (
+        ROOT / "AGENTS.md"
+    ).resolve()
+
+
+def _unquote(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def _parse_permissions(text: str) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    for line in _frontmatter(text).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- action:"):
+            if current is not None:
+                entries.append(current)
+            current = {"action": stripped.split(":", 1)[1].strip()}
+        elif current is not None and stripped.startswith("resource:"):
+            current["resource"] = _unquote(stripped.split(":", 1)[1].strip())
+        elif current is not None and stripped.startswith("effect:"):
+            current["effect"] = stripped.split(":", 1)[1].strip()
+    if current is not None:
+        entries.append(current)
+    return entries
+
+
+def _allows(entries: list[dict[str, str]], action: str) -> bool:
+    return any(
+        entry["action"] == action and entry.get("effect") in ("allow", "ask")
+        for entry in entries
+    )
+
+
+def test_agent_capability_map_matches_canonical_permissions():
+    generator = _load_generator()
+    reader = set(generator.READ_MCP_TOOLS)
+    for path in _agent_sources():
+        entries = _parse_permissions(path.read_text(encoding="utf-8"))
+        capabilities = generator.AGENT_CAPABILITIES[path.stem]
+
+        assert capabilities["edit"] == _allows(entries, "edit")
+        assert capabilities["shell"] == _allows(entries, "shell")
+        assert capabilities["web"] == (
+            _allows(entries, "webfetch") or _allows(entries, "websearch")
+        )
+
+        subagents = [
+            entry["resource"]
+            for entry in entries
+            if entry["action"] == "subagent"
+            and entry.get("effect") == "allow"
+            and entry.get("resource") != "*"
+        ]
+        skills = [
+            entry["resource"]
+            for entry in entries
+            if entry["action"] == "skill"
+            and entry.get("effect") == "allow"
+            and entry.get("resource") != "*"
+        ]
+        assert subagents == capabilities["subagents"]
+        assert skills == capabilities["skills"]
+
+        extra = [
+            entry["action"].removeprefix("ody_")
+            for entry in entries
+            if entry["action"].startswith("ody_") and entry.get("effect") == "allow"
+        ]
+        extra = [name for name in extra if name not in reader]
+        assert extra == capabilities["mcp_extra"]
+
+
+def test_mcp_server_arguments_exact():
+    expected = [
+        "serve",
+        "--project",
+        ".",
+        "--state",
+        ".ody/state/engineering.sqlite3",
+        "--profile",
+        "full",
+    ]
+    mcp = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
+    ody = mcp["mcpServers"]["ody"]
+    assert ody["command"] == "ody-mcp"
+    assert ody["args"] == expected
+
+    with (ROOT / ".codex" / "config.toml").open("rb") as handle:
+        config = tomllib.load(handle)
+    codex_ody = config["mcp_servers"]["ody"]
+    assert codex_ody["command"] == "ody-mcp"
+    assert codex_ody["args"] == expected
+
+
+def test_run_check_reports_missing_expected_file(tmp_path, monkeypatch, capsys):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    assert generator.run_check({".claude/agents/missing.md": b"x\n"}) == 1
+    assert "missing:" in capsys.readouterr().out
+
+
+def test_run_check_reports_stale_expected_file(tmp_path, monkeypatch, capsys):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".claude" / "agents" / "exists.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"old\n")
+
+    assert generator.run_check({".claude/agents/exists.md": b"new\n"}) == 1
+    assert "stale:" in capsys.readouterr().out
+
+
+def test_skill_name_collision_is_rejected(tmp_path, monkeypatch):
+    generator = _load_generator()
+    monkeypatch.setattr(generator, "ROOT", tmp_path)
+    collision = tmp_path / ".opencode" / "skills" / "ody-bad"
+    collision.mkdir(parents=True)
+    (collision / "SKILL.md").write_text("bad\n", encoding="utf-8")
+
+    with pytest.raises(generator.SkillNameCollisionError) as excinfo:
+        generator.render()
+    assert "ody-" in str(excinfo.value)
+
+
+def test_run_write_preserves_empty_handwritten_ody_dir(tmp_path, monkeypatch):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    hand = tmp_path / ".agents" / "skills" / "ody-hand"
+    hand.mkdir(parents=True)
+
+    assert generator.run_write({}) == 0
+    assert hand.is_dir()
+
+
+def test_run_write_prunes_empty_parent_after_marked_skill_removal(
+    tmp_path, monkeypatch
+):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    stale = tmp_path / ".agents" / "skills" / "ody-old"
+    stale.mkdir(parents=True)
+    (stale / "SKILL.md").write_text(
+        f"{generator.GENERATED_MD}\nbody\n", encoding="utf-8"
+    )
+
+    assert generator.run_write({}) == 0
+    assert not stale.exists()

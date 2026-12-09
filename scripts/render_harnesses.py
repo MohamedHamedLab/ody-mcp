@@ -209,15 +209,16 @@ DECISION_COMMANDS = [
 
 CLAUDE_MD_BODY = """# Ody harness
 
-@AGENTS.md
+@../AGENTS.md
 
 Use the `product-orchestrator` agent for Ody delivery work. It can delegate to
 the product analyst, research specialist, independent reviewer and engineering
 lead. The engineering lead can delegate to the software architect,
 implementation engineer and quality engineer.
 
-The owner runs story approval, checkpoint approval and candidate acceptance in
-an interactive terminal. Agents must not run those commands.
+The owner runs story approval, checkpoint approval, implementation
+authorization/revocation and candidate acceptance in an interactive terminal.
+Agents must not run those commands.
 """
 
 CLAUDE_MD = f"{GENERATED_MD}\n{CLAUDE_MD_BODY}"
@@ -254,10 +255,20 @@ ARGUMENT_PLACEHOLDER = "The owner's message is the argument."
 
 SKILL_ROOTS = (".claude/skills", ".agents/skills")
 MANIFEST_NAME = ".ody-manifest.json"
+MANAGED_ROOTS = (
+    ".claude/agents",
+    ".claude/commands",
+    ".codex/agents",
+    ".agents/skills",
+)
 
 
 class FrontmatterError(ValueError):
     """Raised when a canonical source file does not have the expected frontmatter."""
+
+
+class SkillNameCollisionError(ValueError):
+    """Raised when a canonical skill name collides with generated command skills."""
 
 
 def _split_frontmatter(text: str, path: Path) -> tuple[str, str]:
@@ -362,8 +373,10 @@ def _claude_agent(name: str, description: str, body: str) -> str:
         lines.extend(["  - WebFetch", "  - WebSearch"])
 
     subagents = caps["subagents"]
-    for subagent in subagents:
-        lines.append(f"  - Agent({subagent})")
+    if subagents:
+        # Subagent definitions delegate through the bare `Agent` tool; per-type
+        # `Agent(<type>)` restrictions only apply to main-thread runs.
+        lines.append("  - Agent")
 
     mcp_tools = sorted(set(READ_MCP_TOOLS) | set(caps["mcp_extra"]))
     for tool in mcp_tools:
@@ -590,8 +603,23 @@ def _load_manifest(root: str) -> tuple[object | None, str | None]:
         return None, f"error: {root}/{MANIFEST_NAME} unreadable or malformed ({exc})"
 
 
+def _validate_skill_names() -> None:
+    """Reject canonical skills whose names collide with generated Codex skills."""
+    colliding = sorted(
+        skill_dir.name
+        for skill_dir in _iter_skill_dirs()
+        if skill_dir.name.startswith("ody-")
+    )
+    if colliding:
+        raise SkillNameCollisionError(
+            "Canonical skill directories must not start with 'ody-' because they "
+            "collide with generated Codex command skills: " + ", ".join(colliding)
+        )
+
+
 def render() -> dict[str, bytes]:
     """Return the expected generated files keyed by repo-relative POSIX path."""
+    _validate_skill_names()
     outputs: dict[str, bytes] = {}
 
     # Claude agents.
@@ -646,6 +674,13 @@ def _managed_globs() -> list[str]:
         ".codex/agents/*.toml",
         ".agents/skills/ody-*/SKILL.md",
     ]
+
+
+def _managed_root_for(rel: str) -> Path | None:
+    for root in MANAGED_ROOTS:
+        if rel.startswith(root + "/"):
+            return (ROOT / root).resolve()
+    return None
 
 
 def _marked_paths(expected: dict[str, bytes]) -> list[str]:
@@ -740,6 +775,7 @@ def run_check(expected: dict[str, bytes]) -> int:
 
 
 def run_write(expected: dict[str, bytes]) -> int:
+    _validate_skill_names()
     expected_paths = set(expected)
     canonical_skills = {skill_dir.name for skill_dir in _iter_skill_dirs()}
 
@@ -793,11 +829,9 @@ def run_write(expected: dict[str, bytes]) -> int:
         if path.is_file():
             path.unlink()
             removed += 1
-
-    ody_candidates: set[Path] = set()
-    for directory in (ROOT / ".agents" / "skills").glob("ody-*"):
-        ody_candidates |= _dir_candidates(directory)
-    _prune_empty_dirs(ody_candidates)
+            base = _managed_root_for(rel)
+            if base is not None:
+                _prune_empty_dirs(_stale_prune_candidates([rel], base))
 
     print(f"Wrote {len(expected)} generated file(s); removed {removed} stale.")
     return 0
@@ -810,10 +844,14 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--write", action="store_true", help="write generated files")
     args = parser.parse_args(argv)
 
-    expected = render()
-    if args.write:
-        return run_write(expected)
-    return run_check(expected)
+    try:
+        expected = render()
+        if args.write:
+            return run_write(expected)
+        return run_check(expected)
+    except SkillNameCollisionError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
