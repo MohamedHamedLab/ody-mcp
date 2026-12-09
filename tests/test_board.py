@@ -235,6 +235,7 @@ def test_board_serves_the_pipeline_with_security_headers(running_board):
     assert status == 200
     assert headers["content-type"] == "text/html; charset=utf-8"
     assert "Pipeline" in body
+    assert "Checkpoint board" in body
     assert "Proposals &amp; approvals" not in body
     assert "Story graph" in body
     assert "default-src 'none'" in headers["content-security-policy"]
