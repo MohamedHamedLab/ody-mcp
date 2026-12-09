@@ -1,16 +1,16 @@
 <h1 align="center">Ody MCP</h1>
 
-<p align="center"><strong>Behavior-driven, specification-led delivery for human-owned AI engineering.</strong></p>
+<p align="center"><strong>Behavior first. Written down. Approved by a human.</strong></p>
 
 <p align="center">
-Ody turns requirements into explicit behavior, user stories, acceptance criteria and small checkpoint plans. The human owner keeps authority; agents do the work and leave Git-bound evidence.
+Ody turns a requirement into clear user behavior, a written specification, small checkpoint plans and proof tied to the actual code commit. The human owner approves the plan and accepts the result; agents do the work and leave evidence.
 </p>
 
 <p align="center">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue">
-  <img alt="Behavior-driven" src="https://img.shields.io/badge/behavior--driven-yes-success">
-  <img alt="Specification-led" src="https://img.shields.io/badge/specification--led-yes-blueviolet">
-  <img alt="Human-led" src="https://img.shields.io/badge/human--led-owner%20authority-orange">
+  <img alt="Behavior first" src="https://img.shields.io/badge/behavior-first-success">
+  <img alt="Written specification" src="https://img.shields.io/badge/written-specification-blueviolet">
+  <img alt="Human approved" src="https://img.shields.io/badge/human-approved-orange">
   <img alt="MCP tools: 37" src="https://img.shields.io/badge/MCP_tools-37-informational">
   <img alt="Schema 22" src="https://img.shields.io/badge/schema-22-purple">
   <img alt="Local stdio" src="https://img.shields.io/badge/transport-stdio-lightgrey">
@@ -20,32 +20,32 @@ Ody turns requirements into explicit behavior, user stories, acceptance criteria
 
 AI coding agents are useful, but the work around them is fragile:
 
-- **Context dies with the chat.** A new session re-derives intent from memory, or guesses. The requirement, the approved scope and the last decision are gone.
-- **Approval blurs into chat text.** “Looks good” does not say which revision, which paths or which tests. Nobody can prove later what the owner actually approved.
-- **“Done” is often unproven.** The agent says the tests pass; the commit, the check output and the review finding are not linked.
-- **Teams need an audit trail.** A merged change should trace back to an approved story, an approved checkpoint, a reviewed commit and a recorded acceptance.
+- **The chat forgets.** A new session rebuilds intent from memory, or guesses. The requirement, the approved scope and the last decision are gone.
+- **“Looks good” is not approval.** It does not say which revision, which files or which tests. Nobody can prove later what the owner approved.
+- **“Done” is often just a claim.** The agent says tests pass, but the commit, the output and the review are not linked.
+- **Teams need a clear trail.** A merged change should show its requirement, approved plan, reviewed commit and owner acceptance.
 
-Ody keeps those facts in a local graph and delivery ledger. The owner still makes the decisions. Agents do the work and leave evidence.
+Ody keeps those facts in a local record. The owner still makes the decisions. Agents do the work and leave evidence.
 
 ## Principles
 
-- **Behavior before code.** Start from the user outcome and the observable behavior. Acceptance criteria describe what the user sees, including failure paths, not what the implementation happens to do.
-- **Specification, not chat memory.** Requirements, stories, behaviors, decisions, scope and checks are versioned records. A new session reads them instead of re-inventing them.
-- **Human-led authority.** The owner approves the exact story and checkpoint and accepts the reviewed candidate. Agents may draft, implement and verify, but not authorize their own work.
-- **Evidence over assertion.** Work is tied to an exact commit, changed paths, observed tests and review findings. "Done" means recorded evidence, not a confident message.
-- **Traceability by design.** A merged change can be followed back to the requirement, behavior, approved plan, reviewed commit and owner acceptance.
+- **Start with behavior, not code.** Describe what the user will see, including what happens when something fails. Then build.
+- **Write the specification down.** Requirements, stories, behaviors, decisions, scope and checks are saved as versioned records. A new chat reads them instead of guessing.
+- **The human owner decides.** The owner approves the exact story and checkpoint and accepts the reviewed result. Agents may draft, build and check, but cannot approve their own work.
+- **Show proof, not claims.** Work is tied to one exact commit, the files it changed, the tests that ran and the review findings. "Done" means recorded evidence.
+- **Every change has a trail.** You can follow a merged change back to the requirement, the behavior, the approved plan, the reviewed commit and the owner's acceptance.
 
 ## What Ody gives you
 
-- **🎯 Behavior-first delivery.** Requirements become observable behavior and acceptance criteria before implementation. Failure paths are part of the agreed behavior.
-- **📐 Specification ledger.** Requirements, stories, behaviors, decisions, scope and checks live in one revisioned graph. The specification survives the chat.
-- **🧭 Durable context.** `get_engineering_handoff` returns the project, approved context, active checkpoint, candidate, verification, reviews, blockers and next actions in one read-only call.
-- **🔐 Human-led authority.** A story is saved as a versioned revision with a digest. The owner approves that exact revision and accepts the reviewed candidate; agents cannot approve their own work.
-- **📌 Checkpoint-sized work.** Each checkpoint records one objective, a structured plan, its file scope, its checks and its risks. Work stays small and reviewable.
-- **🧾 Git-bound evidence.** Verification is recorded against an exact engineering record revision and an immutable commit. Branches, tags and dirty trees are not candidates.
-- **👀 Review before acceptance.** Findings bind to the exact candidate. Blocking findings stay open until resolved, accepted as a risk or waived by the owner.
-- **📊 A delivery record you can inspect.** The local board, handoff and generated reports show status, traceability, acceptance evidence and the story graph.
-- **🧩 Agent roles with real boundaries.** Five operating profiles expose 26 to 37 tools, and the bundled OpenCode permissions separate reading, drafting, implementing and reviewing.
+- **🎯 Starts with what the user will see.** Requirements become visible behavior and acceptance checks before code. Failure cases are included.
+- **📐 A written record that survives the chat.** Requirements, stories, behaviors, decisions, scope and checks are saved and versioned. A new session reads them.
+- **🧭 Context that survives a new chat.** `get_engineering_handoff` returns the current project, approved context, active checkpoint, code candidate, test evidence, reviews, blockers and next action in one read-only call.
+- **🔐 The owner decides what is approved.** A story is saved as a versioned revision with a fingerprint. The owner approves that exact revision and accepts the reviewed result; agents cannot approve their own work.
+- **📌 Small, reviewable pieces of work.** Each checkpoint has one objective, a plan, a file scope, checks and risks.
+- **🧾 Proof tied to the actual commit.** Test evidence is recorded against one exact record revision and one fixed commit. Branches, tags and dirty working trees cannot be used as candidates.
+- **👀 Review before sign-off.** Findings are tied to the exact candidate. Blocking findings stay open until fixed, accepted as a risk, or waived by the owner.
+- **📊 A status view you can inspect.** The local board, handoff and generated reports show progress, the approval trail, acceptance evidence and the story graph.
+- **🧩 Each agent has a limited job.** Five operating profiles expose 26 to 37 tools, and the bundled OpenCode permissions separate reading, drafting, building and reviewing.
 
 ## How it works
 
@@ -146,7 +146,7 @@ These commands are interactive and run in the owner's terminal. Agents cannot ru
 | `revoke-implementation --state <db> --contract <id> --revision <n> --reason "..."` | Revoke one authorized revision with an attributed reason. |
 | `accept-implementation --state <db> --candidate <id> --checkpoint <id>` | Accept the exact reviewed candidate after previewing readiness. |
 
-Approval is **cooperative local governance**, not an authenticated security boundary. Names are local input, and the host still controls what an agent can access.
+Approval is a local human workflow, not an identity check. Names are local input, and the host still controls what an agent can access.
 
 ## Operating profiles
 
@@ -187,25 +187,25 @@ Terminal reporting:
 ## What Ody records
 
 - **Engineering knowledge** — requirements, stories, behaviors, decisions and their relationships, with revision history.
-- **Story delivery** — native story revisions, digests, approvals and ordered checkpoint outlines.
-- **Implementation authority** — contract revisions with baseline commit, allowed and prohibited paths, exclusions and work type.
-- **Checkpoints** — one plan, its lifecycle events, its attached candidate and completion summary.
-- **Evidence** — verification references against an exact record revision and commit, with the check, outcome and test paths.
-- **Candidates** — one immutable commit per registration, with the scope verdict computed at that commit.
-- **Reviews and findings** — candidate-bound reviews, severity, blocking status and resolution history.
-- **Acceptance** — the candidate, pinned facts, accepted risks, owner, time and digest.
+- **Story delivery** — native story revisions, fingerprints, approvals and ordered checkpoint outlines.
+- **Approved scope** — the starting commit, allowed and prohibited files, exclusions and work type.
+- **Checkpoints** — one plan, its events, the exact commit under review and a completion summary.
+- **Evidence** — checks and outcomes recorded against an exact record revision and commit, with test paths.
+- **Candidates** — one fixed commit per registration, with the scope check for that commit.
+- **Reviews and findings** — reviews tied to the exact commit, severity, blocking status and resolution history.
+- **Acceptance** — the reviewed commit, pinned facts, accepted risks, owner, time and fingerprint.
 
 Legacy proposal tables and code remain only for upgrading older databases and reading historical approvals. Proposal tools, CLI commands and board views are not exposed.
 
 ## Honest limits
 
-- Ody is **not an autonomous coder**. It is the behavior, specification and delivery layer around one; people own the decisions.
-- Ody is **not a security boundary**. Profiles, permissions and approval rules are cooperative.
-- Recorded evidence is **not verification by itself**. Ody does not execute a candidate's tests, scans or builds; it records observations the caller asserts, against an exact revision and commit.
-- Acceptance means the owner judged this exact candidate; it does **not** mean the code is correct.
-- Scope checking is **path-level detection, not prevention**. It reports out-of-scope change; it cannot block an edit, and symbol-level restrictions are unsupported.
+- Ody is **not a coding agent**. It is the behavior, specification and delivery layer around one. People make the decisions.
+- Ody is **not a security check**. Profiles, permissions and approval rules are local rules, not identity checks.
+- Recorded evidence is **not proof by itself**. Ody does not run your tests, scans or builds; it records what the caller observed against an exact revision and commit.
+- Acceptance means the owner approved this exact commit. It does **not** mean the code is correct.
+- Scope checks report files outside the approved list. They do **not** block edits, and they cannot restrict individual functions or symbols.
 - OpenCode is the only verified end-to-end client. Other clients need real registration, discovery and permission testing.
-- A candidate is one immutable commit. Branches, tags, `HEAD` and dirty trees are intentionally refused.
+- A candidate is one fixed commit. Branches, tags, `HEAD` and dirty trees are rejected on purpose.
 
 ## Documentation and development
 
