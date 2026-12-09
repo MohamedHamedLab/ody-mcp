@@ -45,7 +45,13 @@
     { "action": "ody_analyze_impact", "resource": "*", "effect": "allow" },
     { "action": "ody_list_implementation_evidence", "resource": "*", "effect": "allow" },
     { "action": "ody_get_implementation_contract", "resource": "*", "effect": "allow" },
-    { "action": "ody_list_implementation_contracts", "resource": "*", "effect": "allow" }
+    { "action": "ody_list_implementation_contracts", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_engineering_handoff", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_traceability_report", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_implementation_contract_history", "resource": "*", "effect": "allow" },
+    { "action": "ody_validate_implementation_contract", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_implementation_review", "resource": "*", "effect": "allow" },
+    { "action": "ody_list_implementation_checkpoints", "resource": "*", "effect": "allow" }
   ],
   "policies": [
     // Block recognizable approval commands and direct edits to workflow controls.
@@ -59,6 +65,8 @@
     { "action": "tool.use", "resource": "shell:* -m ody_mcp approve *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:*ody-mcp authorize-implementation *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:* -m ody_mcp authorize-implementation *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:*ody-mcp revoke-implementation *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* -m ody_mcp revoke-implementation *", "effect": "deny" },
     { "action": "tool.use", "resource": "edit:*.opencode/*", "effect": "deny" },
     { "action": "tool.use", "resource": "edit:opencode.json*", "effect": "deny" },
     { "action": "tool.use", "resource": "edit:*/opencode.json*", "effect": "deny" },
