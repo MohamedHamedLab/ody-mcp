@@ -39,11 +39,11 @@ Ody keeps those facts in a local record. The owner still makes the decisions. Ag
 
 - **🎯 Starts with what the user will see.** Requirements become visible behavior and acceptance checks before code. Failure cases are included.
 - **📐 A written record that survives the chat.** Requirements, stories, behaviors, decisions, scope and checks are saved and versioned. A new session reads them.
-- **🧭 Context that survives a new chat.** `get_engineering_handoff` returns the current project, approved context, active checkpoint, code candidate, test evidence, reviews, blockers and next action in one read-only call.
+- **🧭 Context that survives a new chat.** `get_engineering_handoff` returns the current project, approved context, active checkpoint, the exact code commit under review, test evidence, reviews, blockers and next action in one read-only call.
 - **🔐 The owner decides what is approved.** A story is saved as a versioned revision with a fingerprint. The owner approves that exact revision and accepts the reviewed result; agents cannot approve their own work.
 - **📌 Small, reviewable pieces of work.** Each checkpoint has one objective, a plan, a file scope, checks and risks.
-- **🧾 Proof tied to the actual commit.** Test evidence is recorded against one exact record revision and one fixed commit. Branches, tags and dirty working trees cannot be used as candidates.
-- **👀 Review before sign-off.** Findings are tied to the exact candidate. Blocking findings stay open until fixed, accepted as a risk, or waived by the owner.
+- **🧾 Proof tied to the actual commit.** Test evidence is recorded against one exact record revision and one fixed commit. Branches, tags and dirty working trees cannot be used as the reviewed commit.
+- **👀 Review before sign-off.** Findings are tied to the exact commit under review. Blocking findings stay open until fixed, accepted as a risk, or waived by the owner.
 - **📊 A status view you can inspect.** The local board, handoff and generated reports show progress, the approval trail, acceptance evidence and the story graph.
 - **🧩 Each agent has a limited job.** Five operating profiles expose 26 to 37 tools, and the bundled OpenCode permissions separate reading, drafting, building and reviewing.
 
@@ -55,14 +55,14 @@ graph LR
     B --> C["Checkpoint plan"]
     C --> D{"Owner approval"}
     D --> E["Agent builds in approved scope"]
-    E --> F["Record candidate and checks"]
+    E --> F["Record the exact commit and checks"]
     F --> G["Review findings"]
     G --> H{"Owner acceptance"}
     H --> I["Story PR and merge"]
     I --> J["Resume next checkpoint"]
 ```
 
-The active flow is **requirement → native story draft → checkpoint plan → owner approval → build → candidate and evidence → review → owner acceptance → story PR/merge → resume**. Schema 22 adds native story revisions and approvals, plus the implementation authorities that scope each checkpoint.
+The active flow is **requirement → native story draft → checkpoint plan → owner approval → build → the exact commit and evidence → review → owner acceptance → story PR/merge → resume**. Schema 22 adds native story revisions and approvals, plus the approved scope for each checkpoint.
 
 ## Quickstart
 
@@ -127,7 +127,7 @@ The OpenCode commands wrap the delivery loop. They prepare work and show evidenc
 | `/ody/build <checkpoint>` | Build within the saved checkpoint approval; `--dry-run` stops before edits. |
 | `/ody/verify <scope>` | Run the agreed checks and report observed evidence. |
 | `/ody/git [status\|diff\|history] [target]` | Inspect Git state read-only. |
-| `/ody/review <checkpoint>` | Explain the candidate, its files, evidence and unresolved findings. |
+| `/ody/review <checkpoint>` | Explain the exact commit under review, its files, evidence and unresolved findings. |
 | `/ody/accept <checkpoint>` | Show readiness, review blockers and the owner's acceptance command. |
 | `/ody/pr <story>` | Prepare the story PR and its evidence after the end-to-end check. |
 | `/ody/ci <run or commit>` | Explain the actual CI result. |
@@ -144,7 +144,7 @@ These commands are interactive and run in the owner's terminal. Agents cannot ru
 | `approve-checkpoint --state <db> --checkpoint <id>` | Approve one proposed checkpoint and its plan before work starts. |
 | `authorize-implementation --state <db> --contract <id> --revision <n>` | Authorize an exact contract revision, including its baseline and path scope. |
 | `revoke-implementation --state <db> --contract <id> --revision <n> --reason "..."` | Revoke one authorized revision with an attributed reason. |
-| `accept-implementation --state <db> --candidate <id> --checkpoint <id>` | Accept the exact reviewed candidate after previewing readiness. |
+| `accept-implementation --state <db> --candidate <id> --checkpoint <id>` | Accept the exact reviewed commit after previewing readiness. |
 
 Approval is a local human workflow, not an identity check. Names are local input, and the host still controls what an agent can access.
 
@@ -156,7 +156,7 @@ Approval is a local human workflow, not an identity check. Names are local input
 | --- | --- | --- |
 | `reader` | 26 | Read-only status, handoff, knowledge and evidence inspection. |
 | `drafter` | 27 | Story drafting on top of reader access. |
-| `implementer` | 33 | Checkpoint work, scope staging, candidates and evidence. |
+| `implementer` | 33 | Checkpoint work, scope staging, reviewed commits and evidence. |
 | `reviewer` | 29 | Independent review and finding lifecycle. |
 | `full` | 37 | All active tools, including every role's additions. |
 
@@ -172,16 +172,16 @@ Start `serve` with `--board` to open the read-only board on `127.0.0.1`. It has 
 
 <img alt="Ody story graph" src="docs/images/ody-story-graph.png" width="720">
 
-For a fresh session, `get_engineering_handoff` is the intended entry point. It returns bounded approved context, contract freshness, the active checkpoint, the candidate, derived verification, reviews, blockers and available next actions — an index, not a dump of every record.
+For a fresh session, `get_engineering_handoff` is the intended entry point. It returns bounded approved context, contract freshness, the active checkpoint, the exact commit under review, derived verification, reviews, blockers and available next actions — an index, not a dump of every record.
 
 Terminal reporting:
 
 - `status-report` — the engineering handoff as a generated project status document.
-- `traceability-report` — graph structure errors separated from advisory gaps.
+- `traceability-report` — the engineering trail, plus graph structure errors separated from advisory gaps.
 - `report` — one checkpoint's recorded build and observed results.
 - `brief` — one checkpoint plan as a digest-bound Markdown brief.
 - `contract-brief` — one contract revision to read before authorizing it.
-- `acceptance-brief` — one candidate's acceptance preview.
+- `acceptance-brief` — one reviewed commit's acceptance preview.
 - `story-graph` — a story graph for a Git commit as Mermaid.
 
 ## What Ody records
@@ -205,7 +205,7 @@ Legacy proposal tables and code remain only for upgrading older databases and re
 - Acceptance means the owner approved this exact commit. It does **not** mean the code is correct.
 - Scope checks report files outside the approved list. They do **not** block edits, and they cannot restrict individual functions or symbols.
 - OpenCode is the only verified end-to-end client. Other clients need real registration, discovery and permission testing.
-- A candidate is one fixed commit. Branches, tags, `HEAD` and dirty trees are rejected on purpose.
+- A candidate is the one fixed commit being reviewed. Branches, tags, `HEAD` and dirty trees are rejected on purpose.
 
 ## Documentation and development
 
