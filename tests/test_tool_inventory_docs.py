@@ -55,4 +55,4 @@ def test_opening_line_count_matches_the_registry(project_store):
 
     assert match is not None, "The opening line does not state the tool count."
     assert int(match.group(1)) == len(registered)
-    assert int(match.group(1)) == 42
+    assert int(match.group(1)) == 37

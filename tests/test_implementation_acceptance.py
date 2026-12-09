@@ -683,7 +683,7 @@ def test_migration_v19_to_v20_preserves_every_table_and_adds_an_empty_one(tmp_pa
         ).fetchone()[0]
 
     assert MIGRATIONS[19].__name__ == "migrate_v19_to_v20"
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 21
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 22
 
     with sqlite3.connect(database) as connection:
         after_tables = {
@@ -698,7 +698,13 @@ def test_migration_v19_to_v20_preserves_every_table_and_adds_an_empty_one(tmp_pa
                 key=lambda item: tuple(str(value) for value in item),
             )
             assert after == before[table], table
-        assert after_tables - pre_tables == {"implementation_acceptances"}
+        assert after_tables - pre_tables == {
+        "implementation_acceptances",
+        "native_delivery_story_revisions",
+        "native_delivery_story_approvals",
+        "native_delivery_story_graph_records",
+        "implementation_authorities",
+    }
         assert (
             connection.execute("SELECT COUNT(*) FROM implementation_acceptances").fetchone()[0] == 0
         )
@@ -725,7 +731,7 @@ def test_migration_v19_to_v20_preserves_every_table_and_adds_an_empty_one(tmp_pa
             ).fetchone()[0]
             == before_graph
         )
-        assert get_schema_version(connection) == 21
+        assert get_schema_version(connection) == 22
 
     after = {
         table: sorted(
@@ -734,7 +740,7 @@ def test_migration_v19_to_v20_preserves_every_table_and_adds_an_empty_one(tmp_pa
         )
         for table in after_tables
     }
-    assert store.migrate_schema() == 21
+    assert store.migrate_schema() == 22
     with sqlite3.connect(database) as connection:
         for table in after_tables:
             again = sorted(

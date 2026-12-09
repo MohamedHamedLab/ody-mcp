@@ -6,7 +6,7 @@ from mcp import Client
 from ody_mcp.application.implementation_contracts import get_implementation_contract
 from ody_mcp.application.proposal_approval import approve_proposal
 from ody_mcp.application.proposal_drafting import draft_proposal, revise_proposal
-from ody_mcp.cli import main
+from ody_mcp.cli import main as runtime_main
 from ody_mcp.domain.evidence import ImplementationEvidence, VerificationEvidence
 from ody_mcp.domain.knowledge import Requirement, RequirementKind
 from ody_mcp.domain.proposals import ReviseRecord
@@ -295,3 +295,7 @@ async def test_contract_mcp_is_read_only_and_cli_requires_a_terminal(
     assert "requires an interactive terminal" in stderr
     assert "[AUTHORIZATION_REQUIRED]" in stderr
     assert list_implementation_contracts(project_store, proposal_id, 20, 0) == [authorized]
+
+
+def main(argv):
+    return runtime_main(argv, _legacy=True)

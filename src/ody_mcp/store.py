@@ -262,6 +262,10 @@ class ProjectStore:
             raise ProjectNotFoundError("Project database has not been initialized.")
 
         with self.connect() as connection:
+            # Replacing the contract parent table requires SQLite's table rebuild
+            # procedure. Validate every key before the transaction can commit.
+            if not self.read_only:
+                connection.execute("PRAGMA foreign_keys = OFF")
             connection.execute("BEGIN IMMEDIATE")
 
             version = _read_schema_version(connection)
@@ -285,7 +289,12 @@ class ProjectStore:
                 raise ProjectNotFoundError("Project identity does not exist.")
 
             try:
-                return migrate(connection)
+                version = migrate(connection)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise ProjectStoreError(
+                        "Database upgrade failed its foreign-key integrity check."
+                    )
+                return version
             except MigrationStepMissingError as error:
                 raise SchemaMigrationMissingError(str(error)) from error
 

@@ -12,11 +12,11 @@ from ody_mcp.server import build_server
 from ody_mcp.store import ProjectStore, ReadOnlyStoreError
 
 PROFILE_COUNTS = {
-    "reader": 28,
-    "drafter": 32,
-    "implementer": 35,
-    "reviewer": 31,
-    "full": 42,
+    "reader": 26,
+    "drafter": 27,
+    "implementer": 33,
+    "reviewer": 29,
+    "full": 37,
 }
 
 
@@ -53,20 +53,20 @@ def test_profile_exposes_exactly_its_manifest_set(profile):
     for tool in exposed:
         assert profile in profiles.TOOL_PROFILES[tool]
 
-    for tool in set(profiles.TOOL_PROFILES) - exposed:
+    for tool in set(profiles.TOOL_PROFILES) - profiles.LEGACY_PROPOSAL_TOOLS - exposed:
         assert profile not in profiles.TOOL_PROFILES[tool]
 
 
 def test_validate_proposal_is_not_a_reader_tool():
     assert "validate_proposal" not in profiles.tools_for_profile("reader")
-    assert "validate_proposal" in profiles.tools_for_profile("drafter")
+    assert "validate_proposal" not in profiles.tools_for_profile("drafter")
 
 
 def test_full_profile_exposes_every_registered_tool():
     full = profiles.tools_for_profile("full")
 
-    assert len(full) == 42
-    assert full == EXPECTED_TOOLS
+    assert len(full) == 37
+    assert full == EXPECTED_TOOLS - profiles.LEGACY_PROPOSAL_TOOLS
 
 
 def test_registered_tool_missing_from_manifest_fails_startup(monkeypatch, writable_store):
@@ -158,7 +158,7 @@ def test_serve_defaults_to_the_full_tool_inventory(monkeypatch, writable_store, 
 
     tools = asyncio.run(captured["server"].list_tools())
 
-    assert {tool.name for tool in tools} == set(EXPECTED_TOOLS)
+    assert {tool.name for tool in tools} == EXPECTED_TOOLS - profiles.LEGACY_PROPOSAL_TOOLS
 
 
 @pytest.mark.anyio

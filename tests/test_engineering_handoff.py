@@ -262,7 +262,7 @@ def test_full_lifecycle_populates_every_section(project_store, lifecycle):
 
     assert handoff.project.name == "Handoff Project"
     assert handoff.project.graph_revision >= 1
-    assert handoff.project.schema_version == 21
+    assert handoff.project.schema_version == 22
     assert handoff.project.schema_status == "current"
     assert handoff.project.ody_version
 
@@ -810,7 +810,7 @@ async def test_handoff_tool_is_registered(project_store, lifecycle):
 
     names = {tool.name for tool in tools.tools}
     assert "get_engineering_handoff" in names
-    assert len(tools.tools) == 42
+    assert len(tools.tools) == 37
     assert not called.is_error
     assert called.structured_content["contract"]["revision"] == 1
 

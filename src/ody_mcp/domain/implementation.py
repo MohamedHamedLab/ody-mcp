@@ -12,6 +12,7 @@ from pydantic import (
     model_validator,
 )
 
+from .delivery import NativeScopeApproval
 from .knowledge import Behavior, NonEmptyText, Requirement
 from .proposals import Approval
 
@@ -85,7 +86,7 @@ def _normalise_paths(value: tuple[str, ...]) -> tuple[str, ...]:
 class ImplementationScope(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    approval: Approval
+    approval: Approval | NativeScopeApproval
     title: NonEmptyText
     records: tuple[ImplementationRecord, ...] = Field(min_length=1)
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")

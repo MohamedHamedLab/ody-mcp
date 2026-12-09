@@ -24,7 +24,7 @@ from ody_mcp.migrations import (
 )
 from ody_mcp.proposal_store import proposal_digest
 from ody_mcp.request_receipt_store import RequestConflictError
-from ody_mcp.server import build_server
+from ody_mcp.server import build_server as runtime_server
 from ody_mcp.store import ProjectStore
 
 GOVERNED_TABLES = (
@@ -561,3 +561,7 @@ def test_failed_v8_migration_rolls_back_ddl_and_version(project_store, monkeypat
     assert schema_version == 7
     assert current_graph_revision == 1
     assert "request_receipts" not in tables
+
+
+def build_server(*args, **kwargs):
+    return runtime_server(*args, _legacy=True, **kwargs)

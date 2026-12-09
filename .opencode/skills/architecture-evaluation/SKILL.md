@@ -130,7 +130,7 @@ Explain:
 Do not present a recommendation as an approved
 architectural decision.
 
-Significant decisions become durable records through engineering-proposals; a
+Significant decisions become durable records through story-delivery; a
 recommendation is not a decision until the owner approves it.
 
 ## Existing Architectural Decisions

@@ -34,14 +34,18 @@ SELECT 'engineering_record_revisions', COUNT(*) FROM engineering_record_revision
 SELECT 'engineering_relationships', COUNT(*) FROM engineering_relationships;
 SELECT 'change_proposals', COUNT(*) FROM change_proposals;
 SELECT 'change_proposal_revisions', COUNT(*) FROM change_proposal_revisions;
+SELECT 'native_delivery_story_revisions', COUNT(*) FROM native_delivery_story_revisions;
+SELECT 'native_delivery_story_approvals', COUNT(*) FROM native_delivery_story_approvals;
 SQL
 ```
 
 Add the evidence, contract, candidate, checkpoint and acceptance counts when
-those tables exist in the schema you are upgrading.
+those tables exist in the schema you are upgrading. Proposal counts remain
+relevant because those rows are preserved for history.
 
-Check that every stored proposal digest still recomputes. The stored payload is
-the canonical text whose SHA-256 is the digest:
+Check that every stored native story and legacy proposal digest still
+recomputes. The stored payload is the canonical text whose SHA-256 is the
+digest:
 
 ```bash
 python - "$BACKUP" <<'PY'
@@ -50,14 +54,20 @@ import sqlite3
 import sys
 
 connection = sqlite3.connect(sys.argv[1])
-rows = connection.execute(
-    "SELECT proposal_id, revision, payload, digest FROM change_proposal_revisions"
+checks = (
+    ("legacy proposal", "SELECT proposal_id, revision, payload, digest FROM change_proposal_revisions"),
+    ("native story", "SELECT story_id, revision, payload, digest FROM native_delivery_story_revisions"),
 )
-for proposal_id, revision, payload, digest in rows:
-    actual = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    if actual != digest:
-        raise SystemExit(f"digest mismatch: {proposal_id}@{revision}")
-print("all proposal digests match")
+for label, query in checks:
+    try:
+        rows = connection.execute(query)
+    except sqlite3.OperationalError:
+        continue
+    for item_id, revision, payload, digest in rows:
+        actual = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        if actual != digest:
+            raise SystemExit(f"{label} digest mismatch: {item_id}@{revision}")
+print("all stored story and proposal digests match")
 PY
 ```
 
@@ -72,17 +82,17 @@ uv run ody-mcp status --state "$COPY"
 ```
 
 `status` must report the current schema version, the same project identity and
-a graph revision no lower than the source. Then read one real record and one
-real proposal from the copy through a reader-profile MCP client, or render the
-proposal brief:
+a graph revision no lower than the source. Then read one real record, one
+native story and one legacy proposal from the copy through a reader-profile MCP
+client, or render the current status:
 
 ```bash
-uv run ody-mcp proposal-brief --state "$COPY" --proposal "$PROPOSAL_ID" --revision "$REVISION"
+uv run ody-mcp status-report --state "$COPY"
 ```
 
-Confirm the record text, revisions, relationships and proposal digest are
-intact. Re-run `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on the
-migrated copy.
+Confirm the record text, revisions, relationships, native story digest and
+preserved legacy proposal digest are intact. Re-run `PRAGMA integrity_check`
+and `PRAGMA foreign_key_check` on the migrated copy.
 
 ## 4. Migrate the original
 
@@ -93,7 +103,8 @@ uv run ody-mcp migrate --state "$ODY_STATE"
 uv run ody-mcp status --state "$ODY_STATE"
 ```
 
-Read one record and one proposal from the original, then allow writers back.
+Read one record, one native story and one legacy proposal from the original,
+then allow writers back.
 Keep the verified backup until you are satisfied with the result.
 
 ## 5. Recover

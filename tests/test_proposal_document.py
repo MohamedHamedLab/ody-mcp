@@ -32,7 +32,7 @@ from ody_mcp.application.proposal_document import (
     verify_proposal_brief_matches,
 )
 from ody_mcp.application.proposal_drafting import draft_proposal, revise_proposal
-from ody_mcp.cli import main
+from ody_mcp.cli import main as runtime_main
 from ody_mcp.domain.knowledge import (
     AcceptanceCriterion,
     Behavior,
@@ -1057,3 +1057,7 @@ def test_rendering_and_writing_are_read_only(project_store, graph, tmp_path, mon
     after = _governed_snapshot(project_store)
     assert after == before
     assert target.exists()
+
+
+def main(argv):
+    return runtime_main(argv, _legacy=True)

@@ -12,6 +12,7 @@ from ..domain.proposals import (
     CreateRecord,
     OpenQuestion,
     ProposalProvenance,
+    ProposalReviewBrief,
     ProposalStatus,
     RetireRelationship,
     ReviseRecord,
@@ -188,6 +189,7 @@ class ProposalPreview(BaseModel):
     summary: str
     rationale: str
     provenance: ProposalProvenance | None = None
+    review_brief: ProposalReviewBrief | None = None
     digest: str
     base_graph_revision: int
     current_graph_revision: int
@@ -561,6 +563,7 @@ def _build_preview(
         summary=stored.summary,
         rationale=stored.rationale,
         provenance=stored.provenance,
+        review_brief=stored.review_brief,
         digest=proposal_digest(stored),
         base_graph_revision=stored.base_graph_revision,
         current_graph_revision=current_revision,
@@ -605,108 +608,128 @@ def approve_proposal(
     with project_store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")
 
-        project = _load_project(connection)
-
-        if expected_project is not None and (
-            project.id != expected_project.id
-            or project.repository_root != expected_project.repository_root
-        ):
-            raise ProjectMismatchError("Database belongs to a different project.")
-
-        proposal = load_proposal(connection, proposal_id)
-
-        if proposal.status is ProposalStatus.APPLIED:
-            approval = get_approval(connection, proposal_id)
-
-            if approval is None:
-                raise ProposalApprovalIntegrityError(
-                    f"Proposal {proposal_id} is applied without an approval record."
-                )
-
-            if approval.proposal_revision != revision:
-                raise ProposalApprovalMismatchError(
-                    f"Proposal {proposal_id} is applied at revision "
-                    f"{approval.proposal_revision}, not the requested revision "
-                    f"{revision}."
-                )
-
-            if approval.proposal_digest != expected_digest:
-                raise ProposalDigestMismatchError(
-                    "Proposal digest does not match the approved digest."
-                )
-
-            return ApprovalOutcome(
-                approval=approval,
-                newly_applied=False,
-            )
-
-        if proposal.status is not ProposalStatus.DRAFT:
-            raise ProposalNotDraftError(
-                f"Proposal {proposal_id} is {proposal.status.value}, not draft."
-            )
-
-        if revision != proposal.current_revision:
-            raise ProposalNotCurrentError(
-                f"Requested revision {revision}, but current revision "
-                f"is {proposal.current_revision}."
-            )
-
-        stored = load_revision(connection, proposal_id, revision)
-
-        if proposal_digest(stored) != expected_digest:
-            raise ProposalDigestMismatchError(
-                "Proposal digest does not match the previewed digest."
-            )
-
-        staleness = evaluate_staleness(connection, proposal_id, revision)
-
-        if staleness:
-            raise ProposalGraphStaleError(
-                "Proposal is stale: " + "; ".join(issue.message for issue in staleness)
-            )
-
-        graph_revision = current_graph_revision(connection)
-
-        blocking = tuple(question for question in stored.open_questions if question.blocking)
-
-        if blocking:
-            raise ProposalBlockingQuestionsError(
-                f"{len(blocking)} blocking open question(s) remain."
-            )
-
-        applied_graph_revision = apply_change_operations(
+        return approve_proposal_in_connection(
             connection,
-            stored.operations,
+            proposal_id,
+            revision,
+            approver=approver,
+            expected_digest=expected_digest,
+            expected_project=expected_project,
         )
 
-        approval = Approval(
-            id=uuid4(),
-            proposal_id=proposal_id,
-            proposal_revision=revision,
-            proposal_digest=expected_digest,
-            approved_by=approver,
-            approved_at=datetime.now(UTC),
-            base_graph_revision=graph_revision,
-            applied_graph_revision=applied_graph_revision,
-        )
 
-        insert_approval(connection, approval)
+def approve_proposal_in_connection(
+    connection: sqlite3.Connection,
+    proposal_id: UUID,
+    revision: int,
+    *,
+    approver: str,
+    expected_digest: str,
+    expected_project: ProjectIdentity | None = None,
+    for_delivery_story: bool = False,
+) -> ApprovalOutcome:
+    """Apply an exact revision in the caller's write transaction."""
+    if not approver.strip():
+        raise ProposalApprovalError("An approver is required.")
 
-        updated = connection.execute(
-            """
-            UPDATE change_proposals
-            SET status = 'applied'
-            WHERE id = ?
-              AND status = 'draft'
-              AND current_revision = ?
-            """,
-            (str(proposal_id), revision),
-        )
+    project = _load_project(connection)
 
-        if updated.rowcount != 1:
-            raise ProposalApprovalError("Proposal status changed concurrently.")
+    if expected_project is not None and (
+        project.id != expected_project.id
+        or project.repository_root != expected_project.repository_root
+    ):
+        raise ProjectMismatchError("Database belongs to a different project.")
+
+    proposal = load_proposal(connection, proposal_id)
+    current = load_revision(connection, proposal_id, proposal.current_revision)
+    if (current.delivery_story is not None) != for_delivery_story:
+        raise ProposalApprovalError("Delivery stories must use the owner’s approve-story command.")
+
+    if proposal.status is ProposalStatus.APPLIED:
+        approval = get_approval(connection, proposal_id)
+
+        if approval is None:
+            raise ProposalApprovalIntegrityError(
+                f"Proposal {proposal_id} is applied without an approval record."
+            )
+
+        if approval.proposal_revision != revision:
+            raise ProposalApprovalMismatchError(
+                f"Proposal {proposal_id} is applied at revision "
+                f"{approval.proposal_revision}, not the requested revision "
+                f"{revision}."
+            )
+
+        if approval.proposal_digest != expected_digest:
+            raise ProposalDigestMismatchError("Proposal digest does not match the approved digest.")
 
         return ApprovalOutcome(
             approval=approval,
-            newly_applied=True,
+            newly_applied=False,
         )
+
+    if proposal.status is not ProposalStatus.DRAFT:
+        raise ProposalNotDraftError(
+            f"Proposal {proposal_id} is {proposal.status.value}, not draft."
+        )
+
+    if revision != proposal.current_revision:
+        raise ProposalNotCurrentError(
+            f"Requested revision {revision}, but current revision is {proposal.current_revision}."
+        )
+
+    stored = current
+
+    if proposal_digest(stored) != expected_digest:
+        raise ProposalDigestMismatchError("Proposal digest does not match the previewed digest.")
+
+    staleness = evaluate_staleness(connection, proposal_id, revision)
+
+    if staleness:
+        raise ProposalGraphStaleError(
+            "Proposal is stale: " + "; ".join(issue.message for issue in staleness)
+        )
+
+    graph_revision = current_graph_revision(connection)
+
+    blocking = tuple(question for question in stored.open_questions if question.blocking)
+
+    if blocking:
+        raise ProposalBlockingQuestionsError(f"{len(blocking)} blocking open question(s) remain.")
+
+    applied_graph_revision = apply_change_operations(
+        connection,
+        stored.operations,
+    )
+
+    approval = Approval(
+        id=uuid4(),
+        proposal_id=proposal_id,
+        proposal_revision=revision,
+        proposal_digest=expected_digest,
+        approved_by=approver,
+        approved_at=datetime.now(UTC),
+        base_graph_revision=graph_revision,
+        applied_graph_revision=applied_graph_revision,
+    )
+
+    insert_approval(connection, approval)
+
+    updated = connection.execute(
+        """
+        UPDATE change_proposals
+        SET status = 'applied'
+        WHERE id = ?
+          AND status = 'draft'
+          AND current_revision = ?
+        """,
+        (str(proposal_id), revision),
+    )
+
+    if updated.rowcount != 1:
+        raise ProposalApprovalError("Proposal status changed concurrently.")
+
+    return ApprovalOutcome(
+        approval=approval,
+        newly_applied=True,
+    )

@@ -179,7 +179,7 @@ Do not silently change accepted behavior to
 accommodate implementation limitations.
 
 Durable behavior and criterion records are established through
-engineering-proposals; criterion identity is the id, not the statement.
+story-delivery; criterion identity is the id, not the statement.
 
 ## Communication
 
@@ -195,7 +195,7 @@ the human is ready to establish them.
 
 ## Authority
 
-Behavior specifications are proposals until
+Behavior specifications are drafts until
 authorized by the human.
 
 Do not interpret generated scenarios as approved

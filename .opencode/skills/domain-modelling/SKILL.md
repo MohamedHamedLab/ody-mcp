@@ -41,4 +41,4 @@ or state transitions are easier to inspect visually. Keep storage and implementa
 choices in architecture evaluation.
 
 Durable behaviors and decisions that encode the model are recorded through
-engineering-proposals; this skill keeps the model, not the record.
+story-delivery; this skill keeps the model, not the record.

@@ -5,6 +5,7 @@ import pytest
 from mcp import Client
 from test_proposal_mcp import EXPECTED_TOOLS
 
+from ody_mcp import profiles
 from ody_mcp.migrations import (
     CURRENT_SCHEMA_VERSION,
     MINIMUM_SUPPORTED_SCHEMA_VERSION,
@@ -312,8 +313,8 @@ async def test_tool_inventory_matches_registered_surface(store):
     assert not result.is_error
     inventory = result.structured_content["tool_inventory"]
 
-    assert inventory == sorted(EXPECTED_TOOLS)
-    assert len(inventory) == 42
+    assert inventory == sorted(EXPECTED_TOOLS - profiles.LEGACY_PROPOSAL_TOOLS)
+    assert len(inventory) == 37
 
 
 @pytest.mark.anyio
@@ -342,7 +343,7 @@ async def test_handshake_advertises_application_version(store):
 
 @pytest.mark.anyio
 async def test_summary_call_does_not_mutate_proposal_payloads_or_digests(store):
-    async with Client(build_server(store)) as client:
+    async with Client(build_server(store, _legacy=True)) as client:
         drafted = await client.call_tool("draft_change", draft_arguments())
         assert not drafted.is_error
 
@@ -356,7 +357,7 @@ async def test_summary_call_does_not_mutate_proposal_payloads_or_digests(store):
 
     assert after == before
     assert summary.structured_content["graph_revision"] == 0
-    assert len(summary.structured_content["tool_inventory"]) == 42
+    assert len(summary.structured_content["tool_inventory"]) == 45
 
     # A second read on the CLI/store path must also leave persisted bytes alone.
     assert store.get_summary().graph_revision == 0

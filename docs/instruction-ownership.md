@@ -30,8 +30,8 @@ misbehaves, it belongs here, not in prose.
 
 ## Generated documents — `.ody/`
 
-Derived renderings of recorded state: proposal and contract briefs, checkpoint
-briefs and reports, status and traceability. They are never authoritative and
+Derived renderings of recorded state: contract briefs, checkpoint briefs and
+reports, status and traceability. They are never authoritative and
 never hand-edited. Regenerate them from the record when the record changes.
 
 ## Rule

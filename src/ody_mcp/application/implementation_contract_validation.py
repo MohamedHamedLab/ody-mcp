@@ -14,6 +14,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
+from ..domain.delivery import NativeScopeApproval
 from ..domain.implementation import (
     BASELINE_COMMIT_PATTERN,
     ContractBaseline,
@@ -24,6 +25,7 @@ from ..domain.implementation import (
 from ..domain.knowledge import Behavior
 from ..implementation_store import (
     ImplementationContractError,
+    _validate_stored_contract,
     decode_contract_revision,
 )
 from ..knowledge_store import RecordNotFoundError, load_record
@@ -420,7 +422,7 @@ def validate_implementation_contract_at_connection(
 
     row = connection.execute(
         """
-        SELECT proposal_id, current_revision
+        SELECT proposal_id, current_revision, scope_digest
         FROM implementation_contracts
         WHERE id = ?
         """,
@@ -550,7 +552,19 @@ def validate_implementation_contract_at_connection(
 
     if contract is not None:
         freshness = evaluate_contract_freshness(connection, contract, status=status)
-        _check_proposal_lineage(connection, contract, proposal_id, issues)
+        if isinstance(contract.scope.approval, NativeScopeApproval):
+            try:
+                _validate_stored_contract(connection, contract_id, row, selected, contract)
+            except ImplementationContractError as error:
+                issues.append(
+                    _issue(
+                        ContractIssueCategory.ENGINEERING_BINDING,
+                        ContractIssueCode.PROPOSAL_LINEAGE_MISMATCH,
+                        str(error),
+                    )
+                )
+        else:
+            _check_proposal_lineage(connection, contract, proposal_id, issues)
         _check_implementable_behavior(contract, issues)
         issues.extend(_freshness_issues(freshness))
         _check_criteria(connection, contract, issues)

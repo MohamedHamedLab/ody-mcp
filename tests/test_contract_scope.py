@@ -331,7 +331,7 @@ def test_reauthorizing_with_a_different_execution_scope_is_refused(project_store
 
 
 def test_cli_parser_accepts_execution_scope_flags():
-    args = cli._build_parser().parse_args(
+    args = cli._build_parser(_legacy=True).parse_args(
         [
             "authorize-implementation",
             "--state",

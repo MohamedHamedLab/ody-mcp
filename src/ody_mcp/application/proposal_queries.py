@@ -12,6 +12,7 @@ from ..domain.proposals import (
     CreateRecord,
     OpenQuestion,
     ProposalProvenance,
+    ProposalReviewBrief,
     ProposalRevision,
     ProposalStatus,
     ReviseRecord,
@@ -113,6 +114,9 @@ class RevisionItems[T](BaseModel):
     shared_items_reordered: bool
 
 
+ProposalMetadataChange = RevisionChange[str | int | ProposalProvenance | ProposalReviewBrief | None]
+
+
 class ProposalComparison(BaseModel):
     proposal_id: UUID
     from_revision: int
@@ -120,8 +124,10 @@ class ProposalComparison(BaseModel):
     from_digest: str
     to_digest: str
     metadata: dict[
-        Literal["title", "summary", "rationale", "base_graph_revision", "provenance"],
-        RevisionChange[str | int | ProposalProvenance | None],
+        Literal[
+            "title", "summary", "rationale", "base_graph_revision", "provenance", "review_brief"
+        ],
+        ProposalMetadataChange,
     ]
     operations: RevisionItems[ChangeOperation]
     open_questions: RevisionItems[OpenQuestion]
@@ -167,13 +173,18 @@ def compare_proposal_revisions(
         after = load_revision(connection, proposal_id, to_revision)
 
     metadata = {}
-    for field in ("title", "summary", "rationale", "base_graph_revision", "provenance"):
+    for field in (
+        "title",
+        "summary",
+        "rationale",
+        "base_graph_revision",
+        "provenance",
+        "review_brief",
+    ):
         old_value = getattr(before, field)
         new_value = getattr(after, field)
         if old_value != new_value:
-            metadata[field] = RevisionChange[str | int | ProposalProvenance | None](
-                before=old_value, after=new_value
-            )
+            metadata[field] = ProposalMetadataChange(before=old_value, after=new_value)
 
     return ProposalComparison(
         proposal_id=proposal_id,
@@ -252,6 +263,8 @@ def list_proposal_page(
     *,
     limit: int = 20,
     offset: int = 0,
+    exclude_withdrawn: bool = False,
+    delivery_stories: bool = False,
 ) -> ProposalListPage:
     if not 1 <= limit <= 100:
         raise QueryError("Limit must be between 1 and 100.")
@@ -259,12 +272,21 @@ def list_proposal_page(
     if offset < 0:
         raise QueryError("Offset must not be negative.")
 
-    condition = ""
+    story_marker = "IS NOT NULL" if delivery_stories else "IS NULL"
+    filters = [
+        "(SELECT json_type(payload, '$.delivery_story') FROM change_proposal_revisions "
+        "WHERE proposal_id = change_proposals.id "
+        f"AND revision = change_proposals.current_revision) {story_marker}"
+    ]
     parameters: list[str] = []
 
     if status is not None:
-        condition = " WHERE status = ?"
+        filters.append("status = ?")
         parameters.append(status.value)
+    elif exclude_withdrawn:
+        filters.append("status != ?")
+        parameters.append(ProposalStatus.WITHDRAWN.value)
+    condition = " WHERE " + " AND ".join(filters)
 
     with project_store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")

@@ -17,10 +17,18 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID
 
 from .application.checkpoint_brief import render_checkpoint_brief_for
+from .application.checkpoint_report import render_checkpoint_report_for
+from .application.delivery_stories import (
+    DeliveryStory,
+    get_delivery_story,
+    get_native_delivery_story,
+    list_native_delivery_story_ids,
+)
 from .application.implementation_acceptance import get_implementation_acceptance
 from .application.implementation_candidates import get_implementation_candidate
 from .application.implementation_checkpoints import list_implementation_checkpoints
 from .application.implementation_reviews import list_review_findings
+from .application.markdown_delivery import read_markdown_delivery
 from .application.proposal_document import ProposalBriefError, verify_proposal_brief_matches
 from .application.proposal_queries import (
     ProposalDetail,
@@ -30,8 +38,8 @@ from .application.proposal_queries import (
 )
 from .application.queries import EngineeringQueries, RecordPage
 from .application.story_graph import get_story_graph
-from .domain.knowledge import RecordKind, UserStory
-from .domain.proposals import AddRelationship, CreateRecord, ReviseRecord
+from .domain.knowledge import Behavior, Decision, RecordKind, Requirement, UserStory
+from .domain.proposals import AddRelationship, CreateRecord, ProposalStatus, ReviseRecord
 from .implementation_store import list_implementation_contracts
 from .integrations.git import GitNotARepositoryError, resolve_repository_root
 from .models import ProjectSummary
@@ -39,7 +47,12 @@ from .proposal_store import ProposalStoreError
 from .store import ProjectMismatchError, ProjectStore
 
 logger = logging.getLogger(__name__)
-TABS = {"pipeline": "Pipeline", "approvals": "Proposals & approvals", "graph": "Story graph"}
+TABS = {
+    "pipeline": "Pipeline",
+    "delivery": "Delivery files",
+    "stories": "Stories",
+    "graph": "Story graph",
+}
 PAGE_SIZE = 50
 DEFAULT_BOARD_PORT = 8344
 
@@ -143,6 +156,53 @@ def brief_url(kind: str, identifier: UUID, revision: int | None = None) -> str:
     return "/brief" + url(kind=kind, id=identifier, revision=revision)[1:]
 
 
+def proposal_records(detail: ProposalDetail) -> str:
+    groups: dict[RecordKind, list[str]] = defaultdict(list)
+    for operation in detail.revision.operations:
+        if not isinstance(operation, CreateRecord | ReviseRecord):
+            continue
+        record = operation.record
+        if isinstance(record, UserStory):
+            content = (
+                f"<p><strong>Who</strong> {h(record.actor)}</p>"
+                f"<p><strong>Need</strong> {h(record.need)}</p>"
+                f"<p><strong>Benefit</strong> {h(record.benefit)}</p>"
+            )
+        elif isinstance(record, Decision):
+            selected = next(
+                option for option in record.options if option.id == record.selected_option_id
+            )
+            content = (
+                f"<p>{h(record.question)}</p><p><strong>Proposed choice</strong> "
+                f"{h(selected.description)}</p><p>{h(record.rationale)}</p>"
+            )
+        else:
+            content = f"<p>{h(record.statement)}</p>"
+            if isinstance(record, Requirement) and record.rationale:
+                content += f"<p>{h(record.rationale)}</p>"
+            if isinstance(record, Behavior):
+                content += "<p><strong>Acceptance criteria</strong></p>" + items(
+                    [h(criterion.statement) for criterion in record.acceptance_criteria],
+                    "",
+                )
+        action = "New" if isinstance(operation, CreateRecord) else "Revised"
+        groups[record.kind].append(
+            f"<details><summary>{h(record.title)} <small>{action}</small></summary>"
+            f"{content}</details>"
+        )
+
+    sections = []
+    for kind, title in (
+        (RecordKind.STORY, "User stories"),
+        (RecordKind.REQUIREMENT, "Business rules and requirements"),
+        (RecordKind.BEHAVIOR, "Expected behavior and acceptance criteria"),
+        (RecordKind.DECISION, "Design decisions"),
+    ):
+        if groups[kind]:
+            sections.append(f"<h4>{title}</h4>" + items(groups[kind], ""))
+    return "".join(sections)
+
+
 def proposal_card(project: Path, detail: ProposalDetail, live: str | None) -> str:
     approval = detail.approval
     decision = (
@@ -152,7 +212,19 @@ def proposal_card(project: Path, detail: ProposalDetail, live: str | None) -> st
         if detail.status == "draft"
         else h(label(detail.status))
     )
-    brief = '<p class="muted">No proposal brief in the default location for this revision.</p>'
+    review = detail.revision.review_brief
+    if review is not None:
+        review_link = brief_url("proposal-review", detail.proposal_id, detail.requested_revision)
+        review_html = "".join(
+            f"<h4>{h(heading)}</h4>" + items([h(bullet) for bullet in bullets], "")
+            for heading, bullets in review.sections()
+        )
+        review_html += f'<p><a href="{review_link}">Open review brief as Markdown</a></p>'
+    else:
+        review_html = (
+            '<p class="muted">This revision was saved without a structured review brief.</p>'
+        )
+    brief = ""
     if proposal_brief_path(project, detail):
         link = brief_url("proposal", detail.proposal_id, detail.requested_revision)
         brief = f'<p><a href="{link}">Open proposal Markdown</a></p>'
@@ -170,8 +242,11 @@ def proposal_card(project: Path, detail: ProposalDetail, live: str | None) -> st
     ]
     references = detail.revision.provenance.source_references if detail.revision.provenance else ()
     body = (
-        f"<p>{h(detail.revision.summary)}</p><p>{h(detail.revision.rationale)}</p>"
+        "<h4>Questions to review</h4>"
         + items(questions, "No questions recorded on this revision.")
+        + proposal_records(detail)
+        + "<details><summary>Proposal summary and rationale</summary>"
+        + f"<p>{h(detail.revision.summary)}</p><p>{h(detail.revision.rationale)}</p></details>"
         + ("<h4>References</h4>" + items([h(ref) for ref in references], "") if references else "")
         + f"<p>Proposal ID <code>{detail.proposal_id}</code></p>"
     )
@@ -179,7 +254,8 @@ def proposal_card(project: Path, detail: ProposalDetail, live: str | None) -> st
         f"<article class='card'><details><summary><strong>{h(detail.revision.title)}</strong>"
         f"<small>{h(label(detail.status))} · revision {detail.current_revision} · "
         f"{decision}</small>"
-        f"</summary>{body}</details>{story_links}{brief}</article>"
+        f"</summary>{review_html}<details><summary>Saved engineering records</summary>"
+        f"{body}</details>{brief}</details>{story_links}</article>"
     )
 
 
@@ -391,12 +467,116 @@ def story_graph(store: ProjectStore, stories: RecordPage, query: dict[str, str])
     )
 
 
+DELIVERY_STEP_LABELS = {
+    "planned": "Planned",
+    "ready_to_plan": "Ready to plan",
+    "proposed": "Waiting for plan approval",
+    "open": "Approved to build",
+    "in_progress": "In progress",
+    "blocked": "Blocked",
+    "candidate_ready": "Ready for owner review",
+    "completed": "Ready for owner review",
+    "accepted": "Accepted",
+    "authorization_needed": "Authorization needed",
+}
+
+
+DELIVERY_STORY_LABELS = {
+    "draft": "Draft for discussion",
+    "approved": "Approved for delivery planning",
+    "accepted": "Accepted · end-to-end check verified",
+    "withdrawn": "Withdrawn",
+}
+
+
+def delivery_story_summary(story: DeliveryStory, live: str | None) -> str:
+    link = url(view="stories", story=story.id, live=live)
+    count = len(story.checkpoints)
+    checkpoints = f"{count} build step{'s' if count != 1 else ''}"
+    active = next((step for step in story.checkpoints if step.status != "accepted"), None)
+    progress = ""
+    if story.status == "approved" and active is not None:
+        progress = f"<p>{h(active.title)} · {DELIVERY_STEP_LABELS[active.status]}</p>"
+    return (
+        f'<article class="card"><h3><a href="{link}">{h(story.plan.title)}</a></h3>'
+        f"<p>{h(story.plan.outcome)}</p>"
+        f"<p><small>{DELIVERY_STORY_LABELS[story.status]} · {checkpoints}</small></p>"
+        f"{progress}</article>"
+    )
+
+
+def delivery_story_card(store: ProjectStore, story: DeliveryStory) -> str:
+    plan = story.plan
+    checkpoints = []
+    for step in story.checkpoints:
+        links = ""
+        if step.checkpoint_id is not None:
+            brief = brief_url("checkpoint", step.checkpoint_id)
+            links = f'<a href="{brief}">Checkpoint plan</a>'
+            if step.status != "proposed":
+                report = brief_url("checkpoint-report", step.checkpoint_id)
+                links += f' · <a href="{report}">Progress and test evidence</a>'
+        commit = ""
+        if step.candidate_id is not None:
+            candidate = get_implementation_candidate(store, step.candidate_id)
+            commit = f"<p>Commit <code>{h(candidate.candidate_commit)}</code></p>"
+        update = f"<p>{h(step.latest_update)}</p>" if step.latest_update else ""
+        checkpoints.append(
+            f"<strong>{h(step.title)}</strong> · {DELIVERY_STEP_LABELS[step.status]}"
+            f"<p>{h(step.outcome)}</p>{update}{commit}<p>{links}</p>"
+        )
+    questions = [
+        h(question.question) + (" · Blocking" if question.blocking else "")
+        for question in story.open_questions
+    ]
+    next_action = ""
+    if story.status == "draft":
+        needs_answer = any(question.blocking for question in story.open_questions)
+        action = (
+            "Discuss the open questions in OpenCode to agree on the story."
+            if needs_answer
+            else "Discuss the outcome and test in OpenCode. Approve when they fit."
+        )
+        next_action = f"<p><strong>Your next decision</strong> {action}</p>"
+    return (
+        f"<article class='card'><h2>{h(plan.title)}</h2>"
+        f"<p><small>{DELIVERY_STORY_LABELS[story.status]} · revision {story.revision}</small></p>"
+        f"<h3>What the owner gets</h3><p>{h(plan.outcome)}</p>"
+        f"{next_action}"
+        f"<h3>How to tell it works</h3><p>{h(plan.end_to_end_check)}</p>"
+        "<h3>Steps to build it</h3><ol>"
+        + "".join(f"<li>{checkpoint}</li>" for checkpoint in checkpoints)
+        + "</ol><h3>What still needs a decision</h3>"
+        + items(questions, "No open questions recorded.")
+        + "<details><summary>Behavior and technical scope</summary>"
+        + f"<p><strong>Who and why</strong> {h(plan.actor)} · {h(plan.benefit)}</p>"
+        + "<h4>Expected behavior</h4>"
+        + items([h(rule) for rule in plan.expected_behavior], "")
+        + f"<p><strong>Approach</strong> {h(plan.approach)}</p>"
+        + f"<p><strong>Source</strong> {h(plan.source)}</p>"
+        + f"<p><strong>Allowed paths</strong> {h(', '.join(plan.allowed_paths))}</p>"
+        + f"<p>Story ID <code>{story.id}</code></p></details></article>"
+    )
+
+
 def read_brief(project: Path, store: ProjectStore, query: dict[str, str]) -> str:
     """Return the Markdown linked from a proposal or checkpoint card."""
     if Path(store.get_summary().repository_root).resolve() != project:
         raise ProjectMismatchError("Database belongs to a different project.")
     identifier = UUID(query["id"])
-    if query.get("kind") == "proposal":
+    if query.get("kind") == "proposal-review":
+        detail = get_proposal_detail(store, identifier, int(query["revision"]))
+        review = detail.revision.review_brief
+        if review is not None:
+            blocks = [
+                f"# {detail.revision.title}",
+                f"Proposal {identifier} · revision {detail.requested_revision}\n\n"
+                f"Digest: `{detail.digest}`",
+            ]
+            for heading, bullets in review.sections():
+                blocks.append(f"## {heading}\n\n" + "\n".join(f"- {bullet}" for bullet in bullets))
+            return "\n\n".join(blocks) + "\n"
+    elif query.get("kind") == "proposal":
         revision = int(query["revision"])
         detail = get_proposal_detail(store, identifier, revision)
         path = proposal_brief_path(project, detail)
@@ -404,6 +584,8 @@ def read_brief(project: Path, store: ProjectStore, query: dict[str, str]) -> str
             return path.read_text(encoding="utf-8")
     elif query.get("kind") == "checkpoint":
         return render_checkpoint_brief_for(store, identifier)
+    elif query.get("kind") == "checkpoint-report":
+        return render_checkpoint_report_for(store, identifier)
     raise FileNotFoundError("Brief unavailable.")
 
 
@@ -447,6 +629,7 @@ li p,li ul{margin:.55em 0 .3em}li li{padding:.25em 0}code{overflow-wrap:anywhere
 .lane{border:1px solid var(--line);border-radius:12px;padding:.75rem;background:#f2f6f8}
 .lane h3{display:flex;align-items:center;justify-content:space-between;font-size:1rem}
 .card{background:#fff;border:1px solid var(--line);border-radius:9px;padding:.75em;margin-top:.6em}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .card h4{margin:.8em 0 .1em;font-size:.85rem}.card p,.card ul{margin:.55em 0 0}
 .edge{display:grid;grid-template-columns:1fr minmax(5rem,auto) 1fr;gap:.65em;align-items:center}
 .edge span{padding:.45em;background:#edf4f6;border-radius:6px;overflow-wrap:anywhere}
@@ -456,16 +639,57 @@ li p,li ul{margin:.55em 0 .3em}li li{padding:.25em 0}code{overflow-wrap:anywhere
 """
 
 
-def render(project: Path, store: ProjectStore, query: dict[str, str]) -> str:
+def markdown_delivery_view(project: Path) -> str:
+    delivery = read_markdown_delivery(project)
+    cards = []
+    for entry in delivery.stories:
+        rows = []
+        for checkpoint in entry.checkpoints:
+            result = (
+                "<details><summary>Recorded result</summary>"
+                f"<pre>{h(checkpoint.result)}</pre></details>"
+                if checkpoint.result
+                else ""
+            )
+            rows.append(
+                f"<strong>{h(checkpoint.title)}</strong> · {h(checkpoint.status)}"
+                f"<br><code>{h(checkpoint.path)}</code>{result}"
+            )
+        cards.append(
+            f"<article class='card'><h3>{h(entry.milestone)} · {h(entry.story.title)}</h3>"
+            f"<p>{h(entry.story.status)}</p><code>{h(entry.story.path)}</code>"
+            + items(rows, "No checkpoint files yet.")
+            + "</article>"
+        )
+    return (
+        "<section><h2>Delivery from project files</h2>"
+        + (
+            "<details><summary>Progress and next action</summary>"
+            f"<pre>{h(delivery.progress)}</pre></details>"
+            if delivery.progress
+            else ""
+        )
+        + "".join(cards)
+        + ("<p>No delivery stories found.</p>" if not cards else "")
+        + "</section>"
+    )
+
+
+def render(
+    project: Path, store: ProjectStore, query: dict[str, str], *, _legacy: bool = False
+) -> str:
     summary = store.get_summary()
     if Path(summary.repository_root).resolve() != project:
         raise ProjectMismatchError("Database belongs to a different project.")
     view = query.get("view", "pipeline")
-    if view not in TABS:
+    if view not in TABS and not (_legacy and view == "approvals"):
         view = "pipeline"
 
     live = query.get("live") == "1"
+    history = _legacy and view == "approvals" and query.get("history") == "1"
     query = {key: query[key] for key in ("draft", "story", "page", "live") if key in query}
+    if history:
+        query["history"] = "1"
     try:
         offset = (max(1, min(int(query.get("page", "1")), 1_000_000)) - 1) * PAGE_SIZE
     except ValueError:
@@ -474,37 +698,99 @@ def render(project: Path, store: ProjectStore, query: dict[str, str]) -> str:
     stories = EngineeringQueries(store).list_records(
         RecordKind.STORY, limit=PAGE_SIZE, offset=offset if view == "graph" else 0
     )
-    proposals = list_proposal_page(store, limit=PAGE_SIZE, offset=offset if view != "graph" else 0)
-    details = proposal_details(store, proposals)
+    if _legacy:
+        proposals = list_proposal_page(
+            store,
+            status=ProposalStatus.WITHDRAWN if history else None,
+            limit=PAGE_SIZE,
+            offset=offset if view != "graph" else 0,
+            exclude_withdrawn=True,
+            delivery_stories=view == "stories",
+        )
+        details = [] if view == "stories" else proposal_details(store, proposals)
+    else:
+        details = []
+        proposals = ProposalListPage(
+            proposals=[],
+            total=0,
+            limit=PAGE_SIZE,
+            offset=offset,
+            graph_revision=summary.graph_revision,
+        )
     tabs = [
         f'<a href="{url(view=key, live=query.get("live"))}" '
         f'aria-current="{"page" if key == view else "false"}">{h(name)}</a>'
         for key, name in TABS.items()
     ]
     query["view"] = view
-    if view == "pipeline":
-        content = (
-            "<section>"
-            + pipeline(project, store, summary, details, stories, query.get("live"))
-            + pagination(query, proposals, offset)
-            + "</section>"
-        )
+    if _legacy and view == "pipeline":
+        content = pipeline(project, store, summary, details, stories, query.get("live"))
+    elif view in ("pipeline", "delivery"):
+        content = markdown_delivery_view(project)
+    elif view == "stories":
+        if "story" in query:
+            story_id = UUID(query["story"])
+            from .application.native_delivery import NativeDeliveryError
+
+            try:
+                story = get_native_delivery_story(store, story_id)
+            except NativeDeliveryError:
+                if not _legacy:
+                    raise KeyError(story_id) from None
+                story = get_delivery_story(store, story_id)
+
+            back = url(view="stories", live=query.get("live"))
+            content = (
+                f'<section><p><a href="{back}">All stories</a></p>'
+                + delivery_story_card(store, story)
+                + "</section>"
+            )
+        else:
+            native_ids = (
+                tuple(entry.proposal_id for entry in proposals.proposals)
+                if _legacy
+                else list_native_delivery_story_ids(store, PAGE_SIZE + 1, offset)
+            )
+            load_story = get_delivery_story if _legacy else get_native_delivery_story
+            cards = [
+                delivery_story_summary(load_story(store, story_id), query.get("live"))
+                for story_id in native_ids[:PAGE_SIZE]
+            ]
+            content = (
+                "<section><h2>Stories</h2>"
+                "<p>Open one story to see what the owner gets, how to test it, "
+                "and the checkpoints that build it.</p>"
+                + ("".join(cards) if cards else "<p>No delivery stories saved yet.</p>")
+                + (
+                    f'<a href="{url(**(query | {"page": offset // PAGE_SIZE + 2}))}">Next page</a>'
+                    if len(native_ids) > PAGE_SIZE
+                    else ""
+                )
+                + "</section>"
+            )
     elif view == "approvals":
+        switch = url(view="approvals", live=query.get("live"), history=None if history else "1")
+        switch_label = "Back to proposals" if history else "View withdrawn proposals"
+        heading = "Withdrawn proposals" if history else "Proposals and owner approvals"
         content = (
-            "<section><h2>Proposals and owner approvals</h2>"
+            f'<section><h2>{heading}</h2><p><a href="{switch}">{switch_label}</a></p>'
             + "".join(proposal_card(project, detail, query.get("live")) for detail in details)
             + ("<p>No saved proposals yet.</p>" if not details else "")
             + pagination(query, proposals, offset)
             + "</section>"
         )
     else:
-        if "draft" in query and not any(str(p.proposal_id) == query["draft"] for p in details):
+        if (
+            _legacy
+            and "draft" in query
+            and not any(str(p.proposal_id) == query["draft"] for p in details)
+        ):
             try:
                 details.append(get_proposal_detail(store, UUID(query["draft"])))
             except (ValueError, ProposalStoreError):
                 pass
         approved_graph = story_graph(store, stories, query) + pagination(query, stories, offset)
-        proposed_graph = draft_graph(details, query)
+        proposed_graph = draft_graph(details, query) if _legacy else ""
         content = (
             "<section><h2>Story graph</h2>"
             + (
@@ -518,15 +804,30 @@ def render(project: Path, store: ProjectStore, query: dict[str, str]) -> str:
     refresh = '<meta http-equiv="refresh" content="20">' if live else ""
     toggle = url(**(query | {"live": "" if live else "1"}))
     toggle_label = "Pause auto-refresh" if live else "Auto-refresh every 20s"
+    count_label = {
+        "stories": "Delivery stories",
+    }.get(view, "Withdrawn proposals" if history else "Active and approved proposals")
     checked = datetime.now().astimezone().strftime("%H:%M:%S %Z")
+    technical_status = (
+        "Local · read-only"
+        if view == "stories"
+        else f"Local · read-only · Ody schema {summary.schema_version} "
+        f"· graph revision {summary.graph_revision}"
+    )
+    counts = (
+        f"Stories {proposals.total}"
+        if view == "stories"
+        else f"Approved stories {stories.total} · {count_label} {proposals.total}"
+    )
+    if not _legacy:
+        counts = f"Approved graph stories {stories.total}"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ODy Engineering Board</title>{refresh}<style>{STYLE}</style></head>
 <body><main><header><h1>{h(summary.project)} Engineering Board</h1>
-<p>Local · read-only · Ody schema {summary.schema_version}
-· graph revision {summary.graph_revision}</p>
-<p>Approved stories {stories.total} · Saved proposals {proposals.total} · Read at {h(checked)}</p>
+<p>{h(technical_status)}</p>
+<p>{h(counts)} · Read at {h(checked)}</p>
 <div class="actions">
 <a href="{url(**query)}">Refresh now</a><a href="{toggle}">{toggle_label}</a></div>
 </header><nav aria-label="Board views">{"".join(tabs)}</nav>{content}</main></body></html>"""
@@ -550,6 +851,11 @@ def make_handler(project: Path, store: ProjectStore) -> type[BaseHTTPRequestHand
                     for key, values in parse_qs(request.query, max_num_fields=12).items()
                 }
                 if request.path == "/brief":
+                    if query.get("kind") == "proposal":
+                        self.send_error(
+                            404, "Proposal briefs are available only in archived state."
+                        )
+                        return
                     content_type = "text/plain; charset=utf-8"
                     body = read_brief(project, store, query).encode("utf-8")
                 else:

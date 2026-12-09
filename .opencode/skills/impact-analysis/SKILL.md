@@ -21,7 +21,7 @@ Use this skill when:
 
 - A requirement, behavior, story or decision may change.
 - A new capability may overlap existing knowledge.
-- A proposal needs an explicit impact assessment.
+- A draft story or checkpoint plan needs an explicit impact assessment.
 - The owner asks what else a change could affect.
 - Implementation revealed a conflict with recorded knowledge.
 
@@ -99,7 +99,7 @@ Look for:
 - Behavior that mentions the affected record.
 - Tests that encode the current expectation.
 - Configuration or contracts that depend on the behavior.
-- Related proposals that are still drafts.
+- Related delivery stories that are still drafts.
 - Historical revisions that explain the current shape.
 
 Do not treat an empty engineering graph as proof that no
@@ -131,7 +131,7 @@ For each material item, explain:
 
 Record the graph revision used for the analysis.
 
-A proposal based on an older graph may be stale. Do not
+A story or plan based on an older graph may be stale. Do not
 silently rebase it.
 
 If the graph changed:
@@ -160,7 +160,7 @@ implementation requirement.
 
 Impact analysis is read-only.
 
-Do not draft, revise, validate, approve or apply a
-proposal as part of this skill.
+Do not draft, revise, approve or apply a delivery story
+or checkpoint as part of this skill.
 
 Do not modify engineering knowledge or source code.

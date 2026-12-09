@@ -1,13 +1,14 @@
-# Ody tool inventory: 42 tools
+# Ody tool inventory: 37 tools
 
 Ody exposes a fixed surface of MCP tools over local stdio; this document lists each one with its purpose, whether it reads or writes, the operating profiles that expose it, and its principal failure.
 
 A profile name below is the profile that actually exposes the tool. Reader tools appear in every profile. Drafter-only additions appear in drafter and full, implementer-only additions in implementer and full, and reviewer-only additions in reviewer and full.
 
-## Knowledge and impact (12)
+## Knowledge and impact (13)
 
 - `get_project_summary` — Retrieve persistent project identity, schema version, current graph revision and capability flags. It reads and never writes, and it is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is PROJECT_NOT_FOUND when the database has not been initialized, or SCHEMA_METADATA_INVALID when the project identity or graph metadata is unreadable.
 
+- `get_markdown_delivery` — Read project delivery progress, stories and checkpoint results from Markdown, optionally filtered by milestone. Available in all profiles.
 - `get_engineering_handoff` — Recover the engineering context a fresh session needs in one read-only call: project identity, bounded approved context, the selected contract with freshness and validation, the active checkpoint, the candidate, derived verification, reviews, blockers and available actions. It reads and never writes, and it is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is SCHEMA_UPGRADE_REQUIRED below schema 17 or PROJECT_NOT_FOUND when project identity or graph metadata is missing; when no contract is authorized it returns an honest bundle rather than raising.
 
 - `get_record` — Retrieve one engineering record by stable identity, optionally at an exact revision or as of a graph revision. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is RECORD_NOT_FOUND for an unknown record, or INVALID_ARGUMENT when both a revision and a graph revision are supplied.
@@ -18,7 +19,7 @@ A profile name below is the profile that actually exposes the tool. Reader tools
 
 - `get_record_history` — Retrieve all recorded revisions of one engineering record in ascending revision order. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is RECORD_NOT_FOUND for an unknown record.
 
-- `get_record_provenance` — Trace an exact record revision back to the applied proposal and approval that produced it, when one exists. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is RECORD_NOT_FOUND for an unknown record, or PROPOSAL_INTEGRITY_ERROR when stored approval or revision data does not match the record's origin.
+- `get_record_provenance` — Trace an exact record revision back to the native story revision and approval that produced it, or to a legacy applied proposal when one exists. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is RECORD_NOT_FOUND for an unknown record, or PROPOSAL_INTEGRITY_ERROR when stored approval or revision data does not match the record's origin.
 
 - `get_relationships` — Retrieve incoming and outgoing relationships, currently active or as they existed at a graph revision. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is RECORD_NOT_FOUND for an unknown record; an empty result does not prove that no relationship exists.
 
@@ -30,23 +31,13 @@ A profile name below is the profile that actually exposes the tool. Reader tools
 
 - `get_traceability_report` — Report project-wide structural graph errors separately from advisory traceability gaps in one read-only snapshot. It reads only and is exposed by reader, drafter, implementer, reviewer and full. It fails rather than returning a partial or clean report when the graph revision metadata is missing, and an empty report does not prove completeness.
 
-## Proposals (8)
+## Story delivery (2)
 
-- `draft_change` — Record revision 1 of a draft change proposal describing intended operations, open questions and optional provenance, without applying anything. It writes a proposal record but leaves engineering knowledge and the graph revision unchanged, and it is exposed by drafter and full. Its principal failure is PROPOSAL_STALE when the expected graph revision no longer matches, REQUEST_CONFLICT when a request id is reused, or INVALID_ARGUMENT for invalid operations.
-
-- `revise_proposal` — Append a new immutable revision to an existing draft proposal. It writes a revision but leaves engineering knowledge and the graph revision unchanged, and it is exposed by drafter and full. Its principal failure is PROPOSAL_NOT_DRAFT when the proposal is no longer a draft, PROPOSAL_STALE when the graph has moved, or REVISION_CONFLICT when the proposal revision changed concurrently.
-
-- `get_proposal` — Retrieve one proposal revision with its digest, base graph revision, current flag and any recorded approval. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is PROPOSAL_NOT_FOUND for an unknown proposal, and a draft it returns is not agreed engineering knowledge.
-
-- `list_proposals` — Browse change proposals, optionally filtered by status and paginated deterministically. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is INVALID_ARGUMENT when the limit is outside 1 to 100 or the offset is negative.
-
-- `get_proposal_history` — Retrieve the revision history of a proposal in ascending revision order with the current flag. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is PROPOSAL_NOT_FOUND for an unknown proposal.
-
-- `compare_proposal_revisions` — Compare two saved revisions of one proposal by metadata, operation targets and open question identifiers. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is PROPOSAL_NOT_FOUND for an unknown proposal, or INVALID_ARGUMENT when a requested revision is below 1.
-
-- `validate_proposal` — Validate one exact proposal revision against the current graph without modifying anything, reporting structural, stale and integrity issues, blocking questions and approval eligibility. This is a write-side validation: it runs inside a BEGIN IMMEDIATE transaction that is always rolled back, so it is exposed by drafter and full and is absent from reader. Its principal failure is PROPOSAL_NOT_FOUND for an unknown proposal or PROPOSAL_STALE when the revision no longer applies, while ineligibility and the first failing operation are reported in the result rather than raised one by one.
-
-- `withdraw_proposal` — Abandon a draft proposal, recording who withdrew it, when and an optional reason, without withdrawing engineering knowledge. It writes the proposal lifecycle state only and is exposed by drafter and full. Its principal failure is INVALID_ARGUMENT when the attributor or reason is blank, or PROPOSAL_NOT_DRAFT when the proposal is already applied or no longer a draft.
+- `save_delivery_story` — Save a draft story with scope, an end-to-end check,
+  and ordered checkpoint outlines. Pass the story ID and expected revision to
+  update that draft. Exposed by drafter and full. Approval is owner CLI only.
+- `get_delivery_story` — Read a story and the recorded status, scope, and
+  criteria for its checkpoints. Exposed by all profiles.
 
 ## Implementation evidence (2)
 
@@ -60,7 +51,7 @@ A profile name below is the profile that actually exposes the tool. Reader tools
 
 - `get_implementation_contract_history` — List every revision of an implementation contract in order with state, digest, attribution and current flag. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is SCHEMA_UPGRADE_REQUIRED below schema 12, or CONTRACT_STALE when the contract does not exist.
 
-- `list_implementation_contracts` — List the contract documents saved for an applied proposal, regardless of revision state. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is SCHEMA_UPGRADE_REQUIRED below schema 7; an empty list does not mean the proposal has no history.
+- `list_implementation_contracts` — List the contract documents saved for a native story approval (or a legacy applied proposal), regardless of revision state. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is SCHEMA_UPGRADE_REQUIRED below schema 7; an empty list does not mean the story has no history.
 
 - `validate_implementation_contract` — Validate one contract revision without modifying anything, checking existence, decoding, state, approval lineage, scoped revisions, behavior presence, constraining decisions, criterion membership and scope completeness. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is CONTRACT_STALE when the revision is missing or unusable, while blockers make the result ineligible rather than raising, and eligible means no known blocker rather than verified safety.
 
@@ -103,3 +94,19 @@ A profile name below is the profile that actually exposes the tool. Reader tools
 - `get_implementation_checkpoint` — Read one checkpoint with its ordered, append-only events. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is INVALID_ARGUMENT when the checkpoint does not exist.
 
 - `list_implementation_checkpoints` — List checkpoints for a contract, optionally filtered by status. It reads only and is exposed by reader, drafter, implementer, reviewer and full. Its principal failure is INVALID_ARGUMENT for an unknown contract or an unrecognized status filter; an empty list does not prove no work started.
+
+### Markdown delivery pilot
+
+The board’s **Delivery files** tab and `get_markdown_delivery` read the same
+project Markdown. Start with `delivery/PROGRESS.md`, then store each story in
+`delivery/<milestone>/<story>/STORY.md` and its numbered checkpoint files beside
+it. Each story and checkpoint starts with a title and a bold **Status** line.
+The handoff includes the saved **Result** section when present.
+
+For a trial, point the board and MCP server at a disposable Ody state initialized
+for the consumer checkout. Use the reader profile for handoff. The
+`.opencode/commands/ody/resume.md` command provides an opt-in OpenCode entry
+point. It can coexist with the consumer project’s `/delivery/` commands.
+Markdown statuses are displayed as recorded in the files. Native story
+approval, checkpoint approval, implementation and acceptance remain separate
+owner decisions.

@@ -16,6 +16,16 @@ from .application.acceptance import (
 from .application.acceptance import (
     acceptance_readiness as read_acceptance_readiness,
 )
+from .application.delivery_stories import (
+    get_delivery_story as read_delivery_story,
+)
+from .application.delivery_stories import (
+    get_native_delivery_story,
+    list_native_delivery_story_ids,
+)
+from .application.delivery_stories import (
+    save_delivery_story as write_delivery_story,
+)
 from .application.engineering_handoff import (
     EngineeringHandoff,
 )
@@ -81,6 +91,12 @@ from .application.implementation_reviews import (
 from .application.implementation_reviews import (
     update_review_finding as update_finding,
 )
+from .application.markdown_delivery import MarkdownDelivery, read_markdown_delivery
+from .application.native_delivery import (
+    NativeDeliveryError,
+    NativeStoryPlan,
+    save_native_story,
+)
 from .application.proposal_drafting import (
     draft_proposal,
 )
@@ -136,6 +152,7 @@ from .domain.checkpoints import (
     ImplementationCheckpointDetail,
     ImplementationPlan,
 )
+from .domain.delivery import DeliveryStoryPlan
 from .domain.evidence import (
     EvidencePage,
     ImplementationEvidence,
@@ -153,6 +170,7 @@ from .domain.proposals import (
     ChangeProposal,
     OpenQuestion,
     ProposalProvenance,
+    ProposalReviewBrief,
     ProposalStatus,
 )
 from .domain.relationships import StoredRelationship
@@ -186,6 +204,7 @@ class _ProposalInput(BaseModel):
     operations: tuple[ChangeOperation, ...] = Field(min_length=1)
     open_questions: tuple[OpenQuestion, ...] = ()
     provenance: ProposalProvenance | None = None
+    review_brief: ProposalReviewBrief | None = None
 
 
 def _proposal_input(
@@ -194,15 +213,17 @@ def _proposal_input(
     open_questions: tuple[OpenQuestion, ...],
     operations_file: str | None,
     provenance: ProposalProvenance | None,
+    review_brief: ProposalReviewBrief | None,
 ) -> _ProposalInput:
     if operations_file is None:
         return _ProposalInput(
-            operations=operations, open_questions=open_questions, provenance=provenance
+            operations=operations,
+            open_questions=open_questions,
+            provenance=provenance,
+            review_brief=review_brief,
         )
-    if operations or open_questions or provenance is not None:
-        raise ValueError(
-            "Use either operations_file or inline operations, open_questions and provenance."
-        )
+    if operations or open_questions or provenance is not None or review_brief is not None:
+        raise ValueError("Use operations_file or pass the proposal content inline.")
 
     relative_path = Path(operations_file)
     staging_directory = Path(".ody/proposals")
@@ -235,7 +256,7 @@ def _translates_public_failures(tool: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
-def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
+def build_server(store: ProjectStore, profile: str = "full", *, _legacy: bool = False) -> MCPServer:
     if profile not in profiles.PROFILE_NAMES:
         raise profiles.UnknownProfileError(
             f"Unknown profile '{profile}'. Choose one of: {', '.join(profiles.PROFILE_NAMES)}."
@@ -251,7 +272,7 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
             f"Profile '{profile}' requires a read-write store; the supplied store is read-only."
         )
 
-    exposed_tool_names = set(profiles.tools_for_profile(profile))
+    exposed_tool_names = set(profiles.tools_for_profile(profile, _legacy=_legacy))
 
     server = MCPServer("ody", version=application_version())
 
@@ -306,6 +327,11 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
         omitted. Nothing is written.
         """
         return read_engineering_handoff(store, contract_id)
+
+    @_register_tool()
+    def get_markdown_delivery(milestone: str | None = None) -> MarkdownDelivery:
+        """Read saved milestones, stories, checkpoint status and results from delivery Markdown."""
+        return read_markdown_delivery(Path(store.get_summary().repository_root), milestone)
 
     @_register_tool()
     def get_record(
@@ -919,6 +945,67 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
         return read_implementation_checkpoints(store, contract_id, status)
 
     @_register_tool()
+    def save_delivery_story(
+        plan: NativeStoryPlan,
+        expected_graph_revision: int,
+        story_id: UUID | None = None,
+        expected_revision: Annotated[int, Field(ge=1)] | None = None,
+        open_questions: tuple[OpenQuestion, ...] = (),
+        native: bool | None = None,
+    ) -> dict[str, Any]:
+        """Save a draft story and ordered checkpoints.
+
+        With native=true, write a direct, versioned story draft and its graph
+        links without creating a proposal. Confirm its graph approval through
+        approve-story. It authorizes planning each checkpoint within the
+        approved story.
+        """
+        if native is False and not _legacy:
+            raise NativeDeliveryError("Only native stories are available through this server.")
+        if native is True or not _legacy:
+            if open_questions:
+                raise NativeDeliveryError(
+                    "Resolve open questions before saving a native story for approval."
+                )
+            return save_native_story(
+                store,
+                plan,
+                expected_graph_revision=expected_graph_revision,
+                story_id=story_id,
+                expected_revision=expected_revision,
+            ).model_dump(mode="json")
+        if plan.requirement_ids or plan.decision_ids or plan.new_requirements:
+            raise NativeDeliveryError("Graph links require a native delivery story.")
+        return write_delivery_story(
+            store,
+            DeliveryStoryPlan.model_validate(
+                plan.model_dump(exclude={"requirement_ids", "decision_ids", "new_requirements"})
+            ),
+            expected_graph_revision,
+            story_id=story_id,
+            expected_revision=expected_revision,
+            open_questions=open_questions,
+        ).model_dump(mode="json")
+
+    @_register_tool()
+    def get_delivery_story(
+        story_id: UUID | None = None, native: bool | None = None
+    ) -> dict[str, Any]:
+        """Read an existing delivery story or its native graph approval."""
+        if native is False and not _legacy:
+            raise NativeDeliveryError("Only native stories are available through this server.")
+        if native is True or not _legacy:
+            if story_id is None:
+                ids = list_native_delivery_story_ids(store, 1, 0)
+                if not ids:
+                    return {"status": "no_story", "next": "Start from the current requirement."}
+                story_id = ids[0]
+            return get_native_delivery_story(store, story_id).model_dump(mode="json")
+        if story_id is None:
+            raise NativeDeliveryError("Give the archived story ID.")
+        return read_delivery_story(store, story_id).model_dump(mode="json")
+
+    @_register_tool()
     def draft_change(
         title: str,
         summary: str,
@@ -928,6 +1015,7 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
         open_questions: tuple[OpenQuestion, ...] = (),
         operations_file: str | None = None,
         provenance: ProposalProvenance | None = None,
+        review_brief: ProposalReviewBrief | None = None,
         request_id: UUID | None = None,
     ) -> ProposalDraftResult:
         """
@@ -943,10 +1031,11 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
 
         Pass operations, open_questions and optional provenance inline or
         together in a project-relative .ody/proposals/*.json operations_file.
+        Submit the five sections in review_brief inline or inside operations_file.
         Supply request_id to make retries replay the original draft.
         """
         proposal_input = _proposal_input(
-            store, operations, open_questions, operations_file, provenance
+            store, operations, open_questions, operations_file, provenance, review_brief
         )
         revision = draft_proposal(
             store,
@@ -957,6 +1046,7 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
             open_questions=proposal_input.open_questions,
             expected_graph_revision=expected_graph_revision,
             provenance=proposal_input.provenance,
+            review_brief=proposal_input.review_brief,
             request_id=request_id,
         )
 
@@ -974,6 +1064,7 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
         open_questions: tuple[OpenQuestion, ...] = (),
         operations_file: str | None = None,
         provenance: ProposalProvenance | None = None,
+        review_brief: ProposalReviewBrief | None = None,
         request_id: UUID | None = None,
     ) -> ProposalDraftResult:
         """
@@ -990,10 +1081,11 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
         Pass the complete operations and open_questions inline or in a
         project-relative .ody/proposals/*.json operations_file. Omit
         provenance to carry it forward, or include its replacement there.
+        Submit a fresh review_brief for the new revision.
         Supply request_id to make retries replay the original revision.
         """
         proposal_input = _proposal_input(
-            store, operations, open_questions, operations_file, provenance
+            store, operations, open_questions, operations_file, provenance, review_brief
         )
         revision = revise_draft(
             store,
@@ -1006,6 +1098,7 @@ def build_server(store: ProjectStore, profile: str = "full") -> MCPServer:
             operations=proposal_input.operations,
             open_questions=proposal_input.open_questions,
             provenance=proposal_input.provenance,
+            review_brief=proposal_input.review_brief,
             request_id=request_id,
         )
 

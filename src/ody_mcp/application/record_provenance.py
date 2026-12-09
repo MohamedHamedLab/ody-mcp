@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -11,6 +12,7 @@ from ..domain.proposals import (
     ReviseRecord,
 )
 from ..knowledge_store import load_record
+from ..migrations import get_schema_version
 from ..proposal_store import (
     ProposalIntegrityError,
     get_approval,
@@ -18,6 +20,7 @@ from ..proposal_store import (
     proposal_digest,
 )
 from ..store import ProjectStore
+from .native_delivery import load_native_story
 
 
 class AppliedProposalOrigin(BaseModel):
@@ -27,9 +30,18 @@ class AppliedProposalOrigin(BaseModel):
     approval: Approval
 
 
+class NativeStoryOrigin(BaseModel):
+    story_id: UUID
+    story_revision: int
+    story_digest: str
+    source: str
+    approved_by: str
+    approved_at: datetime
+
+
 class RecordProvenance(BaseModel):
     record: KnowledgeRecord
-    origin: AppliedProposalOrigin | None = None
+    origin: AppliedProposalOrigin | NativeStoryOrigin | None = None
 
 
 def get_record_provenance(
@@ -38,6 +50,27 @@ def get_record_provenance(
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN")
         record = load_record(connection, record_id, revision)
+        if get_schema_version(connection) >= 22:
+            native = connection.execute(
+                """SELECT story_id FROM native_delivery_story_graph_records
+                   WHERE record_id = ? AND record_revision = ?""",
+                (str(record.id), record.revision),
+            ).fetchone()
+            if native is not None:
+                story = load_native_story(connection, UUID(native["story_id"]))
+                if story.approved_by is None or story.approved_at is None:
+                    raise ProposalIntegrityError("The story record has no matching owner approval.")
+                return RecordProvenance(
+                    record=record,
+                    origin=NativeStoryOrigin(
+                        story_id=story.id,
+                        story_revision=story.revision,
+                        story_digest=story.digest,
+                        source=story.plan.source,
+                        approved_by=story.approved_by,
+                        approved_at=story.approved_at,
+                    ),
+                )
         matches = connection.execute(
             """
             SELECT

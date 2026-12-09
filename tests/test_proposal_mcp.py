@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 import pytest
 from mcp import Client
 
+from ody_mcp import board
 from ody_mcp.application.proposal_approval import approve_proposal, preview_proposal
 from ody_mcp.application.proposal_queries import (
     ProposalDetail,
@@ -15,10 +16,11 @@ from ody_mcp.cli import _render_preview
 from ody_mcp.domain.knowledge import Requirement, RequirementKind
 from ody_mcp.knowledge_store import KnowledgeStore
 from ody_mcp.proposal_store import ProposalStore, proposal_digest
-from ody_mcp.server import build_server
+from ody_mcp.server import build_server as runtime_server
 from ody_mcp.store import ProjectStore
 
 EXPECTED_TOOLS = {
+    "get_markdown_delivery",
     "get_project_summary",
     "get_engineering_handoff",
     "get_record",
@@ -54,6 +56,8 @@ EXPECTED_TOOLS = {
     "get_implementation_checkpoint",
     "list_implementation_checkpoints",
     "draft_change",
+    "save_delivery_story",
+    "get_delivery_story",
     "revise_proposal",
     "get_proposal",
     "list_proposals",
@@ -230,7 +234,7 @@ async def test_all_tools_are_discovered(store):
         names = {tool.name for tool in tools.tools}
 
         assert names == EXPECTED_TOOLS
-        assert len(tools.tools) == 42
+        assert len(tools.tools) == 45
 
         summary = await client.call_tool("get_project_summary", {})
         records = await client.call_tool("list_records", {})
@@ -420,13 +424,23 @@ async def test_draft_and_revise_from_proposal_files(store, project_root):
         "question": "Record a follow-up?",
         "blocking": False,
     }
+    first_brief = {
+        "goal_and_decision": ["Review the initial scope <owner>."],
+        "business_rules_and_behavior": ["Proposed: Owners can resume a saved answer."],
+        "specification_and_design": ["Open: Select where answers are stored."],
+        "implementation_plan": ["First checkpoint: Save one answer."],
+        "validation_and_owner_review": ["Verify the saved answer survives a reload."],
+    }
+    second_brief = first_brief | {"goal_and_decision": ["Review the revised scope."]}
     v1_file = proposal_file(
-        project_root, "v1.json", {"operations": [first], "open_questions": [question]}
+        project_root,
+        "v1.json",
+        {"operations": [first], "open_questions": [question], "review_brief": first_brief},
     )
     v2_file = proposal_file(
         project_root,
         "v2.json",
-        {"operations": [first, second], "open_questions": [question]},
+        {"operations": [first, second], "open_questions": [question], "review_brief": second_brief},
     )
     before = engineering_state(store)
 
@@ -451,7 +465,27 @@ async def test_draft_and_revise_from_proposal_files(store, project_root):
         second["record"]["id"],
     ]
     assert payload["open_questions"] == [question]
+    assert payload["review_brief"] == second_brief
     assert validation.structured_content["eligible_for_approval"]
+
+    reader = ProjectStore(store.database_path, read_only=True)
+    page = board.render(project_root, reader, {"view": "approvals"}, _legacy=True)
+    assert "Review the initial scope" not in page
+    assert page.index("Review the revised scope.") < page.index("Saved engineering records")
+    assert "Open review brief as Markdown" in page
+    for revision, result, brief in ((1, created, first_brief), (2, revised, second_brief)):
+        document = board.read_brief(
+            project_root,
+            reader,
+            {"kind": "proposal-review", "id": proposal_id, "revision": str(revision)},
+        )
+        assert result.structured_content["digest"] in document
+        assert f"revision {revision}" in document
+        assert document.count("## ") == 5
+        for bullets in brief.values():
+            assert bullets[0] in document
+    comparison = compare_proposal_revisions(store, UUID(proposal_id), 1, 2)
+    assert "review_brief" in comparison.metadata
     assert engineering_state(store) == before
 
 
@@ -464,6 +498,11 @@ async def test_proposal_files_reject_outside_paths_and_invalid_payloads(
     good_file = proposal_file(project_root, "good.json", {"operations": [operation]})
     invalid_file = proposal_file(
         project_root, "invalid.json", {"operations": [{"operation": "bad"}]}
+    )
+    incomplete_brief = proposal_file(
+        project_root,
+        "missing-sections.json",
+        {"operations": [operation], "review_brief": {"goal_and_decision": ["Review the scope."]}},
     )
     outside = tmp_path / "outside.json"
     outside.write_text(json.dumps({"operations": [operation]}), encoding="utf-8")
@@ -478,6 +517,7 @@ async def test_proposal_files_reject_outside_paths_and_invalid_payloads(
             ".ody/proposals/outside.json",
             ".ody/proposals/malformed.json",
             invalid_file,
+            incomplete_brief,
         ):
             result = await draft(client, [], operations_file=path)
             assert result.is_error, path
@@ -965,3 +1005,7 @@ async def test_mcp_draft_revise_validate_approve_integration(store):
     assert retrieved.structured_content["approval"]["approved_by"] == ("Review Lead")
     assert record.structured_content["result"]["id"] == str(record_id)
     assert store.get_summary().graph_revision == 1
+
+
+def build_server(*args, **kwargs):
+    return runtime_server(*args, _legacy=True, **kwargs)
