@@ -18,6 +18,9 @@ with solution design and implementation.
 It must not prematurely commit the product to a
 particular technical implementation.
 
+Agreed requirements are formalized into durable records through
+story-delivery; this skill produces the understanding, not the record.
+
 ## When to Use
 
 Use this skill when:
@@ -41,7 +44,7 @@ outcome and the relevant product context.
 Investigate existing requirements and decisions
 when available.
 
-Distinguish agreed requirements from proposals,
+Distinguish agreed requirements from drafts,
 assumptions and implemented behavior.
 
 Explain why the capability matters before defining

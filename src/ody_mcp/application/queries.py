@@ -17,8 +17,8 @@ from ..domain.relationships import (
 )
 from ..knowledge_store import (
     KnowledgeStore,
-    RecordNotFoundError,
-    record_adapter,
+    decode_record,
+    load_record,
 )
 from ..relationship_store import RelationshipStore
 from ..store import ProjectStore
@@ -60,10 +60,13 @@ class EngineeringQueries:
         self,
         record_id: UUID,
         revision: int | None = None,
+        *,
+        at_graph_revision: int | None = None,
     ) -> KnowledgeRecord:
         return self.knowledge.get_record(
             record_id,
             revision,
+            at_graph_revision=at_graph_revision,
         )
 
     def get_record_history(
@@ -131,6 +134,14 @@ class EngineeringQueries:
         limit: int = 20,
         offset: int = 0,
     ) -> RecordPage:
+        """Search current record content with Unicode semantics.
+
+        Matching is a case-insensitive substring test over NFC-normalised
+        text: both stored text and the query are NFC-normalised and
+        casefolded before ``instr``. There is no tokenisation, stemming,
+        ranking or diacritic stripping, and composed (NFC) and decomposed
+        (NFD) spellings of the same text match each other.
+        """
         query = query.strip()
 
         if not query:
@@ -179,8 +190,8 @@ class EngineeringQueries:
                     FROM json_tree(revision.payload) AS content
                     WHERE content.type = 'text'
                       AND instr(
-                          lower(content.atom),
-                          lower(?)
+                          ody_casefold(content.atom),
+                          ody_casefold(?)
                       ) > 0
                 )
             """
@@ -198,7 +209,7 @@ class EngineeringQueries:
             ).fetchone()[0]
 
             rows = connection.execute(
-                "SELECT revision.payload "
+                "SELECT revision.payload, revision.record_id, revision.revision, record.kind "
                 + base_query
                 + """
                     ORDER BY record.created_at, record.id
@@ -208,33 +219,20 @@ class EngineeringQueries:
             ).fetchall()
 
             return RecordPage(
-                records=[record_adapter.validate_json(row["payload"]) for row in rows],
+                records=[
+                    decode_record(
+                        row["payload"],
+                        record_id=UUID(row["record_id"]),
+                        revision=row["revision"],
+                        kind=row["kind"],
+                    )
+                    for row in rows
+                ],
                 total=total,
                 limit=limit,
                 offset=offset,
                 graph_revision=graph_revision,
             )
-
-    @staticmethod
-    def _get_record(
-        connection: sqlite3.Connection,
-        record_id: UUID,
-    ) -> KnowledgeRecord:
-        row = connection.execute(
-            """
-            SELECT payload
-            FROM engineering_record_revisions
-            WHERE record_id = ?
-            ORDER BY revision DESC
-            LIMIT 1
-            """,
-            (str(record_id),),
-        ).fetchone()
-
-        if row is None:
-            raise RecordNotFoundError(f"Engineering record not found: {record_id}")
-
-        return record_adapter.validate_json(row["payload"])
 
     @staticmethod
     def _get_connected_relationships(
@@ -279,96 +277,100 @@ class EngineeringQueries:
         with self.project_store.connect() as connection:
             connection.execute("BEGIN")
 
-            graph_revision = self._graph_revision(connection)
+            return self.load_story(connection, story_id)
 
-            story = self._get_record(
+    @classmethod
+    def load_story(cls, connection: sqlite3.Connection, story_id: UUID) -> StoryContext:
+        graph_revision = cls._graph_revision(connection)
+
+        story = load_record(
+            connection,
+            story_id,
+        )
+
+        if not isinstance(story, UserStory):
+            raise QueryError(f"Record {story_id} is not a user story.")
+
+        requirements: dict[UUID, Requirement] = {}
+        behaviors: dict[UUID, Behavior] = {}
+        decisions: dict[UUID, Decision] = {}
+        relationships: dict[UUID, StoredRelationship] = {}
+
+        story_relationships = cls._get_connected_relationships(
+            connection,
+            story_id,
+        )
+
+        for relationship in story_relationships:
+            relationships[relationship.id] = relationship
+
+            if (
+                relationship.kind == RelationshipKind.BELONGS_TO
+                and relationship.target.id == story_id
+            ):
+                record = load_record(
+                    connection,
+                    relationship.source.id,
+                )
+
+                if isinstance(record, Behavior):
+                    behaviors[record.id] = record
+
+        context_ids = [story_id, *behaviors]
+
+        for record_id in context_ids:
+            connected = cls._get_connected_relationships(
                 connection,
-                story_id,
+                record_id,
             )
 
-            if not isinstance(story, UserStory):
-                raise QueryError(f"Record {story_id} is not a user story.")
-
-            requirements: dict[UUID, Requirement] = {}
-            behaviors: dict[UUID, Behavior] = {}
-            decisions: dict[UUID, Decision] = {}
-            relationships: dict[UUID, StoredRelationship] = {}
-
-            story_relationships = self._get_connected_relationships(
-                connection,
-                story_id,
-            )
-
-            for relationship in story_relationships:
+            for relationship in connected:
                 relationships[relationship.id] = relationship
 
                 if (
-                    relationship.kind == RelationshipKind.BELONGS_TO
-                    and relationship.target.id == story_id
+                    relationship.kind == RelationshipKind.SATISFIES
+                    and relationship.source.id == record_id
                 ):
-                    record = self._get_record(
+                    record = load_record(
+                        connection,
+                        relationship.target.id,
+                    )
+
+                    if isinstance(record, Requirement):
+                        requirements[record.id] = record
+
+        decision_targets = [
+            story_id,
+            *behaviors,
+            *requirements,
+        ]
+
+        for record_id in decision_targets:
+            connected = cls._get_connected_relationships(
+                connection,
+                record_id,
+            )
+
+            for relationship in connected:
+                if (
+                    relationship.kind == RelationshipKind.CONSTRAINS
+                    and relationship.target.id == record_id
+                ):
+                    relationships[relationship.id] = relationship
+
+                    record = load_record(
                         connection,
                         relationship.source.id,
                     )
 
-                    if isinstance(record, Behavior):
-                        behaviors[record.id] = record
+                    if isinstance(record, Decision):
+                        decisions[record.id] = record
 
-            context_ids = [story_id, *behaviors]
-
-            for record_id in context_ids:
-                connected = self._get_connected_relationships(
-                    connection,
-                    record_id,
-                )
-
-                for relationship in connected:
-                    relationships[relationship.id] = relationship
-
-                    if (
-                        relationship.kind == RelationshipKind.SATISFIES
-                        and relationship.source.id == record_id
-                    ):
-                        record = self._get_record(
-                            connection,
-                            relationship.target.id,
-                        )
-
-                        if isinstance(record, Requirement):
-                            requirements[record.id] = record
-
-            decision_targets = [
-                story_id,
-                *behaviors,
-                *requirements,
-            ]
-
-            for record_id in decision_targets:
-                connected = self._get_connected_relationships(
-                    connection,
-                    record_id,
-                )
-
-                for relationship in connected:
-                    if (
-                        relationship.kind == RelationshipKind.CONSTRAINS
-                        and relationship.target.id == record_id
-                    ):
-                        relationships[relationship.id] = relationship
-
-                        record = self._get_record(
-                            connection,
-                            relationship.source.id,
-                        )
-
-                        if isinstance(record, Decision):
-                            decisions[record.id] = record
-
-            return StoryContext(
-                story=story,
-                requirements=list(requirements.values()),
-                behaviors=list(behaviors.values()),
-                decisions=list(decisions.values()),
-                relationships=list(relationships.values()),
-                graph_revision=graph_revision,
-            )
+        return StoryContext(
+            story=story,
+            requirements=list(requirements.values()),
+            behaviors=list(behaviors.values()),
+            decisions=list(decisions.values()),
+            relationships=list(relationships.values()),
+            graph_revision=graph_revision,
+        )

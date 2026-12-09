@@ -7,11 +7,14 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    field_validator,
     model_validator,
 )
 
+from .delivery import DeliveryStoryPlan
 from .knowledge import KnowledgeRecord, NonEmptyText
 from .relationships import Relationship
+from .text import ensure_single_line
 
 
 class ProposalStatus(StrEnum):
@@ -78,9 +81,7 @@ class RetireRelationship(BaseModel):
         frozen=True,
     )
 
-    operation: Literal[OperationKind.RETIRE_RELATIONSHIP] = (
-        OperationKind.RETIRE_RELATIONSHIP
-    )
+    operation: Literal[OperationKind.RETIRE_RELATIONSHIP] = OperationKind.RETIRE_RELATIONSHIP
     relationship_id: UUID
 
 
@@ -101,6 +102,55 @@ class OpenQuestion(BaseModel):
     blocking: bool = True
 
 
+class ProposalProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    original_owner_intent: str | None = None
+    owner_decisions: tuple[NonEmptyText, ...] = ()
+    source_references: tuple[NonEmptyText, ...] = ()
+
+    @field_validator("original_owner_intent")
+    @classmethod
+    def validate_original_owner_intent(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("Original owner intent must contain text.")
+        return value
+
+
+PROPOSAL_REVIEW_SECTIONS = (
+    ("goal_and_decision", "Goal and decision for you"),
+    ("business_rules_and_behavior", "Business rules and expected behavior"),
+    ("specification_and_design", "Specification and solution design"),
+    ("implementation_plan", "Implementation plan"),
+    ("validation_and_owner_review", "Validation and owner review"),
+)
+
+ReviewBullets = Annotated[
+    tuple[Annotated[NonEmptyText, Field(max_length=280)], ...],
+    Field(min_length=1, max_length=6),
+]
+
+
+class ProposalReviewBrief(BaseModel):
+    """Plain-language bullets prepared for one exact proposal revision."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    goal_and_decision: ReviewBullets
+    business_rules_and_behavior: ReviewBullets
+    specification_and_design: ReviewBullets
+    implementation_plan: ReviewBullets
+    validation_and_owner_review: ReviewBullets
+
+    @field_validator(*(field for field, _ in PROPOSAL_REVIEW_SECTIONS))
+    @classmethod
+    def validate_bullets(cls, bullets: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(ensure_single_line(bullet, "review brief bullet") for bullet in bullets)
+
+    def sections(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        return tuple((heading, getattr(self, field)) for field, heading in PROPOSAL_REVIEW_SECTIONS)
+
+
 class ProposalRevision(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -116,6 +166,18 @@ class ProposalRevision(BaseModel):
     operations: tuple[ChangeOperation, ...] = Field(min_length=1)
     open_questions: tuple[OpenQuestion, ...] = ()
     created_at: datetime
+    # Omitting absent provenance preserves existing canonical payloads and digests.
+    provenance: ProposalProvenance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    review_brief: ProposalReviewBrief | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    delivery_story: DeliveryStoryPlan | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def has_blocking_questions(self) -> bool:
@@ -161,6 +223,9 @@ class ChangeProposal(BaseModel):
     status: ProposalStatus
     current_revision: int = Field(ge=1)
     created_at: datetime
+    withdrawn_at: datetime | None = None
+    withdrawn_by: NonEmptyText | None = None
+    withdrawn_reason: NonEmptyText | None = None
 
 
 class Approval(BaseModel):

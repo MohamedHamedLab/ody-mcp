@@ -142,9 +142,7 @@ def insert_relationship(
     ).fetchone()
 
     if duplicate is not None:
-        raise DuplicateRelationshipError(
-            "An equivalent active relationship already exists."
-        )
+        raise DuplicateRelationshipError("An equivalent active relationship already exists.")
 
     if _would_create_dependency_cycle(connection, relationship):
         raise DependencyCycleError("Relationship would introduce a dependency cycle.")
@@ -197,9 +195,7 @@ def retire_relationship(
         raise RelationshipNotFoundError(f"Relationship not found: {relationship_id}")
 
     if existing["retired_at_revision"] is not None:
-        raise RelationshipNotActiveError(
-            f"Relationship is not active: {relationship_id}"
-        )
+        raise RelationshipNotActiveError(f"Relationship is not active: {relationship_id}")
 
     connection.execute(
         """
@@ -275,9 +271,7 @@ class RelationshipStore:
             ).fetchone()
 
             if existing is None:
-                raise RelationshipNotFoundError(
-                    f"Relationship not found: {relationship_id}"
-                )
+                raise RelationshipNotFoundError(f"Relationship not found: {relationship_id}")
 
             if existing["retired_at_revision"] is not None:
                 return int(existing["retired_at_revision"])
@@ -332,9 +326,7 @@ class RelationshipStore:
             ).fetchone()
 
             if record is None:
-                raise RelationshipStoreError(
-                    f"Engineering record not found: {record_id}"
-                )
+                raise RelationshipStoreError(f"Engineering record not found: {record_id}")
 
             if at_revision is None:
                 query += """

@@ -18,6 +18,9 @@ Product discovery is an exploratory activity.
 It does not automatically authorize requirements changes,
 implementation or project updates.
 
+When the owner decides to formalize an agreed outcome, story-delivery
+carries it into a native story and checkpoint plans.
+
 ## When to Use
 
 Use this skill when:

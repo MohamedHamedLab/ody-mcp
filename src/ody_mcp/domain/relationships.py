@@ -65,10 +65,7 @@ class Relationship(BaseModel):
 
         if pair not in ALLOWED_RELATIONSHIPS[self.kind]:
             raise ValueError(
-                f"Invalid relationship: "
-                f"{self.source.kind} "
-                f"{self.kind} "
-                f"{self.target.kind}"
+                f"Invalid relationship: {self.source.kind} {self.kind} {self.target.kind}"
             )
 
         return self

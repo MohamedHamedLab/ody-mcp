@@ -178,6 +178,9 @@ affected scenarios, tests and decisions.
 Do not silently change accepted behavior to
 accommodate implementation limitations.
 
+Durable behavior and criterion records are established through
+story-delivery; criterion identity is the id, not the statement.
+
 ## Communication
 
 Use clear, natural language and meaningful examples.
@@ -192,7 +195,7 @@ the human is ready to establish them.
 
 ## Authority
 
-Behavior specifications are proposals until
+Behavior specifications are drafts until
 authorized by the human.
 
 Do not interpret generated scenarios as approved

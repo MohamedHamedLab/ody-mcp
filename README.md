@@ -1,221 +1,60 @@
-# ody-mcp
+# Ody MCP
 
-Ody MCP is a [Model Context Protocol](https://modelcontextprotocol.io) server for
-persistent engineering knowledge. It stores requirements, user stories, behaviors,
-architectural decisions and the relationships between them, analyses the impact of
-proposed changes, and manages versioned engineering change proposals.
+Ody helps an engineering team turn requirements into stories and small,
+reviewable checkpoints. The graph connects requirements, behaviors, and
+decisions. The delivery ledger records the plan the owner approved, the
+Git commit the team reviewed, and the evidence supporting acceptance.
 
-Human approval is deliberately CLI-only. Agents can draft, revise and validate
-proposals, but approval and application happen through an interactive command run by
-a person.
+## Start from a requirement
 
-## Requirements
+1. Run `/ody/start` in OpenCode with a requirement file or pasted text.
+2. Review the story outcomes and checkpoint order. Use `/ody/checkpoint`
+   to prepare the next detailed plan.
+3. Use `/ody/approve` to see the exact interactive owner command. Approve
+   the story and the checkpoint scope before requesting a build.
+4. Use `/ody/build` to build the approved checkpoint and attach observed
+   tests to the exact Git candidate.
+5. Use `/ody/review` and `/ody/accept` to inspect evidence and record the
+   owner's decision. Use `/ody/resume` to recover the next action in a fresh chat.
+6. Use `/ody/pr` after the story's end-to-end check. Check the reviewed head and
+   CI with `/ody/merge` before authorizing a merge.
 
-- Python 3.12+
-- [`uv`](https://docs.astral.sh/uv/)
+The agent instructions, story and checkpoint templates, and OpenCode commands
+live under [.opencode](.opencode/). Register Ody with the workspace's MCP client
+and give each agent the profile and permissions appropriate to its role.
 
-## Build and packaging
+## Run locally
 
-The project is packaged with `uv` and the `uv_build` backend. Install the runtime and
-development dependencies with:
+Use Python 3.12 or later and uv.
 
-```bash
-uv sync
+```sh
+uv sync --locked
+uv run ody-mcp init --project <project-path> --state <database-path>
+uv run ody-mcp serve --project <project-path> --state <database-path> --board
 ```
 
-## Usage
+The board opens on loopback. Use **Stories** for native checkpoint status,
+**Story graph** for recorded relationships, and **Delivery files** to inspect
+a consumer project's Markdown delivery records. The board is read-only. The
+equivalent terminal views are `handoff`, `story-graph`, `status-report`, and
+`traceability-report`.
 
-All commands are subcommands of `ody-mcp`:
+Use the `reader` profile for read-only clients. Other profiles expose story
+drafting, implementation evidence, and review actions according to their roles.
+The [tool inventory](docs/tool-inventory.md) lists the active MCP tools.
+Owner approval and acceptance remain interactive CLI actions.
 
-```bash
-# 1. Create the project database (safe to re-run; verifies identity)
-uv run ody-mcp init \
-  --project /absolute/path/to/odyseai \
-  --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3" \
-  --name "ODyseAI"
+## Upgrade
 
-# 2. Upgrade an existing database (explicit; never runs on server startup)
-uv run ody-mcp migrate --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3"
+Back up the database and run `uv run ody-mcp migrate --state <database-path>`.
+The migration preserves earlier records and contracts. New stories and
+checkpoints use native story approvals and contracts. Existing Markdown
+approvals remain visible in the file-based board and handoff. The upgrade does
+not manufacture native approvals or Git evidence for them.
 
-# 3. Inspect it
-uv run ody-mcp status --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3"
+## Verify
 
-# 4. Serve it over MCP (stdio) — needs a client, not a bare terminal
-uv run ody-mcp serve \
-  --project /absolute/path/to/odyseai \
-  --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3"
+```sh
+uv run ruff check src tests
+uv run pytest -q
 ```
-
-`uv run python -m ody_mcp` is equivalent to `uv run ody-mcp`.
-
-### Database and schema
-
-`init` creates the project identity and metadata (`schema_version = 1`,
-`graph_revision = 0`) and then migrates the database to the current schema. Schema
-changes are applied only by the explicit `migrate` command; the MCP server never
-migrates on startup. If the database schema does not match the version the code
-expects, `get_project_summary` and other schema-dependent operations fail with an
-error asking you to run `ody-mcp migrate`.
-
-The current schema version is 5. SQLite foreign keys and a five-second busy timeout
-are enabled; WAL mode is not enabled.
-
-### MCP client configuration
-
-Add the server to your client configuration (example for Claude Desktop or a similar
-client):
-
-```json
-{
-  "mcpServers": {
-    "ody": {
-      "command": "uv",
-      "args": [
-        "run", "--directory", "/absolute/path/to/ody-mcp",
-        "ody-mcp", "serve",
-        "--project", "/absolute/path/to/odyseai",
-        "--state", "/absolute/path/to/engineering.sqlite3"
-      ]
-    }
-  }
-}
-```
-
-For interactive inspection:
-
-```bash
-npx @modelcontextprotocol/inspector uv run ody-mcp serve \
-  --project /absolute/path/to/odyseai \
-  --state "$HOME/.local/share/ody/projects/odyseai/engineering.sqlite3"
-```
-
-`serve` checks that the project directory exists and that it matches the
-database's recorded `repository_root` before starting the server.
-
-## MCP server and tools
-
-The server uses the official Python SDK (`mcp`; 2.3.0 is the currently locked
-version) and `MCPServer` from `mcp.server`, with the stdio transport.
-
-It exposes 14 tools in two groups.
-
-### Knowledge and impact (8 tools)
-
-- `get_project_summary` — project identity, schema version and current graph revision.
-- `get_record` — one engineering record, latest or a specified revision.
-- `list_records` — paginated browsing, optionally filtered by record kind.
-- `search_records` — case-insensitive substring search over current record content.
-- `get_record_history` — all recorded revisions of one record in revision order.
-- `get_relationships` — incoming and outgoing relationships, current or at a graph revision.
-- `get_story` — a user story with its behaviors, requirements, decisions and relationships.
-- `analyze_impact` — potentially affected records and relationship paths from one record.
-
-### Proposals (6 tools)
-
-- `draft_change` — records revision 1 of a draft proposal and its intended operations.
-- `revise_proposal` — appends a new immutable revision to an existing draft.
-- `get_proposal` — retrieves one revision with its digest, base graph revision and any approval.
-- `list_proposals` — browses proposals, optionally filtered by status.
-- `get_proposal_history` — retrieves a proposal's revision history.
-- `validate_proposal` — checks technical applicability and approval eligibility for one revision.
-
-## Proposals and validation
-
-Drafting and revising a proposal never mutate engineering knowledge and never advance
-the graph revision. A draft is not agreed knowledge.
-
-Validation runs the proposed operations inside a `BEGIN IMMEDIATE` transaction and
-rolls the transaction back, so it changes nothing. It reports structural problems,
-stale revisions (the proposal's base graph revision no longer matches the graph),
-engineering-integrity issues and unresolved blocking questions.
-
-Validation establishes applicability and approval eligibility. It does not establish
-human agreement or authorization.
-
-Proposals are created as `draft` and become `applied` through approval. The domain and
-schema also define `withdrawn`, but there is currently no command or tool that reaches
-that state.
-
-## Human approval
-
-Approval is available only through the interactive CLI:
-
-```bash
-uv run ody-mcp approve \
-  --state <db> --proposal <uuid> --revision <n> [--approver <name>]
-```
-
-The command previews the exact revision, its digest and its base/current graph
-revision, then asks for confirmation (default: cancel). On confirmation it re-reads,
-re-verifies and re-executes the proposal atomically in one `BEGIN IMMEDIATE`
-transaction, advances the graph revision by one and records the approval.
-
-Approval is at most once per proposal. If the proposal is already applied, the command
-reports the existing approval and changes nothing.
-
-### Governance limitations
-
-This is cooperative governance, not an authenticated or isolated security boundary.
-The approver name is unverified local input; the confirmation prompt checks human
-intent, not identity. Approval of engineering knowledge does not by itself authorize
-source-code implementation — that remains a separate human decision.
-
-## Development
-
-```bash
-uv run pytest
-uv run ruff check .
-uv run ruff format .
-```
-
-### Project layout
-
-```
-src/ody_mcp/
-├── domain/                       # framework-free domain models
-│   ├── knowledge.py              # requirement, story, behavior, decision records
-│   ├── proposals.py              # proposals, revisions, operations, approvals
-│   └── relationships.py          # typed, temporal relationship edges
-├── application/
-│   ├── queries.py                # record and story reads
-│   ├── impact.py                 # relationship-based impact analysis
-│   ├── proposal_drafting.py      # draft and revise proposals
-│   ├── proposal_queries.py       # proposal reads and listing
-│   ├── proposal_workflow.py      # operation validation/application and validator
-│   └── proposal_approval.py      # approval preview and atomic approve-and-apply
-├── store.py                      # SQLite project identity and schema validation
-├── migrations.py                 # sequential schema migrations
-├── knowledge_store.py            # revisioned record persistence
-├── relationship_store.py         # temporal relationship persistence
-├── proposal_store.py             # proposal, revision, digest and approval persistence
-├── server.py                     # MCP server factory (build_server) and tools
-├── cli.py                        # init / migrate / status / serve / approve
-├── models.py                     # storage-facing Pydantic models
-└── __main__.py                   # enables python -m ody_mcp
-tests/                            # pytest suite, one file per module
-```
-
-## Adding tools
-
-Register tools on the server inside `build_server(store)` in `src/ody_mcp/server.py`.
-The docstring and type hints become the tool description and input schema. Return a
-Pydantic model for structured output.
-
-```python
-class EchoResult(BaseModel):
-    text: str
-
-
-def build_server(store: ProjectStore) -> MCPServer:
-    server = MCPServer("ody")
-
-    @server.tool()
-    def echo(text: str) -> EchoResult:
-        """Echo the given text back."""
-        return EchoResult(text=text)
-
-    return server
-```
-
-The MCP tool catalog is bound when the server process starts. After changing the
-server implementation, restart the MCP client or server; tools are not hot-reloaded.

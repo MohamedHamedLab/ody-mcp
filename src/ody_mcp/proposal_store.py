@@ -95,12 +95,26 @@ def proposal_digest(revision: ProposalRevision) -> str:
     return hashlib.sha256(canonical_payload(revision).encode("utf-8")).hexdigest()
 
 
+def optional_column(row, name: str):
+    """
+    Read a column that may not exist on legacy schema versions.
+
+    Databases at schema 5-9 are supported but predate the withdrawal
+    columns, so they must still decode proposals without them.
+    """
+
+    return row[name] if name in row.keys() else None
+
+
 def _proposal_from_row(row) -> ChangeProposal:
     return ChangeProposal(
         id=UUID(row["id"]),
         status=ProposalStatus(row["status"]),
         current_revision=row["current_revision"],
         created_at=row["created_at"],
+        withdrawn_at=optional_column(row, "withdrawn_at"),
+        withdrawn_by=optional_column(row, "withdrawn_by"),
+        withdrawn_reason=optional_column(row, "withdrawn_reason"),
     )
 
 
@@ -109,8 +123,7 @@ def _revision_from_row(row, *, proposal_id: UUID) -> ProposalRevision:
 
     if hashlib.sha256(payload.encode("utf-8")).hexdigest() != row["digest"]:
         raise ProposalIntegrityError(
-            f"Stored proposal payload does not match its digest: "
-            f"{proposal_id}@{row['revision']}"
+            f"Stored proposal payload does not match its digest: {proposal_id}@{row['revision']}"
         )
 
     try:
@@ -170,11 +183,29 @@ def load_revision(
     ).fetchone()
 
     if row is None:
-        raise ProposalNotFoundError(
-            f"Proposal revision not found: {proposal_id}@{revision}"
-        )
+        raise ProposalNotFoundError(f"Proposal revision not found: {proposal_id}@{revision}")
 
     return _revision_from_row(row, proposal_id=proposal_id)
+
+
+def load_history(
+    connection: sqlite3.Connection,
+    proposal_id: UUID,
+) -> list[ProposalRevision]:
+    rows = connection.execute(
+        """
+        SELECT payload, digest, revision
+        FROM change_proposal_revisions
+        WHERE proposal_id = ?
+        ORDER BY revision ASC
+        """,
+        (str(proposal_id),),
+    ).fetchall()
+
+    if not rows:
+        raise ProposalNotFoundError(f"Change proposal not found: {proposal_id}")
+
+    return [_revision_from_row(row, proposal_id=proposal_id) for row in rows]
 
 
 def insert_approval(
@@ -322,9 +353,7 @@ class ProposalStore:
         revision: ProposalRevision,
     ) -> ProposalRevision:
         if revision.revision != 1:
-            raise ProposalRevisionConflictError(
-                "New proposals must start at revision 1."
-            )
+            raise ProposalRevisionConflictError("New proposals must start at revision 1.")
 
         with self.project_store.connect(require_schema=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -418,14 +447,10 @@ class ProposalStore:
                 )
 
             except sqlite3.IntegrityError as error:
-                raise ProposalRevisionConflictError(
-                    "Optimistic proposal update failed."
-                ) from error
+                raise ProposalRevisionConflictError("Optimistic proposal update failed.") from error
 
             if updated != 1:
-                raise ProposalRevisionConflictError(
-                    "Proposal revision changed concurrently."
-                )
+                raise ProposalRevisionConflictError("Proposal revision changed concurrently.")
 
             return revision
 
@@ -449,20 +474,7 @@ class ProposalStore:
         proposal_id: UUID,
     ) -> list[ProposalRevision]:
         with self.project_store.connect(require_schema=True) as connection:
-            rows = connection.execute(
-                """
-                SELECT payload, digest, revision
-                FROM change_proposal_revisions
-                WHERE proposal_id = ?
-                ORDER BY revision ASC
-                """,
-                (str(proposal_id),),
-            ).fetchall()
-
-            if not rows:
-                raise ProposalNotFoundError(f"Change proposal not found: {proposal_id}")
-
-            return [_revision_from_row(row, proposal_id=proposal_id) for row in rows]
+            return load_history(connection, proposal_id)
 
     def list_proposals(
         self,

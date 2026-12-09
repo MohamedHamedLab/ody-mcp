@@ -12,6 +12,8 @@ from ody_mcp.application.proposal_workflow import (
     apply_change_operations,
 )
 from ody_mcp.domain.knowledge import (
+    Decision,
+    DecisionOption,
     RecordKind,
     Requirement,
     RequirementKind,
@@ -108,6 +110,38 @@ def depends_on(source: Requirement, target: Requirement) -> Relationship:
     )
 
 
+def decision() -> Decision:
+    first = DecisionOption(id=uuid4(), description="Preserve history.")
+    second = DecisionOption(id=uuid4(), description="Replace information.")
+    return Decision(
+        id=uuid4(),
+        revision=1,
+        title="Correction policy",
+        question="How should corrections be stored?",
+        options=(first, second),
+        selected_option_id=second.id,
+        rationale="Owner requirements.",
+    )
+
+
+def constrains(source: Decision, target: Requirement) -> Relationship:
+    return Relationship(
+        id=uuid4(),
+        source=RecordReference(id=source.id, kind=source.kind),
+        target=RecordReference(id=target.id, kind=target.kind),
+        kind=RelationshipKind.CONSTRAINS,
+    )
+
+
+def revised(record, **changes):
+    return type(record).model_validate(
+        {
+            **record.model_dump(),
+            **changes,
+        }
+    )
+
+
 def make_revision(
     project_store,
     operations,
@@ -149,8 +183,7 @@ def snapshot(project_store) -> dict:
 
         def rows(table: str, order: str):
             return [
-                tuple(row)
-                for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
+                tuple(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}")
             ]
 
         graph_revision = connection.execute(
@@ -341,7 +374,10 @@ def test_existing_record_revision_conflict_is_reported(
     result = validator.validate(revision.proposal_id, 1)
 
     assert not result.structurally_applicable
-    assert issue_codes(result) == [IssueCode.RECORD_REVISION_CONFLICT.value]
+    assert issue_codes(result) == [
+        IssueCode.TOUCHED_RECORD_MOVED.value,
+        IssueCode.RECORD_REVISION_CONFLICT.value,
+    ]
 
 
 def test_record_kind_change_is_reported(
@@ -396,7 +432,10 @@ def test_duplicate_record_identity_is_reported(
     result = validator.validate(revision.proposal_id, 1)
 
     assert not result.structurally_applicable
-    assert issue_codes(result) == [IssueCode.DUPLICATE_RECORD_IDENTITY.value]
+    assert issue_codes(result) == [
+        IssueCode.CREATED_RECORD_EXISTS.value,
+        IssueCode.DUPLICATE_RECORD_IDENTITY.value,
+    ]
 
 
 def test_missing_relationship_endpoint_is_reported(
@@ -502,7 +541,10 @@ def test_duplicate_active_relationship_is_reported(
     result = validator.validate(revision.proposal_id, 1)
 
     assert not result.structurally_applicable
-    assert issue_codes(result) == [IssueCode.DUPLICATE_ACTIVE_RELATIONSHIP.value]
+    assert issue_codes(result) == [
+        IssueCode.RELATIONSHIP_STATE_CHANGED.value,
+        IssueCode.DUPLICATE_ACTIVE_RELATIONSHIP.value,
+    ]
 
 
 def test_dependency_cycle_is_reported(
@@ -548,7 +590,10 @@ def test_retiring_a_missing_relationship_is_reported(
     result = validator.validate(revision.proposal_id, 1)
 
     assert not result.structurally_applicable
-    assert issue_codes(result) == [IssueCode.RETIREMENT_MISSING.value]
+    assert issue_codes(result) == [
+        IssueCode.RELATIONSHIP_STATE_CHANGED.value,
+        IssueCode.RETIREMENT_MISSING.value,
+    ]
 
 
 def test_retiring_an_inactive_relationship_is_reported(
@@ -577,7 +622,10 @@ def test_retiring_an_inactive_relationship_is_reported(
     result = validator.validate(revision.proposal_id, 1)
 
     assert not result.structurally_applicable
-    assert issue_codes(result) == [IssueCode.RETIREMENT_INACTIVE.value]
+    assert issue_codes(result) == [
+        IssueCode.RELATIONSHIP_STATE_CHANGED.value,
+        IssueCode.RETIREMENT_INACTIVE.value,
+    ]
 
 
 def test_replacing_an_active_relationship_in_one_proposal(
@@ -726,7 +774,7 @@ def test_invalid_relationship_pair_cannot_be_constructed():
         )
 
 
-def test_stale_graph_revision_is_reported(
+def test_unrelated_graph_change_does_not_make_a_proposal_stale(
     project_store,
     knowledge,
     proposal_store,
@@ -747,9 +795,298 @@ def test_stale_graph_revision_is_reported(
 
     result = validator.validate(revision.proposal_id, 1)
 
-    assert result.stale
     assert result.structurally_applicable
-    assert issue_codes(result) == [IssueCode.GRAPH_REVISION_STALE.value]
+    assert not result.stale
+    assert result.eligible_for_approval
+    assert result.issues == ()
+
+
+def test_moved_revised_record_is_stale_and_names_the_record(
+    project_store,
+    knowledge,
+    proposal_store,
+    validator,
+):
+    base = requirement()
+    knowledge.append_revision(base, expected_revision=0)
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (
+                ReviseRecord(
+                    expected_revision=1,
+                    record=revised(base, revision=2, statement="Proposed correction."),
+                ),
+            ),
+        ),
+    )
+
+    knowledge.append_revision(
+        revised(base, revision=2, statement="Concurrent correction."),
+        expected_revision=1,
+    )
+
+    result = validator.validate(revision.proposal_id, 1)
+
+    assert result.stale
+    assert not result.eligible_for_approval
+    assert IssueCode.TOUCHED_RECORD_MOVED.value in issue_codes(result)
+    issue = next(issue for issue in result.issues if issue.code is IssueCode.TOUCHED_RECORD_MOVED)
+    assert issue.record_id == base.id
+
+
+def test_changed_constraining_decision_makes_a_touched_record_stale(
+    project_store,
+    knowledge,
+    relationships,
+    proposal_store,
+    validator,
+):
+    base = requirement()
+    constraining = decision()
+    knowledge.append_revision(base, expected_revision=0)
+    knowledge.append_revision(constraining, expected_revision=0)
+    relationships.add_relationship(constrains(constraining, base))
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (
+                ReviseRecord(
+                    expected_revision=1,
+                    record=revised(base, revision=2, statement="Proposed correction."),
+                ),
+            ),
+        ),
+    )
+
+    knowledge.append_revision(
+        revised(constraining, revision=2, rationale="Owner changed the policy."),
+        expected_revision=1,
+    )
+
+    result = validator.validate(revision.proposal_id, 1)
+
+    assert result.stale
+    assert IssueCode.CONSTRAINING_DECISION_CHANGED.value in issue_codes(result)
+    issue = next(
+        issue for issue in result.issues if issue.code is IssueCode.CONSTRAINING_DECISION_CHANGED
+    )
+    assert issue.decision_id == constraining.id
+    assert issue.record_id == base.id
+
+
+def test_unchanged_constraining_decision_is_not_stale(
+    project_store,
+    knowledge,
+    relationships,
+    proposal_store,
+    validator,
+):
+    base = requirement()
+    constraining = decision()
+    knowledge.append_revision(base, expected_revision=0)
+    knowledge.append_revision(constraining, expected_revision=0)
+    relationships.add_relationship(constrains(constraining, base))
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (
+                ReviseRecord(
+                    expected_revision=1,
+                    record=revised(base, revision=2, statement="Proposed correction."),
+                ),
+            ),
+        ),
+    )
+
+    result = validator.validate(revision.proposal_id, 1)
+
+    assert not result.stale
+    assert result.structurally_applicable
+    assert result.issues == ()
+
+
+def test_changed_decision_constraining_an_untouched_record_is_not_stale(
+    project_store,
+    knowledge,
+    relationships,
+    proposal_store,
+    validator,
+):
+    touched = requirement("Touched")
+    untouched = requirement("Untouched")
+    constraining = decision()
+    knowledge.append_revision(touched, expected_revision=0)
+    knowledge.append_revision(untouched, expected_revision=0)
+    knowledge.append_revision(constraining, expected_revision=0)
+    relationships.add_relationship(constrains(constraining, untouched))
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (
+                ReviseRecord(
+                    expected_revision=1,
+                    record=revised(touched, revision=2, statement="Proposed correction."),
+                ),
+            ),
+        ),
+    )
+
+    knowledge.append_revision(
+        revised(constraining, revision=2, rationale="Owner changed the policy."),
+        expected_revision=1,
+    )
+
+    result = validator.validate(revision.proposal_id, 1)
+
+    assert not result.stale
+    assert result.structurally_applicable
+    assert result.issues == ()
+
+
+def test_already_active_added_relationship_is_stale(
+    project_store,
+    knowledge,
+    relationships,
+    proposal_store,
+    validator,
+):
+    base = requirement()
+    story_record = story()
+    knowledge.append_revision(base, expected_revision=0)
+    knowledge.append_revision(story_record, expected_revision=0)
+    relationships.add_relationship(satisfies(story_record, base))
+
+    added = satisfies(story_record, base)
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (AddRelationship(relationship=added),),
+        ),
+    )
+
+    result = validator.validate(revision.proposal_id, 1)
+
+    assert result.stale
+    assert IssueCode.RELATIONSHIP_STATE_CHANGED.value in issue_codes(result)
+    issue = next(
+        issue for issue in result.issues if issue.code is IssueCode.RELATIONSHIP_STATE_CHANGED
+    )
+    assert issue.relationship_id == added.id
+
+
+def test_already_retired_relationship_is_stale(
+    project_store,
+    knowledge,
+    relationships,
+    proposal_store,
+    validator,
+):
+    base = requirement()
+    story_record = story()
+    knowledge.append_revision(base, expected_revision=0)
+    knowledge.append_revision(story_record, expected_revision=0)
+    stored = relationships.add_relationship(satisfies(story_record, base))
+    relationships.retire_relationship(stored.id)
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (RetireRelationship(relationship_id=stored.id),),
+        ),
+    )
+
+    result = validator.validate(revision.proposal_id, 1)
+
+    assert result.stale
+    assert IssueCode.RELATIONSHIP_STATE_CHANGED.value in issue_codes(result)
+    issue = next(
+        issue for issue in result.issues if issue.code is IssueCode.RELATIONSHIP_STATE_CHANGED
+    )
+    assert issue.relationship_id == stored.id
+
+
+def test_incident_relationship_retired_elsewhere_is_stale(
+    project_store,
+    knowledge,
+    relationships,
+    proposal_store,
+    validator,
+):
+    base = requirement("Base")
+    other = requirement("Other")
+    knowledge.append_revision(base, expected_revision=0)
+    knowledge.append_revision(other, expected_revision=0)
+    incident = relationships.add_relationship(depends_on(base, other))
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (
+                ReviseRecord(
+                    expected_revision=1,
+                    record=revised(base, revision=2, statement="Proposed correction."),
+                ),
+            ),
+        ),
+    )
+
+    relationships.retire_relationship(incident.id)
+
+    result = validator.validate(revision.proposal_id, 1)
+
+    assert result.stale
+    assert IssueCode.INCIDENT_RELATIONSHIP_RETIRED.value in issue_codes(result)
+    issue = next(
+        issue for issue in result.issues if issue.code is IssueCode.INCIDENT_RELATIONSHIP_RETIRED
+    )
+    assert issue.relationship_id == incident.id
+    assert issue.record_id == base.id
+
+
+def test_proposal_retiring_its_own_incident_relationship_is_not_flagged_by_rule_five(
+    project_store,
+    knowledge,
+    relationships,
+    proposal_store,
+    validator,
+):
+    base = requirement("Base")
+    other = requirement("Other")
+    knowledge.append_revision(base, expected_revision=0)
+    knowledge.append_revision(other, expected_revision=0)
+    incident = relationships.add_relationship(depends_on(base, other))
+
+    revision = store_proposal(
+        proposal_store,
+        make_revision(
+            project_store,
+            (
+                ReviseRecord(
+                    expected_revision=1,
+                    record=revised(base, revision=2, statement="Proposed correction."),
+                ),
+                RetireRelationship(relationship_id=incident.id),
+            ),
+        ),
+    )
+
+    result = validator.validate(revision.proposal_id, 1)
+
+    assert not result.stale
+    assert result.structurally_applicable
+    assert result.issues == ()
 
 
 def test_invalid_stored_digest_is_reported(
@@ -850,7 +1187,10 @@ def test_failed_validation_leaves_everything_unchanged(
     result = validator.validate(revision.proposal_id, 1)
 
     assert not result.structurally_applicable
-    assert issue_codes(result) == [IssueCode.DUPLICATE_ACTIVE_RELATIONSHIP.value]
+    assert issue_codes(result) == [
+        IssueCode.RELATIONSHIP_STATE_CHANGED.value,
+        IssueCode.DUPLICATE_ACTIVE_RELATIONSHIP.value,
+    ]
     assert snapshot(project_store) == before
 
 
