@@ -335,10 +335,8 @@ def test_generated_markdown_markers_and_newlines():
 
 def test_codex_toml_starts_with_marker():
     generator = _load_generator()
-    files = [
-        *sorted((ROOT / ".codex" / "agents").glob("*.toml")),
-        ROOT / ".codex" / "config.toml",
-    ]
+    files = sorted((ROOT / ".codex" / "agents").glob("*.toml"))
+    assert files
     for path in files:
         text = path.read_text(encoding="utf-8")
         assert text.startswith(generator.GENERATED_TOML + "\n")
@@ -578,6 +576,7 @@ def test_run_write_first_run_preserves_unrecorded_files(tmp_path, monkeypatch):
 def test_claude_md_imports_parent_agents_file():
     claude_md = (ROOT / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
     assert "@../AGENTS.md" in claude_md
+    assert (ROOT / ".claude" / "../AGENTS.md").is_file()
     assert (ROOT / ".claude" / ".." / "AGENTS.md").resolve() == (
         ROOT / "AGENTS.md"
     ).resolve()
@@ -607,10 +606,18 @@ def _parse_permissions(text: str) -> list[dict[str, str]]:
     return entries
 
 
-def _allows(entries: list[dict[str, str]], action: str) -> bool:
+def _final_effects(entries: list[dict[str, str]]) -> dict[tuple[str, str], str | None]:
+    effects: dict[tuple[str, str], str | None] = {}
+    for entry in entries:
+        effects[(entry["action"], entry.get("resource", "*"))] = entry.get("effect")
+    return effects
+
+
+def _final_allows(entries: list[dict[str, str]], action: str) -> bool:
     return any(
-        entry["action"] == action and entry.get("effect") in ("allow", "ask")
-        for entry in entries
+        effect in ("allow", "ask")
+        for (entry_action, _resource), effect in _final_effects(entries).items()
+        if entry_action == action
     )
 
 
@@ -621,10 +628,11 @@ def test_agent_capability_map_matches_canonical_permissions():
         entries = _parse_permissions(path.read_text(encoding="utf-8"))
         capabilities = generator.AGENT_CAPABILITIES[path.stem]
 
-        assert capabilities["edit"] == _allows(entries, "edit")
-        assert capabilities["shell"] == _allows(entries, "shell")
+        assert capabilities["edit"] == _final_allows(entries, "edit")
+        assert capabilities["shell"] == _final_allows(entries, "shell")
         assert capabilities["web"] == (
-            _allows(entries, "webfetch") or _allows(entries, "websearch")
+            _final_allows(entries, "webfetch")
+            and _final_allows(entries, "websearch")
         )
 
         subagents = [
@@ -651,6 +659,17 @@ def test_agent_capability_map_matches_canonical_permissions():
         ]
         extra = [name for name in extra if name not in reader]
         assert extra == capabilities["mcp_extra"]
+
+
+def test_final_effect_later_entry_overrides_earlier():
+    allow_then_deny = [
+        {"action": "edit", "resource": "*", "effect": "allow"},
+        {"action": "edit", "resource": "*", "effect": "deny"},
+    ]
+    assert _final_allows(allow_then_deny, "edit") is False
+
+    deny_then_allow = list(reversed(allow_then_deny))
+    assert _final_allows(deny_then_allow, "edit") is True
 
 
 def test_mcp_server_arguments_exact():
@@ -724,3 +743,110 @@ def test_run_write_prunes_empty_parent_after_marked_skill_removal(
 
     assert generator.run_write({}) == 0
     assert not stale.exists()
+
+
+def test_local_mcp_config_check_requires_ody_and_write_adds_it(
+    tmp_path, monkeypatch
+):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".mcp.json"
+    path.write_text(
+        json.dumps({"mcpServers": {"personal": {"command": "personal"}}}),
+        encoding="utf-8",
+    )
+    expected = {".mcp.json": generator._json_text(generator.MCP_SERVER).encode()}
+
+    assert generator.run_check(expected) == 1
+    assert generator.run_write(expected) == 0
+    config = json.loads(path.read_text(encoding="utf-8"))
+    assert config["mcpServers"]["personal"] == {"command": "personal"}
+    assert config["mcpServers"]["ody"]["command"] == "ody-mcp"
+    assert generator.run_check(expected) == 0
+
+
+def test_local_codex_config_check_requires_ody_and_write_appends(
+    tmp_path, monkeypatch
+):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text("[agents]\nenabled = false\n", encoding="utf-8")
+    expected = {".codex/config.toml": generator.CODEX_CONFIG.encode()}
+
+    assert generator.run_check(expected) == 1
+    assert generator.run_write(expected) == 0
+    text = path.read_text(encoding="utf-8")
+    assert "enabled = false" in text
+    assert "[mcp_servers.ody]" in text
+    assert not text.startswith(generator.GENERATED_TOML)
+    assert generator.run_check(expected) == 0
+
+
+def test_local_claude_settings_check_requires_deny_and_write_merges(
+    tmp_path, monkeypatch
+):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"theme": "dark"}', encoding="utf-8")
+    expected = {
+        ".claude/settings.json": generator._settings_json().encode("utf-8")
+    }
+
+    assert generator.run_check(expected) == 1
+    assert generator.run_write(expected) == 0
+    config = json.loads(path.read_text(encoding="utf-8"))
+    assert config["theme"] == "dark"
+    assert config["permissions"]["deny"] == json.loads(expected[".claude/settings.json"])[
+        "permissions"
+    ]["deny"]
+    assert generator.run_check(expected) == 0
+
+
+def test_local_mcp_config_with_custom_state_path_passes_check(
+    tmp_path, monkeypatch
+):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".mcp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "ody": {
+                        "command": "ody-mcp",
+                        "args": ["serve", "--state", "custom.sqlite3"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    expected = {".mcp.json": generator._json_text(generator.MCP_SERVER).encode()}
+
+    assert generator.run_check(expected) == 0
+
+
+def test_regeneration_preserves_local_config_and_restores_owner_denials(tmp_path, monkeypatch):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".claude").mkdir()
+    codex = b'[mcp_servers.ody]\nargs = ["--state", "custom.sqlite3"]\n'
+    mcp = b'{"mcpServers":{"ody":{"args":["custom.sqlite3"]},"personal":{}}}\n'
+    (tmp_path / ".codex/config.toml").write_bytes(codex)
+    (tmp_path / ".mcp.json").write_bytes(mcp)
+    settings = tmp_path / ".claude/settings.json"
+    settings.write_text('{"theme":"dark","permissions":{"deny":["custom"]}}')
+    expected = {
+        ".codex/config.toml": b"",
+        ".mcp.json": b"{}",
+        ".claude/settings.json": b'{"permissions":{"deny":["owner-only"]}}',
+    }
+    assert generator.run_check(expected) == 1
+    assert generator.run_write(expected) == 0
+    assert generator.run_check(expected) == 0
+    assert (tmp_path / ".codex/config.toml").read_bytes() == codex
+    assert (tmp_path / ".mcp.json").read_bytes() == mcp
+    assert json.loads(settings.read_bytes()) == {
+        "theme": "dark",
+        "permissions": {"deny": ["custom", "owner-only"]},
+    }

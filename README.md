@@ -141,11 +141,12 @@ python scripts/render_harnesses.py --check
 ```
 
 Agent/command Markdown (including Codex command-skill Markdown), `CLAUDE.md` and
-Codex agent/config TOML carry a generated marker; copied skills,
-`.claude/settings.json`, `.mcp.json` and the skill manifests are generated but
-unmarked. The `.ody-manifest.json` files are trusted generated metadata that let
-the generator detect and clean deleted or renamed canonical skills; a malformed
-or unsafe manifest makes `--write` refuse cleanup.
+Codex **agent** TOML carry a generated marker; `.codex/config.toml` is
+local-editable and preserved, and copied skills, `.claude/settings.json`,
+`.mcp.json` and the skill manifests are generated but unmarked. The
+`.ody-manifest.json` files are trusted generated metadata that let the generator
+detect and clean deleted or renamed canonical skills; a malformed or unsafe
+manifest makes `--write` refuse cleanup.
 
 Generated configs are convenience wrappers, not security boundaries. Only
 OpenCode is verified end-to-end; the Claude Code and Codex artifacts are
@@ -323,7 +324,7 @@ uv run ruff check src tests scripts
 uv run pytest -q
 ```
 
-The merged release reports `uv run pytest -q` → **1134 passed** and `uv run ruff check src tests scripts` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
+The merged release reports `uv run pytest -q` → **1140 passed** and `uv run ruff check src tests scripts` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
 
 Upgrade an existing database with `uv run ody-mcp migrate --state <database-path>` after taking a backup. Migration preserves earlier records and approvals; it does not manufacture native approvals or Git evidence.
 
