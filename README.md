@@ -127,9 +127,9 @@ for the full matrix and per-harness installs.
 | Claude Code | `.claude/agents/` | `.claude/skills/` | `/ody-start` | `.mcp.json` |
 | Codex | `.codex/agents/` | `.agents/skills/` | `ody-start` skill | `.codex/config.toml` |
 
-OpenCode commands keep OpenCode's `agent: product-orchestrator` binding; generated
-Claude and Codex commands do not and run in the active agent. Initialize a
-project with `uv run ody-mcp init ...` first and make sure `ody-mcp` is on
+OpenCode commands keep OpenCode's `agent: product-orchestrator` binding. Generated
+Claude and Codex commands do not keep that binding; they run in the active agent.
+Initialize a project with `uv run ody-mcp init ...` first and make sure `ody-mcp` is on
 `PATH` (or adjust the command) and the state path in the generated MCP config.
 
 Regenerate every harness from the canonical source and verify it:
