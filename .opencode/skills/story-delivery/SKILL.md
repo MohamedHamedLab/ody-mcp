@@ -11,6 +11,23 @@ instructions about excluded or archived material. Use the consumer's story
 and checkpoint templates when installed, or the copies in this skill's
 templates directory.
 
+## Review the writing before presenting a draft
+
+The Engineering Lead drafts the plan. The Product Orchestrator checks these
+four points before presenting it. Return a weak draft to the Engineering
+Lead for revision before asking the owner to approve it.
+
+1. **Title** — Give the story one customer outcome and each checkpoint one
+   concrete result. For new plans, use the checkpoint's exact title in its story.
+2. **Example** — Carry one concrete case through intent, behavior, design,
+   verification and the handoff to the next checkpoint.
+3. **Design** — Follow the example from input to result. Group by
+   responsibility. Explain what each part achieves and why before naming
+   the files and functions that do it.
+4. **Proof** — Tie each important behavior to a check and its expected
+   result. Say what the owner can try in the app and what needs a technical
+   check.
+
 ## Discuss and save
 
 The Product Orchestrator coordinates the discussion and gives one coherent
@@ -65,3 +82,28 @@ Keep the owner decision in the native story and checkpoint workflow. Agents draf
 and verify work within its authorized scope. The owner approves the story and
 checkpoint, then accepts the reviewed candidate. Use the same plan and evidence
 when updating the delivery progress, graph and board.
+
+## Present a checkpoint result for acceptance
+
+Use four short sections in this order:
+
+1. **What you can try now** — Explain the result using the plan's business
+   example. Give a concrete action and what the owner should see. For a
+   backend-only checkpoint, say where the behavior can be verified.
+2. **What the evidence proves** — Group observed checks by behavior or
+   boundary. Put counts, commands and candidate identifiers in evidence links
+   or a short detail line when needed to identify the exact result.
+3. **What needs your attention** — Give the acceptance verdict first.
+   Separate blocking issues from follow-ups and story-level work. Keep a
+   failing command visible, explain what it means, and report only the cause
+   supported by evidence. Distinguish a warning from a failed check.
+4. **Next action** — Give one action for the named record. When blocked, give
+   the step that clears the blocker. For a ready native checkpoint, give the
+   exact interactive owner command using its recorded candidate and checkpoint
+   IDs. For a Markdown checkpoint in a project with a Markdown delivery
+   workflow, point to that project's explicit owner acceptance command.
+
+Resolve the authority of the named record before choosing the action. A
+Markdown working-tree result has different evidence from an immutable native
+candidate. Verify its identity against the saved result before presenting it
+as ready, and never infer native acceptance from a Markdown decision.

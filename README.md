@@ -14,6 +14,9 @@ Ody turns a requirement into clear user behavior, a written specification, small
   <img alt="MCP tools: 37" src="https://img.shields.io/badge/MCP_tools-37-informational">
   <img alt="Schema 22" src="https://img.shields.io/badge/schema-22-purple">
   <img alt="Local stdio" src="https://img.shields.io/badge/transport-stdio-lightgrey">
+  <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-supported-blueviolet">
+  <img alt="Claude Code" src="https://img.shields.io/badge/Claude_Code-supported-blueviolet">
+  <img alt="Codex" src="https://img.shields.io/badge/Codex-supported-blueviolet">
 </p>
 
 ## Why Ody?
@@ -51,18 +54,19 @@ Ody keeps those facts in a local record. The owner still makes the decisions. Ag
 
 ```mermaid
 graph LR
-    A["Requirement"] --> B["Native story draft"]
-    B --> C["Checkpoint plan"]
-    C --> D{"Owner approval"}
-    D --> E["Agent builds in approved scope"]
-    E --> F["Record the exact commit and checks"]
-    F --> G["Review findings"]
-    G --> H{"Owner acceptance"}
-    H --> I["Story PR and merge"]
-    I --> J["Resume next checkpoint"]
+    A["Requirement"] --> B["Story draft"]
+    B --> C{"Owner approves story"}
+    C --> D["Checkpoint plan"]
+    D --> E{"Owner approves checkpoint"}
+    E --> F["Agent builds in approved scope"]
+    F --> G["Record the exact commit and checks"]
+    G --> H["Review findings"]
+    H --> I{"Owner accepts result"}
+    I --> J["Story PR, CI and merge"]
+    J --> K["Resume next checkpoint"]
 ```
 
-The active flow is **requirement → native story draft → checkpoint plan → owner approval → build → the exact commit and evidence → review → owner acceptance → story PR/merge → resume**. Schema 22 adds native story revisions and approvals, plus the approved scope for each checkpoint.
+The active flow is **requirement → story draft → owner approves story → checkpoint plan → owner approves checkpoint → build → the exact commit and evidence → review → owner accepts the result → story PR/CI/merge → resume**. The final checkpoint also verifies the story's end-to-end check.
 
 ## Quickstart
 
@@ -83,7 +87,7 @@ uv run ody-mcp serve \
   --board --board-port 8344
 ```
 
-`init` creates the local database for one project. `serve` starts the stdio MCP server and the read-only board on loopback. Keep the state database outside the agent's worktree, and use a separate database for experiments.
+`init` creates the local database for one project. `serve` starts the stdio MCP server and the read-only board on loopback. The generated harness configs default to `.ody/state/engineering.sqlite3` so they run immediately. For a real project, move the state database outside the agent's worktree, update the state path in each generated config, and use a separate database for experiments.
 
 ## Register with OpenCode
 
@@ -112,31 +116,124 @@ Register the server as `ody` so tool permissions use the `ody_<tool>` action nam
 
 `codemode: false` exposes each Ody tool directly under its `ody_<tool>` name. The reusable agents, skills and permission baseline live in [.opencode](.opencode/README.md).
 
+## Works with OpenCode, Claude Code and Codex
+
+Ody's agents, skills and commands are authored once in `.opencode/` and generated
+into the layouts each harness expects. See [docs/harnesses.md](docs/harnesses.md)
+for the full matrix and per-harness installs.
+
+| Harness | Agents | Skills | Commands | MCP config |
+| --- | --- | --- | --- | --- |
+| OpenCode (canonical) | `.opencode/agents/` | `.opencode/skills/` | `/ody/start` | `opencode.jsonc` |
+| Claude Code | `.claude/agents/` | `.claude/skills/` | `/ody-start` | `.mcp.json` |
+| Codex | `.codex/agents/` | `.agents/skills/` | `ody-start` skill | `.codex/config.toml` |
+
+OpenCode commands keep OpenCode's `agent: product-orchestrator` binding. Generated
+Claude and Codex commands do not keep that binding; they run in the active agent.
+Initialize a project with `uv run ody-mcp init ...` first and make sure `ody-mcp` is on
+`PATH` (or adjust the command) and the state path in the generated MCP config.
+
+Regenerate every harness from the canonical source and verify it:
+
+```sh
+python scripts/render_harnesses.py --write
+python scripts/render_harnesses.py --check
+```
+
+Agent/command Markdown (including Codex command-skill Markdown), `CLAUDE.md` and
+Codex **agent** TOML carry a generated marker; `.codex/config.toml` is
+local-editable and preserved, and copied skills, `.claude/settings.json`,
+`.mcp.json` and the skill manifests are generated but unmarked. The
+`.ody-manifest.json` files are trusted generated metadata that let the generator
+detect and clean deleted or renamed canonical skills; a malformed or unsafe
+manifest makes `--write` refuse cleanup.
+
+Generated configs are convenience wrappers, not security boundaries. Only
+OpenCode is verified end-to-end; the Claude Code and Codex artifacts are
+verified by static tests only, not by running those clients. Claude Code
+collapses path-scoped edit and shell permissions into whole-project
+`Edit`/`Write`/`Bash`, gives the quality engineer broad edit, lets `Skill` load
+any available skill, and does not deny edits to workflow-control files. Codex
+registers the server with `--profile full`, so every role sees the full 37-tool
+surface with no per-agent MCP, subagent, path or web scoping; the generated
+agents do not configure per-agent skill lists even though Codex supports skill
+config. Its read-only `features.shell_tool = false` is unverified and
+owner-command denial is instruction-only.
+
+## Write the requirement
+
+Put the requirement in your project, not in Ody's generated state. A simple convention is:
+
+```text
+delivery/<milestone>/REQUIREMENTS.md
+```
+
+Include:
+
+- The user or role.
+- The outcome they need.
+- The normal behavior.
+- The failure or refusal case.
+- What is in scope and out of scope.
+- Fixed constraints.
+- Any decision the owner has not made yet.
+
+Start from the file:
+
+```text
+/ody/start <milestone> delivery/<milestone>/REQUIREMENTS.md
+```
+
+You can also run `/ody/start <milestone>` and paste the requirement text. Ody reads the exact text, checks the engineering handoff and relevant code and tests, then drafts native stories with checkpoint outlines. The requirement is not approved just because it was saved.
+
+Do not put requirements under `.ody/`; that directory is generated state.
+
 ## The `/ody/` workflow
 
 The OpenCode commands wrap the delivery loop. They prepare work and show evidence; they do not approve it.
 
 | Command | What it does |
 | --- | --- |
-| `/ody/start <requirement>` | Inspect current work and draft native stories with checkpoint outlines. |
+| `/ody/start <requirement>` | Inspect existing work and draft native stories with checkpoint outlines. The story is not approved yet. |
 | `/ody/story <story or requirement>` | Discuss or revise a native story draft. |
-| `/ody/checkpoint <story or checkpoint>` | Prepare the next detailed checkpoint plan for owner review. |
+| `/ody/checkpoint <story or checkpoint>` | After the story is approved, prepare the next detailed checkpoint plan for owner review. |
 | `/ody/discuss <story or checkpoint> [question]` | Answer questions about a saved plan, read-only. |
 | `/ody/change <change>` | Assess a change to accepted work and route it to a story, revision or renewed approval. |
-| `/ody/approve <story or checkpoint>` | Show the exact saved plan and the owner's interactive approval command. |
-| `/ody/build <checkpoint>` | Build within the saved checkpoint approval; `--dry-run` stops before edits. |
+| `/ody/approve <story or checkpoint>` | Show the exact CLI command for the owner to approve a story or checkpoint. |
+| `/ody/build <checkpoint>` | Build inside the approved checkpoint scope; `--dry-run` stops before edits. |
 | `/ody/verify <scope>` | Run the agreed checks and report observed evidence. |
 | `/ody/git [status\|diff\|history] [target]` | Inspect Git state read-only. |
 | `/ody/review <checkpoint>` | Explain the exact commit under review, its files, evidence and unresolved findings. |
-| `/ody/accept <checkpoint>` | Show readiness, review blockers and the owner's acceptance command. |
-| `/ody/pr <story>` | Prepare the story PR and its evidence after the end-to-end check. |
+| `/ody/accept <checkpoint>` | Show readiness, review blockers and the owner's exact acceptance command. |
+| `/ody/pr <story>` | Prepare the story PR after the end-to-end check. |
 | `/ody/ci <run or commit>` | Explain the actual CI result. |
 | `/ody/merge <pull request>` | Check the reviewed head and CI before the owner decides to merge. |
 | `/ody/resume [milestone or story]` | Recover the last accepted checkpoint, evidence and next action. |
 
+## From requirement to merged story
+
+1. **Write the requirement.** Use a file under `delivery/<milestone>/REQUIREMENTS.md`, or paste the text.
+2. **Draft stories.** `/ody/start <milestone> <file-or-text>` checks existing work and saves native story drafts with checkpoint outlines.
+3. **Review the story.** `/ody/story <story>` revises the draft. `/ody/discuss <story> <question>` answers questions read-only.
+4. **Approve the story.** `/ody/approve <story>` shows the exact `approve-story` command. The owner runs it in a terminal.
+5. **Plan the first checkpoint.** `/ody/checkpoint <story>` prepares the first ready-to-plan checkpoint, with its scope and checks.
+6. **Approve the checkpoint.** `/ody/approve <checkpoint>` shows the exact `approve-checkpoint` command. The owner runs it.
+7. **Build.** `/ody/build <checkpoint>` builds inside the approved scope and records the exact commit, progress and observed checks. Use `--dry-run` to inspect the plan first.
+8. **Verify and review.** `/ody/verify <scope>` runs the agreed checks. `/ody/review <checkpoint>` explains the exact commit, its files, evidence and unresolved findings.
+9. **Accept the result.** `/ody/accept <checkpoint>` shows readiness and the exact `accept-implementation` command. The owner runs it.
+10. **Repeat checkpoints.** Go back to step 5 for each remaining checkpoint. The final checkpoint verifies the story's end-to-end check.
+11. **Open the story PR.** `/ody/pr <story>` prepares the PR after the end-to-end check is verified.
+12. **Check CI.** `/ody/ci <run-or-commit>` explains the actual CI result.
+13. **Check merge readiness.** `/ody/merge <pull-request>` checks the reviewed head, accepted checkpoint commits and CI. The owner decides whether to merge.
+14. **Resume.** `/ody/resume` recovers the last accepted checkpoint and next action in a fresh chat.
+
+`/ody/approve` and `/ody/accept` only show the exact owner command. They do not record the decision. The owner runs the interactive CLI command.
+
+`authorize-implementation` is only needed when an approved checkpoint scope is materially revised. It is not part of the normal first pass.
+
 ## Owner-only decisions 🔐
 
-These commands are interactive and run in the owner's terminal. Agents cannot run them, and the bundled OpenCode policies block recognizable approval commands.
+These commands are interactive and run in the owner's terminal. OpenCode policies and Claude settings block recognizable command forms; Codex relies on instructions. No generated config records the decision for the owner.
 
 | Command | Decision recorded |
 | --- | --- |
@@ -164,13 +261,16 @@ Profiles restrict tool exposure, not OS access. The [tool inventory](docs/tool-i
 
 ## Board, handoff and reports
 
-Start `serve` with `--board` to open the read-only board on `127.0.0.1`. It has four tabs, with Pipeline and Delivery files sharing one view:
+Start `serve` with `--board` to open the read-only board on `127.0.0.1`.
 
-- **Pipeline / Delivery files** — the consumer project's Markdown delivery records.
-- **Stories** — native story revisions, checkpoint status and evidence.
-- **Story graph** — recorded relationships and derived verification.
+- **Pipeline** shows checkpoint cards in To do, In progress, Awaiting review, and Accepted. Filter by milestone or story, or open a checkpoint to read its plan and result.
+- **Delivery files** groups Markdown checkpoints under their stories.
+- **Stories** shows the project’s stories, including native story revisions and evidence where available.
+- **Story graph** shows the delivery hierarchy and any relationships recorded in Ody’s database.
 
-<img alt="Ody story graph" src="docs/images/ody-story-graph.png" width="720">
+The screenshot below shows the running Pipeline board with a fictional library project.
+
+![Ody checkpoint board showing a fictional library project across four status columns](docs/images/ody-checkpoint-board.png)
 
 For a fresh session, `get_engineering_handoff` is the intended entry point. It returns bounded approved context, contract freshness, the active checkpoint, the exact commit under review, derived verification, reviews, blockers and available next actions — an index, not a dump of every record.
 
@@ -204,7 +304,7 @@ Legacy proposal tables and code remain only for upgrading older databases and re
 - Recorded evidence is **not proof by itself**. Ody does not run your tests, scans or builds; it records what the caller observed against an exact revision and commit.
 - Acceptance means the owner approved this exact commit. It does **not** mean the code is correct.
 - Scope checks report files outside the approved list. They do **not** block edits, and they cannot restrict individual functions or symbols.
-- OpenCode is the only verified end-to-end client. Other clients need real registration, discovery and permission testing.
+- OpenCode is the only verified end-to-end client. Generated Claude Code and Codex artifacts are verified by static tests only, not by running those clients; other clients need real registration, discovery and permission testing.
 - A candidate is the one fixed commit being reviewed. Branches, tags, `HEAD` and dirty trees are rejected on purpose.
 
 ## Documentation and development
@@ -216,17 +316,18 @@ Legacy proposal tables and code remain only for upgrading older databases and re
 - [Migration runbook](docs/migrating-a-project.md) — back up, migrate and verify an existing database.
 - [Roadmap status](docs/roadmap-status.md) — what is built and what is deliberately deferred.
 - [Agent coordination layer](.opencode/README.md) — roles, skills, MCP registration and authority boundaries.
+- [Harness support](docs/harnesses.md) — generating OpenCode, Claude Code and Codex artifacts.
 - [AGENTS.md](AGENTS.md) — the project's agent working agreement.
 
 Verify the repository:
 
 ```sh
 uv sync --locked
-uv run ruff check src tests
+uv run ruff check src tests scripts
 uv run pytest -q
 ```
 
-The merged release reports `uv run pytest -q` → **1095 passed** and `uv run ruff check src tests` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
+The merged release reports `uv run pytest -q` → **1145 passed** and `uv run ruff check src tests scripts` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
 
 Upgrade an existing database with `uv run ody-mcp migrate --state <database-path>` after taking a backup. Migration preserves earlier records and approvals; it does not manufacture native approvals or Git evidence.
 

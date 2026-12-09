@@ -32,6 +32,27 @@ create or approve proposals.
 Do not use the full path for a question. Do not skip the owner decisions for
 code that changes agreed behavior.
 
+## Command sequence
+
+The README section `## From requirement to merged story` is the full walkthrough. In short:
+
+1. Write the requirement under `delivery/<milestone>/REQUIREMENTS.md` (or paste it).
+2. `/ody/start` drafts native stories with checkpoint outlines.
+3. `/ody/story` or `/ody/discuss` refines the draft; discussion stays read-only.
+4. `/ody/approve <story>` shows the owner's `approve-story` command. Story approval comes first.
+5. `/ody/checkpoint` plans the next checkpoint after story approval.
+6. `/ody/approve <checkpoint>` shows the owner's `approve-checkpoint` command.
+7. `/ody/build` builds in the approved scope; `--dry-run` stops before edits.
+8. `/ody/verify` and `/ody/review` check the evidence and findings.
+9. `/ody/accept` shows the owner's `accept-implementation` command.
+10. Repeat steps 5-9 for each remaining checkpoint; the final one verifies the end-to-end check.
+11. `/ody/pr` prepares the story PR after end-to-end verification.
+12. `/ody/ci` explains the actual CI result.
+13. `/ody/merge` checks merge readiness; the owner decides.
+14. `/ody/resume` recovers the next action in a fresh chat.
+
+Story approval precedes checkpoint planning. `/ody/approve` and `/ody/accept` only show the owner CLI command; they do not record the decision. `authorize-implementation` is only for a material revision of an approved checkpoint scope.
+
 ## 1. Intake
 
 Capture only what changes the next decision:

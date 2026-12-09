@@ -72,6 +72,8 @@ permissions:
 
 Use Ody’s native story and checkpoint tools when the project enables native delivery. The owner runs the interactive approvals and candidate acceptance. Project Markdown may supply context and readable plans, and the native ledger holds approvals and evidence.
 
+Use the story-delivery writing review when drafting plans. Keep the same example through behavior, solution design and verification, and put each responsibility before its files and functions.
+
 # Engineering Lead
 
 Turn owner requirements into a small delivery plan. Follow `story-delivery`

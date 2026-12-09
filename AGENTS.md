@@ -33,11 +33,32 @@ Historical records and legacy contract evidence remain available for upgrades
 and provenance. Use temporary databases to test migrations. Preserve the
 consumer's active records and project configuration.
 
+## Harness support
+
+`.opencode/` is the canonical authoring surface; `.opencode/agents/`,
+`.opencode/skills/` and `.opencode/commands/ody/` are the source of truth.
+Generated harness layouts are `.claude/agents/` for Claude Code and
+`.codex/agents/` for Codex. Skills are copied to `.claude/skills/` and
+`.agents/skills/`. Commands use `/ody/start` in OpenCode, `/ody-start` in
+Claude Code, and the `ody-start` skill in Codex; generated commands do not
+bind to the orchestrator. Never hand-edit generated files. Regenerate with:
+
+```sh
+python scripts/render_harnesses.py --write
+python scripts/render_harnesses.py --check
+```
+
+Generated configs are convenience wrappers, not security boundaries. Owner
+approvals remain CLI-only in every harness; enforcement varies (OpenCode
+policies and the Claude settings deny list are stronger than Codex's
+instruction-only rule), and no generated config records a decision for the
+owner.
+
 ## Verification
 
 ```sh
 uv sync --locked
-uv run ruff check src tests
+uv run ruff check src tests scripts
 uv run pytest -q
 ```
 

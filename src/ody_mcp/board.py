@@ -28,7 +28,11 @@ from .application.implementation_acceptance import get_implementation_acceptance
 from .application.implementation_candidates import get_implementation_candidate
 from .application.implementation_checkpoints import list_implementation_checkpoints
 from .application.implementation_reviews import list_review_findings
-from .application.markdown_delivery import read_markdown_delivery
+from .application.markdown_delivery import (
+    MarkdownStory,
+    read_checkpoint_sections,
+    read_markdown_delivery,
+)
 from .application.proposal_document import ProposalBriefError, verify_proposal_brief_matches
 from .application.proposal_queries import (
     ProposalDetail,
@@ -634,43 +638,354 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .edge{display:grid;grid-template-columns:1fr minmax(5rem,auto) 1fr;gap:.65em;align-items:center}
 .edge span{padding:.45em;background:#edf4f6;border-radius:6px;overflow-wrap:anywhere}
 .edge .relation{background:#fff;color:var(--muted)}
+.delivery h2,.delivery h3,.delivery h4{margin:0}
+.delivery-focus{background:#edf5ff;border-radius:12px;padding:1rem;margin:1.2rem 0}
+.delivery-focus ul,.delivery-focus p{margin:.45rem 0 0}
+.delivery-milestone{margin:1.35rem 0}
+.delivery-story{background:#fbfcfe;border:1px solid var(--line);border-radius:12px;
+    padding:1rem;margin:.7rem 0}
+.delivery-story>p{margin:.25rem 0 .6rem}
+.checkpoints{list-style:none;margin:0;padding:0}
+.checkpoint{display:grid;grid-template-columns:2rem minmax(0,1fr) auto;gap:.65rem;align-items:start}
+.checkpoint-number{color:var(--muted);font-variant-numeric:tabular-nums}
+.checkpoint details{margin:.35rem 0;color:var(--muted);font-size:.9rem}
+.badge{display:inline-block;border-radius:1rem;padding:.12rem .6rem;
+    background:#e8edf3;color:#324658;font-size:.8rem;font-weight:650}
+.badge.accepted,.badge.approved{background:#dcf4e7;color:#175139}
+.badge.active{background:#dceaff;color:#163f77}
+.badge.review{background:#fff0cb;color:#674500}
+.badge.blocked{background:#fbe1e4;color:#7c2540}
+.delivery-map .delivery-story{position:relative;margin-left:1.4rem}
+.delivery-map .delivery-milestone{border-inline-start:2px solid #a4bac9;padding-inline-start:1rem}
+.delivery-map .delivery-story::before{content:"";position:absolute;top:1.4rem;right:100%;
+    width:2.4rem;border-top:2px solid #a4bac9}
+.delivery-map .checkpoints{border-inline-start:2px solid #a4bac9;padding-inline-start:.7rem}
+@media(max-width:520px){
+    .checkpoint{grid-template-columns:1.6rem minmax(0,1fr)}
+    .checkpoint>.badge{grid-column:2;justify-self:start}
+}
+.kanban-shell{max-width:1520px}
+.kanban h2{margin:0}
+.kanban-filters label{display:grid;min-width:0;max-width:min(100%,24rem);gap:.25rem}
+.kanban-filters{align-items:end}
+.kanban-columns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.8rem}
+.kanban-lane{margin:0;padding:.7rem;background:#f2f6fa;border-top:4px solid #859ab0}
+.kanban-lane.active{border-top-color:#4b80ce}
+.kanban-lane.review{border-top-color:#bf851e}
+.kanban-lane.accepted{border-top-color:#3a8b63}
+.kanban-lane h3{display:flex;justify-content:space-between;gap:.4rem;margin:0;font-size:1rem}
+.kanban-lane h3 span{font-variant-numeric:tabular-nums;color:var(--muted)}
+.kanban-lane ul{margin:.7rem 0 0}
+.kanban-card{border:1px solid var(--line);border-radius:10px;background:#fff;
+    padding:.75rem;margin:.55rem 0;overflow-wrap:anywhere}
+.kanban-card h4{margin:.25rem 0 .4rem}
+.kanban-card p.kanban-meta{margin:0;font-size:.78rem;color:var(--muted)}
+.kanban-card details{font-size:.85rem;margin-top:.5rem}
+.kanban-story{display:block;font-size:.8rem;margin-bottom:.55rem}
+@media(max-width:780px){.kanban-columns{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:550px){.kanban-columns{grid-template-columns:minmax(0,1fr)}}
+.checkpoint-open{display:block;margin-top:.6rem;font-weight:650;font-size:.86rem}
+.checkpoint-review h2{margin:.35rem 0 .75rem}
+.checkpoint-review section{scroll-margin-top:1rem}
+.checkpoint-review li{border:0;padding:.3rem 0}
+.checkpoint-review ul,.checkpoint-review ol{padding-left:1.45rem}
+.checkpoint-review ul{list-style:disc}
+.checkpoint-review p,.checkpoint-review li{overflow-wrap:anywhere}
 :focus-visible{outline:3px solid #d2812b;outline-offset:2px}
 @media(max-width:480px){.edge{grid-template-columns:1fr}.edge .relation{padding-inline-start:1em}}
 """
 
 
-def markdown_delivery_view(project: Path) -> str:
-    delivery = read_markdown_delivery(project)
-    cards = []
-    for entry in delivery.stories:
-        rows = []
-        for checkpoint in entry.checkpoints:
-            result = (
-                "<details><summary>Recorded result</summary>"
-                f"<pre>{h(checkpoint.result)}</pre></details>"
-                if checkpoint.result
-                else ""
-            )
-            rows.append(
-                f"<strong>{h(checkpoint.title)}</strong> · {h(checkpoint.status)}"
-                f"<br><code>{h(checkpoint.path)}</code>{result}"
-            )
-        cards.append(
-            f"<article class='card'><h3>{h(entry.milestone)} · {h(entry.story.title)}</h3>"
-            f"<p>{h(entry.story.status)}</p><code>{h(entry.story.path)}</code>"
-            + items(rows, "No checkpoint files yet.")
-            + "</article>"
-        )
+def delivery_phase(status: str) -> tuple[str, str]:
+    status = status.strip().casefold()
+    for prefix, phase, title in (
+        ("accepted", "accepted", "Accepted"),
+        ("implemented", "review", "Awaiting review"),
+        ("awaiting", "review", "Awaiting review"),
+        ("ready for review", "review", "Awaiting review"),
+        ("in progress", "active", "In progress"),
+        ("building", "active", "In progress"),
+        ("blocked", "blocked", "Blocked"),
+        ("approved", "approved", "Approved"),
+        ("planned", "planned", "Planned"),
+        ("outline", "planned", "Outline"),
+        ("draft", "planned", "Draft"),
+    ):
+        if status.startswith(prefix):
+            return phase, title
+    return "other", "Recorded status"
+
+
+def _checkpoint_rows(entry: MarkdownStory) -> list[tuple[int, str, str, str, str, str]]:
+    saved = {int(Path(record.path).name[:2]): record for record in entry.checkpoints}
+    outlines = {outline.number: outline for outline in entry.outlines}
+    rows = []
+    for number in sorted(saved.keys() | outlines.keys()):
+        if record := saved.get(number):
+            outline = outlines.get(number)
+            title = (outline.display_title if outline else "") or record.title
+            rows.append((number, title, record.status, record.outcome, record.result, record.path))
+        else:
+            outline = outlines[number]
+            rows.append((number, outline.title, "Outline", outline.outcome, "", ""))
+    return rows
+
+
+def checkpoint_details(outcome: str, result: str, path: str) -> str:
+    if not (outcome or result or path):
+        return ""
     return (
-        "<section><h2>Delivery from project files</h2>"
+        "<details><summary>Checkpoint details</summary>"
+        + (f"<pre>{h(outcome)}</pre>" if outcome else "")
+        + (f"<h4>Recorded result</h4><pre>{h(result)}</pre>" if result else "")
+        + (f"<code>{h(path)}</code>" if path else "")
+        + "</details>"
+    )
+
+
+def _checkpoint_text(body: str) -> str:
+    # Render the project's planning template as text, never as executable HTML.
+    def inline(value: str) -> str:
+        return re.sub(
+            r"`([^`]+)`|\*\*([^*]+)\*\*",
+            lambda match: (
+                f"<code>{match[1]}</code>" if match[1] else f"<strong>{match[2]}</strong>"
+            ),
+            h(value),
+        )
+
+    blocks = []
+    for block in re.split(r"\n[ \t]*\n", body.strip()):
+        lines = re.split(r"\n(?=### |[-*] |\d+\. )", block)
+        list_tag = ""
+        for line in lines:
+            if line.startswith("### "):
+                tag, value = "h3", line[4:]
+            elif match := re.match(r"^([-*]|\d+\.) (.*)", line, re.S):
+                tag = "ol" if match[1][0].isdigit() else "ul"
+                value = match[2]
+            else:
+                tag, value = "p", line
+            if tag != list_tag and list_tag:
+                blocks.append(f"</{list_tag}>")
+                list_tag = ""
+            if tag in {"ol", "ul"}:
+                if not list_tag:
+                    blocks.append(f"<{tag}>")
+                    list_tag = tag
+                blocks.append(f"<li>{inline(value)}</li>")
+            elif value:
+                blocks.append(f"<{tag}>{inline(value)}</{tag}>")
+        if list_tag:
+            blocks.append(f"</{list_tag}>")
+    return "".join(blocks)
+
+
+def checkpoint_review_view(project: Path, query: dict[str, str]) -> str:
+    selected = query.get("checkpoint", "")
+    for entry in read_markdown_delivery(project).stories:
+        for record in entry.checkpoints:
+            if record.path != selected:
+                continue
+            phase, badge = delivery_phase(record.status)
+            display_title = next(
+                title for _, title, _, _, _, path in _checkpoint_rows(entry) if path == selected
+            )
+            sections = read_checkpoint_sections(project, record)
+            back = url(
+                view="pipeline",
+                milestone=query.get("milestone"),
+                delivery_story=query.get("delivery_story"),
+                live=query.get("live"),
+            )
+            story = url(view="stories") + "#" + h(entry.story.path)
+            links = "".join(
+                f"<a href='#section-{index}'>{h(title)}</a>"
+                for index, (title, _) in enumerate(sections)
+            )
+            content = "".join(
+                f"<section id='section-{index}'><h2>{h(title)}</h2>"
+                f"{_checkpoint_text(body)}</section>"
+                for index, (title, body) in enumerate(sections)
+            )
+            return (
+                f"<section class='checkpoint-review'><div class='actions'>"
+                f"<a href='{back}'>Back to board</a><a href='{story}'>Open parent story</a></div>"
+                f"<p class='muted'>{h(entry.milestone.replace('-', ' ').title())} · "
+                f"{h(entry.story.title)}</p><h2>{h(display_title)}</h2>"
+                f"<span class='badge {phase}'>{badge}</span><p>{h(record.status)}</p>"
+                f"<nav aria-label='Checkpoint sections'>{links}</nav></section>"
+                + (f"<div class='checkpoint-review'>{content}</div>" if content else "")
+                + f"<p class='muted'><code>{h(record.path)}</code></p>"
+            )
+    raise KeyError(selected)
+
+
+KANBAN_LANES = {
+    "todo": "To do",
+    "active": "In progress",
+    "review": "Awaiting review",
+    "accepted": "Accepted",
+}
+
+
+def kanban_view(project: Path, query: dict[str, str]) -> str:
+    delivery = read_markdown_delivery(project)
+    milestone = query.get("milestone", "")
+    story = query.get("delivery_story", "")
+    lanes: dict[str, list[str]] = {lane: [] for lane in KANBAN_LANES}
+    for entry in delivery.stories:
+        if milestone and entry.milestone != milestone:
+            continue
+        if story and entry.story.path != story:
+            continue
+        milestone_title = entry.milestone.replace("-", " ").title()
+        parent = url(view="stories", live=query.get("live")) + "#" + h(entry.story.path)
+        for number, title, status, outcome, result, path in _checkpoint_rows(entry):
+            phase, badge = delivery_phase(status)
+            lane = {"blocked": "active"}.get(phase, phase)
+            if lane not in lanes:
+                lane = "todo"
+            lanes[lane].append(
+                f"<li class='kanban-card'><p class='kanban-meta'>{h(milestone_title)}"
+                f" · Checkpoint {number:02d}</p><h4>{h(title)}</h4>"
+                f"<a class='kanban-story' href='{parent}'>{h(entry.story.title)}</a>"
+                f"<span class='badge {phase}' title='{h(status)}'>{badge}</span>"
+                + (
+                    f"<a class='checkpoint-open' href='{
+                        url(
+                            **(
+                                query
+                                | {
+                                    'view': 'checkpoint',
+                                    'checkpoint': path,
+                                }
+                            )
+                        )
+                    }'>Open checkpoint</a>"
+                    if path
+                    else checkpoint_details(outcome, result, path)
+                )
+                + "</li>"
+            )
+
+    def options(values: dict[str, str], selected: str) -> str:
+        return "".join(
+            f"<option value='{h(value)}'{' selected' if value == selected else ''}>"
+            f"{h(title)}</option>"
+            for value, title in values.items()
+        )
+
+    milestones = {
+        entry.milestone: entry.milestone.replace("-", " ").title() for entry in delivery.stories
+    }
+    stories = {entry.story.path: entry.story.title for entry in delivery.stories}
+    filters = (
+        "<form method='get' action='/' class='kanban-filters'>"
+        "<input type='hidden' name='view' value='pipeline'>"
+        + ("<input type='hidden' name='live' value='1'>" if query.get("live") == "1" else "")
+        + "<label>Milestone <select name='milestone'><option value=''>All milestones</option>"
+        + options(milestones, milestone)
+        + "</select></label><label>Story <select name='delivery_story'>"
+        "<option value=''>All stories</option>"
+        + options(stories, story)
+        + "</select></label><button type='submit'>Apply filters</button>"
+        + f"<a href='{url(view='pipeline', live=query.get('live'))}'>Clear filters</a></form>"
+    )
+    columns = "".join(
+        f"<section class='kanban-lane {lane}' aria-labelledby='lane-{lane}'>"
+        f"<h3 id='lane-{lane}'>{title} <span>{len(lanes[lane])}</span></h3>"
+        + (
+            f"<ul>{''.join(lanes[lane])}</ul>"
+            if lanes[lane]
+            else "<p class='muted'>No checkpoints</p>"
+        )
+        + "</section>"
+        for lane, title in KANBAN_LANES.items()
+    )
+    return (
+        "<section class='kanban'><h2>Checkpoint board</h2>"
+        "<p>Checkpoint status follows the saved delivery records.</p>"
+        + (filters if delivery.stories else "")
+        + f"<div class='kanban-columns'>{columns}</div></section>"
+    )
+
+
+def markdown_delivery_view(project: Path, *, graph: bool = False) -> str:
+    delivery = read_markdown_delivery(project)
+    milestones: dict[str, list[str]] = {}
+    outstanding = []
+    checkpoint_count = 0
+    for entry in delivery.stories:
+        anchor = h(entry.story.path)
+        rows = []
+        for number, title, status, outcome, result, path in _checkpoint_rows(entry):
+            checkpoint_count += 1
+            phase, badge = delivery_phase(status)
+            if phase in {"active", "review", "blocked"}:
+                outstanding.append(
+                    f"<li><a href='#{anchor}'>{h(title)}</a> "
+                    f"<span class='badge {phase}'>{badge}</span></li>"
+                )
+            detail = ""
+            if not graph:
+                detail = (
+                    f"<a class='checkpoint-open' href='{url(view='checkpoint', checkpoint=path)}'>"
+                    "Open checkpoint</a>"
+                    if path
+                    else checkpoint_details(outcome, result, path)
+                )
+            rows.append(
+                f"<li class='checkpoint {phase}'>"
+                f"<span class='checkpoint-number'>{number:02d}</span><div>"
+                f"<strong>{h(title)}</strong>{detail}</div>"
+                f"<span class='badge {phase}' title='{h(status)}'>{badge}</span></li>"
+            )
+        checkpoint_list = (
+            f"<ol class='checkpoints'>{''.join(rows)}</ol>"
+            if rows
+            else "<p class='muted'>No checkpoints outlined yet.</p>"
+        )
+        milestones.setdefault(entry.milestone, []).append(
+            f"<article id='{anchor}' class='delivery-story'><h4>{h(entry.story.title)}</h4>"
+            f"<p class='muted'>{h(entry.story.status)}</p>{checkpoint_list}</article>"
+        )
+    if not milestones:
+        return "<section><h2>Delivery plan</h2><p>No delivery stories found.</p></section>"
+    groups = "".join(
+        f"<div class='delivery-milestone'><h3>{h(name.replace('-', ' ').title())}</h3>"
+        + "".join(cards)
+        + "</div>"
+        for name, cards in milestones.items()
+    )
+    focus = ""
+    if not graph:
+        focus = (
+            "<aside class='delivery-focus'><h3>Needs attention</h3>"
+            + (
+                f"<ul>{''.join(outstanding)}</ul>"
+                if outstanding
+                else "<p>No checkpoints recorded as in progress, blocked, or awaiting review.</p>"
+            )
+            + "</aside>"
+        )
+    heading = "Delivery map" if graph else "Delivery plan"
+    explanation = (
+        "<p>Milestones branch into stories. Checkpoints follow the order saved in each story.</p>"
+        if graph
+        else f"<p>{len(delivery.stories)} stories · {checkpoint_count} checkpoints</p>"
+    )
+    return (
+        f"<section class='delivery {'delivery-map' if graph else ''}'><h2>{heading}</h2>"
+        + explanation
+        + focus
+        + groups
         + (
             "<details><summary>Progress and next action</summary>"
             f"<pre>{h(delivery.progress)}</pre></details>"
-            if delivery.progress
+            if delivery.progress and not graph
             else ""
         )
-        + "".join(cards)
-        + ("<p>No delivery stories found.</p>" if not cards else "")
         + "</section>"
     )
 
@@ -682,12 +997,16 @@ def render(
     if Path(summary.repository_root).resolve() != project:
         raise ProjectMismatchError("Database belongs to a different project.")
     view = query.get("view", "pipeline")
-    if view not in TABS and not (_legacy and view == "approvals"):
+    if view not in TABS and view != "checkpoint" and not (_legacy and view == "approvals"):
         view = "pipeline"
 
     live = query.get("live") == "1"
     history = _legacy and view == "approvals" and query.get("history") == "1"
-    query = {key: query[key] for key in ("draft", "story", "page", "live") if key in query}
+    query = {
+        key: query[key]
+        for key in ("draft", "story", "page", "live", "milestone", "delivery_story", "checkpoint")
+        if key in query
+    }
     if history:
         query["history"] = "1"
     try:
@@ -725,7 +1044,11 @@ def render(
     query["view"] = view
     if _legacy and view == "pipeline":
         content = pipeline(project, store, summary, details, stories, query.get("live"))
-    elif view in ("pipeline", "delivery"):
+    elif view == "checkpoint":
+        content = checkpoint_review_view(project, query)
+    elif view == "pipeline":
+        content = kanban_view(project, query)
+    elif view == "delivery":
         content = markdown_delivery_view(project)
     elif view == "stories":
         if "story" in query:
@@ -756,18 +1079,22 @@ def render(
                 delivery_story_summary(load_story(store, story_id), query.get("live"))
                 for story_id in native_ids[:PAGE_SIZE]
             ]
-            content = (
-                "<section><h2>Stories</h2>"
-                "<p>Open one story to see what the owner gets, how to test it, "
-                "and the checkpoints that build it.</p>"
-                + ("".join(cards) if cards else "<p>No delivery stories saved yet.</p>")
-                + (
-                    f'<a href="{url(**(query | {"page": offset // PAGE_SIZE + 2}))}">Next page</a>'
-                    if len(native_ids) > PAGE_SIZE
-                    else ""
+            markdown = read_markdown_delivery(project).stories if not _legacy else []
+            content = markdown_delivery_view(project) if markdown else ""
+            if cards or not markdown:
+                next_page = url(**(query | {"page": offset // PAGE_SIZE + 2}))
+                content += (
+                    "<section><h2>Stories</h2>"
+                    "<p>Open one story to see what the owner gets, how to test it, "
+                    "and the checkpoints that build it.</p>"
+                    + ("".join(cards) if cards else "<p>No delivery stories saved yet.</p>")
+                    + (
+                        f'<a href="{next_page}">Next page</a>'
+                        if len(native_ids) > PAGE_SIZE
+                        else ""
+                    )
+                    + "</section>"
                 )
-                + "</section>"
-            )
     elif view == "approvals":
         switch = url(view="approvals", live=query.get("live"), history=None if history else "1")
         switch_label = "Back to proposals" if history else "View withdrawn proposals"
@@ -800,6 +1127,10 @@ def render(
             )
             + "</section>"
         )
+        if not _legacy and read_markdown_delivery(project).stories:
+            content = markdown_delivery_view(project, graph=True) + (
+                content if stories.total else ""
+            )
 
     refresh = '<meta http-equiv="refresh" content="20">' if live else ""
     toggle = url(**(query | {"live": "" if live else "1"}))
@@ -820,12 +1151,13 @@ def render(
         else f"Approved stories {stories.total} · {count_label} {proposals.total}"
     )
     if not _legacy:
-        counts = f"Approved graph stories {stories.total}"
+        counts = "Project delivery board"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ODy Engineering Board</title>{refresh}<style>{STYLE}</style></head>
-<body><main><header><h1>{h(summary.project)} Engineering Board</h1>
+<body><main class="{"kanban-shell" if view == "pipeline" else ""}">
+<header><h1>{h(summary.project)} Engineering Board</h1>
 <p>{h(technical_status)}</p>
 <p>{h(counts)} · Read at {h(checked)}</p>
 <div class="actions">
