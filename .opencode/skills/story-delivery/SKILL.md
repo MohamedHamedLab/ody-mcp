@@ -11,6 +11,23 @@ instructions about excluded or archived material. Use the consumer's story
 and checkpoint templates when installed, or the copies in this skill's
 templates directory.
 
+## Review the writing before presenting a draft
+
+The Engineering Lead drafts the plan. The Product Orchestrator checks these
+four points before presenting it. Return a weak draft to the Engineering
+Lead for revision before asking the owner to approve it.
+
+1. **Title** — Give the story one customer outcome and each checkpoint one
+   concrete result. For new plans, use the checkpoint's exact title in its story.
+2. **Example** — Carry one concrete case through intent, behavior, design,
+   verification and the handoff to the next checkpoint.
+3. **Design** — Follow the example from input to result. Group by
+   responsibility. Explain what each part achieves and why before naming
+   the files and functions that do it.
+4. **Proof** — Tie each important behavior to a check and its expected
+   result. Say what the owner can try in the app and what needs a technical
+   check.
+
 ## Discuss and save
 
 The Product Orchestrator coordinates the discussion and gives one coherent

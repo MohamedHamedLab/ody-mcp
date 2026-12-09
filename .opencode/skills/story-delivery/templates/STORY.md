@@ -1,4 +1,4 @@
-# [User outcome]
+# [Short action and user outcome, e.g. Review and publish a business profile]
 
 **Status** — Draft for discussion.
 
@@ -10,7 +10,7 @@
 
 ## What should happen
 
-- **Normal case** — [Action and visible result].
+- **Normal case** — [Name one customer example, the action they take and the result they see].
 - **Exception** — [What happens if an action fails or must be refused].
 - **Scope** — [Included capabilities and agreed deferrals].
 - **Requirements** — [Link to the exact section of the feature's requirements].
@@ -23,7 +23,7 @@
 
 ### What we’ll build and why
 
-- [Name each capability or responsibility and why the story needs it. Link the checkpoint plan for exact files and functions].
+- [In the order the customer example flows, name each capability, what it achieves and why the story needs it. Link to checkpoint plans for the file and function details].
 - **Open decision** — [One material choice and its effect, if applicable].
 
 ### How the pieces connect
@@ -32,7 +32,7 @@
 
 ## Checkpoints in order
 
-### Checkpoint [number] — [Outcome]
+### Checkpoint [number] — [Use the exact title in its checkpoint plan]
 
 - **Adds** — [What works by the end of this checkpoint].
 - **Key behavior** — [The relevant rule or refusal, if applicable].
@@ -43,7 +43,7 @@
 
 ## By the end of the story, a user can test
 
-1. [Start as the relevant user in the right workspace].
+1. [Start as the user in the same example, with their workspace and starting facts].
 2. [Perform the action and describe what they should see or what is saved].
 3. [Try the important refusal or recovery case when applicable].
 

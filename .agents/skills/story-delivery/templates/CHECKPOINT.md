@@ -1,4 +1,4 @@
-# [Checkpoint title written as a result]
+# [Short, concrete result, e.g. Calculate which business facts are missing]
 
 **Status** — Draft, waiting for approval.
 **Story** — [Link to STORY.md and the criterion this checkpoint serves].
@@ -33,7 +33,7 @@
 
 ## What proves it
 
-- **Business behavior** — [Which story rule the check proves and the expected result].
+- **Business behavior** — [Use the same example. Give the rule, exact check and expected result].
 - **Design and integration** — [Which connection, data boundary or failure case the check exercises].
 - **Owner walkthrough** — [What to try and what to see, when this checkpoint has an app surface].
 - **Before the change** — [Known baseline or expected failure]. Give exact commands beside the relevant checks.
@@ -42,12 +42,12 @@
 
 ### What we need to achieve
 
-- [What must work together to deliver the business behavior].
+- [Use the same example. Explain the result this checkpoint needs to produce and why it matters to the story].
 
 ### What we’ll build and why
 
-1. **[Responsibility in plain English]** — [What this part does, why it exists and what the next part receives].
-   - **[Exact file and function]** — [Input, action and output for this part].
+1. **[Responsibility in plain English]** — [Explain what this part achieves for the example, why it is needed and what it hands off].
+   - **[Exact file and function]** — [Name only the relevant file and function. Explain its contribution here].
 
 ### How the pieces connect
 
