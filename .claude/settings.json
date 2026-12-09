@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(ody-mcp approve-story:*)",
+      "Bash(uv run ody-mcp approve-story:*)",
+      "Bash(python -m ody_mcp approve-story:*)",
+      "Bash(ody-mcp approve-checkpoint:*)",
+      "Bash(uv run ody-mcp approve-checkpoint:*)",
+      "Bash(python -m ody_mcp approve-checkpoint:*)",
+      "Bash(ody-mcp authorize-implementation:*)",
+      "Bash(uv run ody-mcp authorize-implementation:*)",
+      "Bash(python -m ody_mcp authorize-implementation:*)",
+      "Bash(ody-mcp revoke-implementation:*)",
+      "Bash(uv run ody-mcp revoke-implementation:*)",
+      "Bash(python -m ody_mcp revoke-implementation:*)",
+      "Bash(ody-mcp accept-implementation:*)",
+      "Bash(uv run ody-mcp accept-implementation:*)",
+      "Bash(python -m ody_mcp accept-implementation:*)"
+    ]
+  }
+}

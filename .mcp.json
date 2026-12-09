@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "ody": {
+      "command": "ody-mcp",
+      "args": [
+        "serve",
+        "--project",
+        ".",
+        "--state",
+        ".ody/state/engineering.sqlite3",
+        "--profile",
+        "full"
+      ]
+    }
+  }
+}

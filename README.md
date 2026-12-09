@@ -14,6 +14,9 @@ Ody turns a requirement into clear user behavior, a written specification, small
   <img alt="MCP tools: 37" src="https://img.shields.io/badge/MCP_tools-37-informational">
   <img alt="Schema 22" src="https://img.shields.io/badge/schema-22-purple">
   <img alt="Local stdio" src="https://img.shields.io/badge/transport-stdio-lightgrey">
+  <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-supported-blueviolet">
+  <img alt="Claude Code" src="https://img.shields.io/badge/Claude_Code-supported-blueviolet">
+  <img alt="Codex" src="https://img.shields.io/badge/Codex-supported-blueviolet">
 </p>
 
 ## Why Ody?
@@ -112,6 +115,48 @@ Register the server as `ody` so tool permissions use the `ody_<tool>` action nam
 
 `codemode: false` exposes each Ody tool directly under its `ody_<tool>` name. The reusable agents, skills and permission baseline live in [.opencode](.opencode/README.md).
 
+## Works with OpenCode, Claude Code and Codex
+
+Ody's agents, skills and commands are authored once in `.opencode/` and generated
+into the layouts each harness expects. See [docs/harnesses.md](docs/harnesses.md)
+for the full matrix and per-harness installs.
+
+| Harness | Agents | Skills | Commands | MCP config |
+| --- | --- | --- | --- | --- |
+| OpenCode (canonical) | `.opencode/agents/` | `.opencode/skills/` | `/ody/start` | `opencode.jsonc` |
+| Claude Code | `.claude/agents/` | `.claude/skills/` | `/ody-start` | `.mcp.json` |
+| Codex | `.codex/agents/` | `.agents/skills/` | `ody-start` skill | `.codex/config.toml` |
+
+OpenCode commands keep OpenCode's `agent: product-orchestrator` binding; generated
+Claude and Codex commands do not and run in the active agent. Initialize a
+project with `uv run ody-mcp init ...` first and make sure `ody-mcp` is on
+`PATH` (or adjust the command) and the state path in the generated MCP config.
+
+Regenerate every harness from the canonical source and verify it:
+
+```sh
+python scripts/render_harnesses.py --write
+python scripts/render_harnesses.py --check
+```
+
+Agent/command Markdown (including Codex command-skill Markdown), `CLAUDE.md` and
+Codex agent/config TOML carry a generated marker; copied skills,
+`.claude/settings.json`, `.mcp.json` and the skill manifests are generated but
+unmarked. The `.ody-manifest.json` files are trusted generated metadata that let
+the generator detect and clean deleted or renamed canonical skills; a malformed
+or unsafe manifest makes `--write` refuse cleanup.
+
+Generated configs are convenience wrappers, not security boundaries. Only
+OpenCode is verified end-to-end; the Claude Code and Codex artifacts are
+verified by static tests only, not by running those clients. Claude Code
+collapses path-scoped edit and shell permissions into whole-project
+`Edit`/`Write`/`Bash`, gives the quality engineer broad edit, lets `Skill` load
+any available skill, and does not deny edits to workflow-control files. Codex
+registers the server with `--profile full`, so every role sees the full 37-tool
+surface with no per-agent MCP, skill, subagent, path or web scoping; its
+read-only `features.shell_tool = false` is unverified and owner-command denial
+is instruction-only.
+
 ## The `/ody/` workflow
 
 The OpenCode commands wrap the delivery loop. They prepare work and show evidence; they do not approve it.
@@ -204,7 +249,7 @@ Legacy proposal tables and code remain only for upgrading older databases and re
 - Recorded evidence is **not proof by itself**. Ody does not run your tests, scans or builds; it records what the caller observed against an exact revision and commit.
 - Acceptance means the owner approved this exact commit. It does **not** mean the code is correct.
 - Scope checks report files outside the approved list. They do **not** block edits, and they cannot restrict individual functions or symbols.
-- OpenCode is the only verified end-to-end client. Other clients need real registration, discovery and permission testing.
+- OpenCode is the only verified end-to-end client. Generated Claude Code and Codex artifacts are verified by static tests only, not by running those clients; other clients need real registration, discovery and permission testing.
 - A candidate is the one fixed commit being reviewed. Branches, tags, `HEAD` and dirty trees are rejected on purpose.
 
 ## Documentation and development
@@ -216,6 +261,7 @@ Legacy proposal tables and code remain only for upgrading older databases and re
 - [Migration runbook](docs/migrating-a-project.md) — back up, migrate and verify an existing database.
 - [Roadmap status](docs/roadmap-status.md) — what is built and what is deliberately deferred.
 - [Agent coordination layer](.opencode/README.md) — roles, skills, MCP registration and authority boundaries.
+- [Harness support](docs/harnesses.md) — generating OpenCode, Claude Code and Codex artifacts.
 - [AGENTS.md](AGENTS.md) — the project's agent working agreement.
 
 Verify the repository:
@@ -226,7 +272,7 @@ uv run ruff check src tests
 uv run pytest -q
 ```
 
-The merged release reports `uv run pytest -q` → **1095 passed** and `uv run ruff check src tests` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
+The merged release reports `uv run pytest -q` → **1126 passed** and `uv run ruff check src tests` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
 
 Upgrade an existing database with `uv run ody-mcp migrate --state <database-path>` after taking a backup. Migration preserves earlier records and approvals; it does not manufacture native approvals or Git evidence.
 
