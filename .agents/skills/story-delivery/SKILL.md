@@ -107,3 +107,20 @@ Resolve the authority of the named record before choosing the action. A
 Markdown working-tree result has different evidence from an immutable native
 candidate. Verify its identity against the saved result before presenting it
 as ready, and never infer native acceptance from a Markdown decision.
+
+## Explain a change in a pull request
+
+Use the consumer repository's PR template. Lead with **Feature**, **Problem
+today**, and **After this PR** so a reviewer can tell what the change delivers.
+
+Follow one path from input to output. Give every design group a heading that
+states what it achieves. Explain why that step exists and what it hands off
+before naming files. Under each group, link the important file and function
+and explain its contribution. Group supporting wiring and generated files with
+the behavior they serve. Include a meaningful refusal and design trade-off
+when they affect the review.
+
+For each important behavior, give the expected result, the actual check and
+what it showed. Point the reviewer to one important boundary. Close with what
+the next change inherits, any prerequisite PR, and the actual review status.
+Use a user action, backend input, or developer task that belongs to this PR.
