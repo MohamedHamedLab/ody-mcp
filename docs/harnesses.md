@@ -24,6 +24,10 @@ skills, extra MCP tools) come from the hardcoded `AGENT_CAPABILITIES` map in the
 generator, because the harness formats describe capabilities differently.
 Commands come from `.opencode/commands/ody/*.md`.
 
+Generated Claude and Codex bodies retain OpenCode's `## Operating profile`
+line. The harness tool list, not that prose line, is authoritative for what the
+agent can actually do.
+
 Markers identify the files the generator fully owns:
 
 - Generated and marked (Markdown):
@@ -81,8 +85,16 @@ uv run ody-mcp init --project <path> --state <path> --name "<name>"
 ```
 
 The generated MCP configs invoke `ody-mcp` directly, so it must be on `PATH`
-(for example via `uv run` or an installed console script). Adjust the state
-path from `.ody/state/engineering.sqlite3` if your project uses another file.
+(for example via `uv run` or an installed console script):
+
+```sh
+uv tool install --editable /path/to/ody-mcp
+```
+
+The generated configs default to `.ody/state/engineering.sqlite3` so they run
+immediately. Keep that default for portability. For a real project, move the
+state database outside the agent's worktree, update the state path in each
+generated config, and use a separate database for experiments.
 
 ### OpenCode
 
@@ -97,12 +109,13 @@ end-to-end.
 Generated files:
 
 - `.claude/agents/<name>.md` — one subagent per role, with `name`, quoted
-  `description`, `model: inherit`, a `tools:` list and a `skills:` list. Each
-  allowed subagent gets its own `Agent(<type>)` rule; there is no combined
-  `Agent(a, b, c)` token.
+  `description`, `model: inherit`, a `tools:` list and a `skills:` list. A
+  subagent definition that may delegate gets the `Agent` tool. `Agent(<type>)`
+  restrictions apply only to main-thread `claude --agent` runs, not to subagent
+  definitions, so these generated files do not enforce per-type delegation.
 - `.claude/commands/ody-<command>.md` — flat slash commands.
 - `.claude/skills/<skill>/...` — byte-for-byte copies of canonical skills.
-- `.claude/CLAUDE.md` — imports `AGENTS.md` and points at the orchestrator.
+- `.claude/CLAUDE.md` — imports `../AGENTS.md` and points at the orchestrator.
 - `.mcp.json` — registers the `ody` MCP server.
 - `.claude/settings.json` — a `permissions.deny` list for owner-only commands.
 
@@ -141,11 +154,16 @@ Generated files:
 Codex command names are skill names: `ody-start` (no slash). The generated
 commands do **not** bind to the orchestrator; they run in the active agent.
 
+Trust the project before use: in an untrusted project `.codex/` is ignored, so
+trust the project first.
+
 Codex limitations and unverified behavior:
 
 - `.codex/config.toml` registers the server with `--profile full`, so every role
   sees the full 37-tool MCP surface. There is no per-agent MCP tool scoping.
-- No per-agent skill or subagent scoping.
+- The generated agents do not configure per-agent skill lists; Codex supports
+  skill config, but this generator does not emit it.
+- No per-agent subagent scoping.
 - No path-scoped edits.
 - No per-agent web toggle.
 - `features.shell_tool = false` is emitted for read-only roles, but per-role

@@ -7,10 +7,7 @@ tools:
   - Grep
   - Glob
   - Skill
-  - Agent(product-analyst)
-  - Agent(research-specialist)
-  - Agent(independent-reviewer)
-  - Agent(engineering-lead)
+  - Agent
   - mcp__ody__analyze_impact
   - mcp__ody__check_implementation_scope
   - mcp__ody__get_acceptance_readiness

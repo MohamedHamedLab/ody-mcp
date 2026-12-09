@@ -58,7 +58,7 @@ owner.
 
 ```sh
 uv sync --locked
-uv run ruff check src tests
+uv run ruff check src tests scripts
 uv run pytest -q
 ```
 

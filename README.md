@@ -87,7 +87,7 @@ uv run ody-mcp serve \
   --board --board-port 8344
 ```
 
-`init` creates the local database for one project. `serve` starts the stdio MCP server and the read-only board on loopback. Keep the state database outside the agent's worktree, and use a separate database for experiments.
+`init` creates the local database for one project. `serve` starts the stdio MCP server and the read-only board on loopback. The generated harness configs default to `.ody/state/engineering.sqlite3` so they run immediately. For a real project, move the state database outside the agent's worktree, update the state path in each generated config, and use a separate database for experiments.
 
 ## Register with OpenCode
 
@@ -154,9 +154,10 @@ collapses path-scoped edit and shell permissions into whole-project
 `Edit`/`Write`/`Bash`, gives the quality engineer broad edit, lets `Skill` load
 any available skill, and does not deny edits to workflow-control files. Codex
 registers the server with `--profile full`, so every role sees the full 37-tool
-surface with no per-agent MCP, skill, subagent, path or web scoping; its
-read-only `features.shell_tool = false` is unverified and owner-command denial
-is instruction-only.
+surface with no per-agent MCP, subagent, path or web scoping; the generated
+agents do not configure per-agent skill lists even though Codex supports skill
+config. Its read-only `features.shell_tool = false` is unverified and
+owner-command denial is instruction-only.
 
 ## Write the requirement
 
@@ -231,7 +232,7 @@ The OpenCode commands wrap the delivery loop. They prepare work and show evidenc
 
 ## Owner-only decisions 🔐
 
-These commands are interactive and run in the owner's terminal. Agents cannot run them, and the bundled OpenCode policies block recognizable approval commands.
+These commands are interactive and run in the owner's terminal. OpenCode policies and Claude settings block recognizable command forms; Codex relies on instructions. No generated config records the decision for the owner.
 
 | Command | Decision recorded |
 | --- | --- |
@@ -318,11 +319,11 @@ Verify the repository:
 
 ```sh
 uv sync --locked
-uv run ruff check src tests
+uv run ruff check src tests scripts
 uv run pytest -q
 ```
 
-The merged release reports `uv run pytest -q` → **1126 passed** and `uv run ruff check src tests` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
+The merged release reports `uv run pytest -q` → **1134 passed** and `uv run ruff check src tests scripts` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
 
 Upgrade an existing database with `uv run ody-mcp migrate --state <database-path>` after taking a backup. Migration preserves earlier records and approvals; it does not manufacture native approvals or Git evidence.
 
