@@ -42,7 +42,7 @@ Markers identify the files the generator fully owns:
 - Local configuration: `.mcp.json`, `.claude/settings.json` and
   `.codex/config.toml` are user-editable and preserved. Regeneration adds a
   missing Ody server or missing owner-only deny rules and leaves every other
-  setting and byte alone. `.codex/config.toml` starts with a neutral comment,
+  setting unchanged. `.codex/config.toml` starts with a neutral comment,
   not a generated marker.
 
 The `.ody-manifest.json` files are trusted generated metadata. `skills` lists
@@ -194,8 +194,9 @@ Codex limitations and unverified behavior:
 - Claude Code collapses path-scoped edit and shell permissions to whole-project
   `Edit`/`Write`/`Bash`, and its generated settings do not deny edits to
   workflow-control files.
-- Codex uses `--profile full` with no per-agent MCP, skill or subagent scoping,
-  no path-scoped edits, no per-agent web toggle, and instruction-only
+- Codex uses `--profile full`; the generated agents do not configure per-agent
+  MCP, skill or subagent lists, so Codex capabilities are inherited.
+  No path-scoped edits, no per-agent web toggle, and instruction-only
   owner-command denial. Per-role shell suppression is unverified.
 - The owner still runs `approve-story`, `approve-checkpoint`,
   `authorize-implementation`, `revoke-implementation` and
