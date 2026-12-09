@@ -743,6 +743,27 @@ def _stale_prune_candidates(stale_paths: list[str], base: Path) -> set[Path]:
 LOCAL_CONFIGS = {".mcp.json", ".codex/config.toml", ".claude/settings.json"}
 
 
+MCP_ODY_SHAPE_ERROR = (
+    ".mcp.json: mcpServers.ody must be an object with a non-empty 'command' "
+    "and a string 'args' list"
+)
+CODEX_ODY_SHAPE_ERROR = (
+    ".codex/config.toml: [mcp_servers.ody] must be a table with a non-empty "
+    "'command' and a string 'args' list"
+)
+
+
+def _validate_ody_server(entry: object, message: str) -> None:
+    if not isinstance(entry, dict):
+        raise ValueError(message)
+    command = entry.get("command")
+    args = entry.get("args")
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError(message)
+    if not isinstance(args, list) or not all(isinstance(item, str) for item in args):
+        raise ValueError(message)
+
+
 def _with_local_config(
     expected: dict[str, bytes], *, write: bool
 ) -> dict[str, bytes]:
@@ -780,8 +801,8 @@ def _with_local_config(
                 expected_config = json.loads(expected[rel])
                 servers["ody"] = expected_config["mcpServers"]["ody"]
                 current = _json_text(config).encode("utf-8")
-            elif not isinstance(servers["ody"], dict):
-                raise ValueError(f"{rel}: mcpServers.ody must be an object")
+            else:
+                _validate_ody_server(servers["ody"], MCP_ODY_SHAPE_ERROR)
 
         elif rel == ".claude/settings.json":
             try:
@@ -843,6 +864,8 @@ def _with_local_config(
                     '".ody/state/engineering.sqlite3", "--profile", "full"]\n'
                 )
                 current = text.encode("utf-8")
+            else:
+                _validate_ody_server(servers["ody"], CODEX_ODY_SHAPE_ERROR)
 
         resolved[rel] = current
     return resolved

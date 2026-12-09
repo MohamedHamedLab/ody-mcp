@@ -764,7 +764,7 @@ def test_local_mcp_config_check_requires_ody_and_write_adds_it(
     assert generator.run_check(expected) == 0
 
 
-def test_local_codex_config_check_requires_ody_and_write_appends(
+def test_local_codex_config_write_appends_ody_and_preserves_enabled_false(
     tmp_path, monkeypatch
 ):
     generator = _isolated_generator(monkeypatch, tmp_path)
@@ -826,12 +826,83 @@ def test_local_mcp_config_with_custom_state_path_passes_check(
     assert generator.run_check(expected) == 0
 
 
+def test_local_mcp_config_rejects_ody_without_command(tmp_path, monkeypatch):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".mcp.json"
+    original = json.dumps({"mcpServers": {"ody": {"args": ["serve"]}}})
+    path.write_text(original, encoding="utf-8")
+    expected = {".mcp.json": generator._json_text(generator.MCP_SERVER).encode()}
+
+    assert generator.run_check(expected) == 1
+    assert generator.run_write(expected) == 1
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_local_mcp_config_rejects_non_string_args(tmp_path, monkeypatch):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".mcp.json"
+    path.write_text(
+        json.dumps(
+            {"mcpServers": {"ody": {"command": "ody-mcp", "args": ["serve", 5]}}}
+        ),
+        encoding="utf-8",
+    )
+    expected = {".mcp.json": generator._json_text(generator.MCP_SERVER).encode()}
+
+    assert generator.run_check(expected) == 1
+
+
+def test_local_codex_config_rejects_ody_without_command(tmp_path, monkeypatch):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text('[mcp_servers.ody]\nargs = ["serve"]\n', encoding="utf-8")
+    expected = {".codex/config.toml": generator.CODEX_CONFIG.encode()}
+
+    assert generator.run_check(expected) == 1
+
+
+def test_local_codex_config_rejects_non_string_args(tmp_path, monkeypatch):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '[mcp_servers.ody]\ncommand = "ody-mcp"\nargs = ["serve", 5]\n',
+        encoding="utf-8",
+    )
+    expected = {".codex/config.toml": generator.CODEX_CONFIG.encode()}
+
+    assert generator.run_check(expected) == 1
+
+
+def test_local_codex_config_custom_command_and_args_passes_check(
+    tmp_path, monkeypatch
+):
+    generator = _isolated_generator(monkeypatch, tmp_path)
+    path = tmp_path / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '[mcp_servers.ody]\ncommand = "custom-mcp"\n'
+        'args = ["serve", "--state", "custom.sqlite3"]\n',
+        encoding="utf-8",
+    )
+    expected = {".codex/config.toml": generator.CODEX_CONFIG.encode()}
+
+    assert generator.run_check(expected) == 0
+
+
 def test_regeneration_preserves_local_config_and_restores_owner_denials(tmp_path, monkeypatch):
     generator = _isolated_generator(monkeypatch, tmp_path)
     (tmp_path / ".codex").mkdir()
     (tmp_path / ".claude").mkdir()
-    codex = b'[mcp_servers.ody]\nargs = ["--state", "custom.sqlite3"]\n'
-    mcp = b'{"mcpServers":{"ody":{"args":["custom.sqlite3"]},"personal":{}}}\n'
+    codex = (
+        b'[mcp_servers.ody]\ncommand = "ody-mcp"\n'
+        b'args = ["--state", "custom.sqlite3"]\n'
+    )
+    mcp = (
+        b'{"mcpServers":{"ody":{"command":"ody-mcp",'
+        b'"args":["custom.sqlite3"]},"personal":{}}}\n'
+    )
     (tmp_path / ".codex/config.toml").write_bytes(codex)
     (tmp_path / ".mcp.json").write_bytes(mcp)
     settings = tmp_path / ".claude/settings.json"
