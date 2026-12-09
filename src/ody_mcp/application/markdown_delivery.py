@@ -14,10 +14,18 @@ class DeliveryRecord(BaseModel):
     result: str
 
 
+class CheckpointOutline(BaseModel):
+    number: int
+    title: str
+    outcome: str
+    display_title: str = ""
+
+
 class MarkdownStory(BaseModel):
     milestone: str
     story: DeliveryRecord
     checkpoints: list[DeliveryRecord]
+    outlines: list[CheckpointOutline] = []
 
 
 class MarkdownDelivery(BaseModel):
@@ -31,6 +39,15 @@ def _read(path: Path) -> str:
         return ""
     with path.open(encoding="utf-8") as source:
         return source.read(64_000)
+
+
+def read_checkpoint_sections(project: Path, record: DeliveryRecord) -> list[tuple[str, str]]:
+    root = project.resolve()
+    path = root / record.path
+    if not path.is_relative_to(root / "delivery"):
+        return []
+    parts = re.split(r"^## ([^\n]+)\n", _read(path), flags=re.M)
+    return list(zip(parts[1::2], parts[2::2], strict=True))
 
 
 def _section(markdown: str, title: str) -> str:
@@ -54,6 +71,20 @@ def _record(root: Path, path: Path) -> DeliveryRecord | None:
     )
 
 
+def _checkpoint_outlines(markdown: str) -> list[CheckpointOutline]:
+    section = _section(markdown, "Checkpoints in order")
+    numbered = re.compile(r"^(\d+)\. \*\*(.+?)\*\* — (.*(?:\n[ \t]+[^\n]+)*)", re.M)
+    if entries := list(numbered.finditer(section)):
+        return [
+            CheckpointOutline(number=int(number), title=title, outcome=" ".join(body.split()))
+            for number, title, body in (entry.groups() for entry in entries)
+        ]
+    return [
+        CheckpointOutline(number=int(number), title=title, outcome="", display_title=title)
+        for number, title in re.findall(r"^### Checkpoint (\d+) — (.+)$", section, re.M)
+    ]
+
+
 def read_markdown_delivery(project: Path, milestone: str | None = None) -> MarkdownDelivery:
     project = project.resolve()
     delivery = project / "delivery"
@@ -70,7 +101,14 @@ def read_markdown_delivery(project: Path, milestone: str | None = None) -> Markd
             record = _record(project, child)
             if record is not None:
                 checkpoints.append(record)
-        stories.append(MarkdownStory(milestone=name, story=story, checkpoints=checkpoints))
+        stories.append(
+            MarkdownStory(
+                milestone=name,
+                story=story,
+                checkpoints=checkpoints,
+                outlines=_checkpoint_outlines(_read(path)),
+            )
+        )
     return MarkdownDelivery(
         progress=_read(delivery / "PROGRESS.md"),
         stories=stories,
