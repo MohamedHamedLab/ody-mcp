@@ -8,5 +8,6 @@ relevant delivery Markdown, then inspect affected code and tests. Explain why
 each proposed story is a useful outcome and which accepted work it depends on.
 Have the Engineering Lead save native story drafts with checkpoint outlines.
 Give the owner the next decision. Keep source edits for an approved checkpoint.
+The owner still has to approve the story before a checkpoint plan can start.
 
 The owner's message is the argument.
