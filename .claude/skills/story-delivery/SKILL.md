@@ -111,7 +111,10 @@ as ready, and never infer native acceptance from a Markdown decision.
 ## Explain a change in a pull request
 
 Use the consumer repository's PR template. Lead with **Problem and outcome**.
-Name the feature and the current gap. Under **After this PR**, give a concrete
+Under **Problem today**, name the existing action and the specific result it
+cannot deliver. Include the extra step it requires if that is the problem.
+State it as current behavior in one or two sentences. Use a plain description
+of the missing capability in **Feature**. Under **After this PR**, give a concrete
 starting state, action, and result a reviewer can look for. For a backend-only
 or tooling change, use a real test input or developer command.
 

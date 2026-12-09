@@ -1,7 +1,7 @@
 ## Problem and outcome
 
 - **Feature** — [Name the capability or workflow being changed.]
-- **Problem today** — [Explain the gap from the user or developer’s perspective.]
+- **Problem today** — [Name the existing action and the specific result it cannot deliver. Include the extra step it requires if that is the problem.]
 - **After this PR** — [Give a concrete starting state, the action or check to run, and the exact result to expect.]
 
 ## How the solution works
