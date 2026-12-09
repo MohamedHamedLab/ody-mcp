@@ -234,7 +234,7 @@ def test_v20_upgrade_preserves_checkpoint_events_and_acceptance_links(
         accepted = _record(store, preview, checkpoint=checkpoint.id).acceptance
         checkpoint_before = get_implementation_checkpoint(store, checkpoint.id)
 
-    assert store.migrate_schema() == 21
+    assert store.migrate_schema() == 22
     assert get_implementation_checkpoint(store, checkpoint.id) == checkpoint_before
     assert get_implementation_acceptance(store, candidate.id) == accepted
     with store.connect(require_schema=True) as connection:

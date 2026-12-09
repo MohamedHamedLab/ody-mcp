@@ -10,8 +10,8 @@ Ody-governed engineering work.
 | `product-orchestrator` | primary | Owner-facing coordination, adaptive delegation, synthesis |
 | `product-analyst` | subagent | Product discovery, requirements, outcomes, ambiguity |
 | `research-specialist` | subagent | Focused investigation, source assessment, evidence |
-| `independent-reviewer` | subagent | Independent challenge of interpretations and proposals |
-| `engineering-lead` | subagent | Engineering formalization, impact analysis, proposals, delivery |
+| `independent-reviewer` | subagent | Independent challenge of interpretations and proposed work |
+| `engineering-lead` | subagent | Native story and checkpoint planning, impact analysis, delivery |
 | `software-architect` | subagent | Technical design, alternatives, trade-offs |
 | `implementation-engineer` | subagent | Authorized implementation and test-driven development |
 | `quality-engineer` | subagent | Independent verification and evidence assessment |
@@ -42,10 +42,10 @@ their caller.
 | `architecture-explanation` | Explaining existing systems and concepts |
 | `research-methodology` | Focused investigation and comparison of alternatives |
 | `evidence-assessment` | Source quality, sufficiency and uncertainty |
-| `independent-challenge` | Assumption and proposal red-teaming |
+| `independent-challenge` | Assumption and design red-teaming |
 | `impact-analysis` | Affected engineering knowledge and relationships |
-| `engineering-proposals` | Ody proposal drafting, revision and validation |
-| `implementation-engineering` | Authorized, test-driven implementation |
+| `story-delivery` | Native stories, checkpoint plans, approval, evidence and acceptance |
+| `implementation-engineering` | Authorized, test-driven development |
 | `verification` | Tests, regression checks and verification evidence |
 | `code-review` | Diff review against criteria and scope, severity and blocking |
 
@@ -70,7 +70,8 @@ Add the server to the consuming project's OpenCode configuration:
           "uv", "run", "--directory", "/path/to/ody-mcp",
           "ody-mcp", "serve",
           "--project", "/path/to/project",
-          "--state", "/path/to/engineering.sqlite3"
+          "--state", "/path/to/engineering.sqlite3",
+          "--profile", "full"
         ]
       }
     }
@@ -88,22 +89,30 @@ The shared permission baseline also denies OpenCode's generic Code Mode
 
 | Role | Ody access | File editing and shell |
 | --- | --- | --- |
-| Orchestrator, Analyst, Researcher, Reviewer, Architect | Knowledge reads, proposal reads and validation | Denied |
-| Engineering Lead | Reads, validation, draft and revision | Edits limited to proposal JSON under `.ody/proposals/`. Shell denied. |
-| Implementation Engineer | Knowledge reads, proposal reads and validation | Per-operation confirmation within authorized implementation scope |
-| Quality Engineer | Knowledge reads, proposal reads and validation | Per-operation confirmation for edits in test paths and for verification commands |
+| Orchestrator, Analyst, Researcher, Reviewer, Architect | Knowledge reads and delivery reads | Denied |
+| Engineering Lead | Reads, native story drafting, checkpoint planning | Edits limited to delivery Markdown. Shell denied. |
+| Implementation Engineer | Knowledge reads, checkpoint and evidence tools | Per-operation confirmation within authorized implementation scope |
+| Quality Engineer | Knowledge reads, evidence and review tools | Per-operation confirmation for edits in test paths and for verification commands |
 
-The owner approves and applies an exact proposal revision interactively with
-`uv run ody-mcp approve ...`. The owner then authorizes implementation of the
-selected scope with `uv run ody-mcp authorize-implementation ...`. The Engineering
-Lead and Implementation Engineer check the saved contract and its freshness
-before edits. Proposal implementation contracts require schema v7.
-The Quality Engineer returns evidence from actual checks to the Engineering
-Lead, including the acceptance criteria covered and any unresolved failures.
-On schema v6 or later, it can request confirmation to record those observations
-in Ody. For contract work, it records the contract ID and checked acceptance
-criteria, then retrieves verification for the checked commit. Other team roles
-can retrieve the stored evidence.
+The owner reviews and approves an exact native story revision and each
+checkpoint plan interactively:
+
+```bash
+uv run ody-mcp approve-story --state "$ody_state" --story "$ody_story_id" --revision "$ody_revision"
+uv run ody-mcp approve-checkpoint --state "$ody_state" --checkpoint "$ody_checkpoint_id"
+```
+
+After implementation and review, the owner accepts the exact candidate:
+
+```bash
+uv run ody-mcp accept-implementation --state "$ody_state" --candidate "$ody_candidate_id" --checkpoint "$ody_checkpoint_id"
+```
+
+The Engineering Lead and Implementation Engineer check the saved approval,
+scope and freshness before edits. The Quality Engineer returns evidence from
+actual checks to the Engineering Lead, including the acceptance criteria
+covered and any unresolved failures, and records it against the exact record
+revision and Git commit. Other team roles can retrieve the stored evidence.
 
 Use interactive permission prompts and review individual operations with
 **Allow once**. OpenCode's `--auto` flag and previously saved **Allow always**
@@ -114,7 +123,6 @@ can reach the database or start other processes. Treat approval as cooperative
 governance. Stronger isolation requires a host boundary between agent execution
 and the owner's approval process and state.
 
-For nested proposal payloads, the Engineering Lead can use `operations_file`
-on the existing draft and revision tools. Ody reads the JSON from the project's
-`.ody/proposals/` directory and validates it before storing an immutable
-revision. Inline JSON arrays continue to work.
+Legacy proposal tools and tables remain only for upgrading older databases and
+reading historical approvals. They are not exposed by the MCP server, the CLI,
+or the default board.

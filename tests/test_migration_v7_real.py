@@ -500,7 +500,7 @@ def test_genuine_v7_database_migrates_to_v8_without_data_loss(tmp_path):
 
     store = ProjectStore(database)
 
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 21
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 22
 
     after = _snapshot(database)
 

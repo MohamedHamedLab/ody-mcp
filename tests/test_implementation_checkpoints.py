@@ -581,7 +581,7 @@ def test_a_named_check_round_trips_without_changing_the_schema(project_store, ap
 
     checkpoint = _start(project_store, contract, plan_value=submitted)
 
-    assert CURRENT_SCHEMA_VERSION == 21
+    assert CURRENT_SCHEMA_VERSION == 22
     stored = get_implementation_checkpoint(project_store, checkpoint.id).checkpoint
     assert stored.plan == submitted
     assert stored.plan.checks[0].name == "Preserves provenance"
@@ -1261,7 +1261,7 @@ def test_fresh_database_uses_current_schema_with_both_checkpoint_tables(tmp_path
     store.initialize(repository, "Fresh Project")
 
     with sqlite3.connect(store.database_path) as connection:
-        assert CURRENT_SCHEMA_VERSION == 21
+        assert CURRENT_SCHEMA_VERSION == 22
         version = connection.execute(
             "SELECT value FROM metadata WHERE key = 'schema_version'"
         ).fetchone()[0]
@@ -1407,7 +1407,7 @@ def test_migration_from_simulated_sixteen_adds_tables_and_keeps_the_graph(tmp_pa
         connection.execute("DROP TABLE implementation_checkpoints")
         connection.execute("UPDATE metadata SET value = 16 WHERE key = 'schema_version'")
 
-    assert store.migrate_schema() == 21
+    assert store.migrate_schema() == 22
 
     with sqlite3.connect(store.database_path) as connection:
         assert (
@@ -1432,7 +1432,7 @@ def test_migration_from_simulated_sixteen_adds_tables_and_keeps_the_graph(tmp_pa
         }
 
     # A second migration is a no-op.
-    assert store.migrate_schema() == 21
+    assert store.migrate_schema() == 22
     assert store.get_summary().graph_revision == before_graph
 
     with store.connect(require_schema=True) as connection:
@@ -1478,7 +1478,7 @@ async def test_checkpoint_tools_are_registered_and_start_reads_back(
         )
 
     names = {tool.name for tool in tools.tools}
-    assert len(tools.tools) == 42
+    assert len(tools.tools) == 37
     assert {
         "start_implementation_checkpoint",
         "record_implementation_checkpoint_update",

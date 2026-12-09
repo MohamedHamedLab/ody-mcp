@@ -34,7 +34,7 @@ from ody_mcp.domain.proposals import CreateRecord, ProposalRevision, ProposalSta
 from ody_mcp.error_mapping import public_failure
 from ody_mcp.errors import ErrorCode
 from ody_mcp.proposal_store import ProposalStateError, proposal_digest
-from ody_mcp.server import build_server
+from ody_mcp.server import build_server as runtime_server
 from ody_mcp.store import SchemaUpgradeRequiredError
 
 
@@ -401,3 +401,7 @@ def test_withdrawal_rejects_blank_arguments(project_store, arguments):
     assert failure is not None
     assert failure.code is ErrorCode.INVALID_ARGUMENT
     assert isinstance(error.value, ProposalWithdrawalError)
+
+
+def build_server(*args, **kwargs):
+    return runtime_server(*args, _legacy=True, **kwargs)

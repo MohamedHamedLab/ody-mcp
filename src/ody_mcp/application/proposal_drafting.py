@@ -5,10 +5,13 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..domain.delivery import DeliveryStoryPlan
+from ..domain.implementation import ImplementationScopeArgumentError
 from ..domain.proposals import (
     ChangeOperation,
     OpenQuestion,
     ProposalProvenance,
+    ProposalReviewBrief,
     ProposalRevision,
     ProposalStatus,
 )
@@ -53,6 +56,12 @@ class DraftChangeRequest(BaseModel):
     operations: tuple[ChangeOperation, ...] = Field(min_length=1)
     open_questions: tuple[OpenQuestion, ...] = ()
     provenance: ProposalProvenance | None = None
+    review_brief: ProposalReviewBrief | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    delivery_story: DeliveryStoryPlan | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ReviseProposalRequest(BaseModel):
@@ -68,6 +77,12 @@ class ReviseProposalRequest(BaseModel):
     operations: tuple[ChangeOperation, ...] = Field(min_length=1)
     open_questions: tuple[OpenQuestion, ...] = ()
     provenance: ProposalProvenance | None = None
+    review_brief: ProposalReviewBrief | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    delivery_story: DeliveryStoryPlan | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 def _replayed_revision(receipt: RequestReceipt, digest: str) -> ProposalRevision:
@@ -89,6 +104,8 @@ def draft_proposal(
     open_questions: tuple[OpenQuestion, ...] = (),
     expected_graph_revision: int,
     provenance: ProposalProvenance | None = None,
+    review_brief: ProposalReviewBrief | None = None,
+    delivery_story: DeliveryStoryPlan | None = None,
     request_id: UUID | None = None,
 ) -> ProposalRevision:
     """
@@ -113,6 +130,8 @@ def draft_proposal(
             operations=tuple(operations),
             open_questions=tuple(open_questions),
             provenance=provenance,
+            review_brief=review_brief,
+            delivery_story=delivery_story,
         )
         digest = request_digest(request)
 
@@ -144,6 +163,8 @@ def draft_proposal(
             open_questions=tuple(open_questions),
             created_at=datetime.now(UTC),
             provenance=provenance,
+            review_brief=review_brief,
+            delivery_story=delivery_story,
         )
 
         insert_proposal(connection, revision)
@@ -176,6 +197,8 @@ def revise_proposal(
     operations: tuple[ChangeOperation, ...],
     open_questions: tuple[OpenQuestion, ...] = (),
     provenance: ProposalProvenance | None = None,
+    review_brief: ProposalReviewBrief | None = None,
+    delivery_story: DeliveryStoryPlan | None = None,
     request_id: UUID | None = None,
 ) -> ProposalRevision:
     """
@@ -202,6 +225,8 @@ def revise_proposal(
             operations=tuple(operations),
             open_questions=tuple(open_questions),
             provenance=provenance,
+            review_brief=review_brief,
+            delivery_story=delivery_story,
         )
         digest = request_digest(request)
 
@@ -243,10 +268,14 @@ def revise_proposal(
                 f"but current revision is {proposal['current_revision']}."
             )
 
+        prior = load_revision(connection, proposal_id, expected_proposal_revision)
+        if (prior.delivery_story is None) != (delivery_story is None):
+            raise ImplementationScopeArgumentError(
+                "Revise delivery stories through save_delivery_story and proposals through "
+                "revise_proposal."
+            )
         if provenance is None:
-            provenance = load_revision(
-                connection, proposal_id, expected_proposal_revision
-            ).provenance
+            provenance = prior.provenance
 
         revision = ProposalRevision(
             proposal_id=proposal_id,
@@ -259,6 +288,8 @@ def revise_proposal(
             open_questions=tuple(open_questions),
             created_at=datetime.now(UTC),
             provenance=provenance,
+            review_brief=review_brief,
+            delivery_story=delivery_story,
         )
 
         try:

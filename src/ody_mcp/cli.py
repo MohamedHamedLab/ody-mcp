@@ -49,6 +49,7 @@ from .application.contract_document import (
     render_contract_document,
     verify_contract_brief_matches,
 )
+from .application.delivery_stories import approve_delivery_story, get_delivery_story
 from .application.engineering_handoff import get_engineering_handoff
 from .application.generated_markdown import write_atomically
 from .application.implementation_acceptance import (
@@ -75,6 +76,7 @@ from .application.implementation_contract_revocation import (
     preview_contract_revision_revocation,
     revoke_contract_revision,
 )
+from .application.native_delivery import approve_native_story, get_native_story
 from .application.project_status import render_project_status_for
 from .application.proposal_approval import (
     ProposalPreview,
@@ -113,6 +115,7 @@ from .implementation_store import (
     authorize_implementation,
     preview_implementation_scope,
 )
+from .integrations.git import resolve_commit
 from .profiles import PROFILE_NAMES
 from .server import build_server
 from .store import (
@@ -135,7 +138,7 @@ def _baseline_commit(value: str) -> str:
     return value
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser(*, _legacy: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Ody engineering knowledge and governance")
 
     commands = parser.add_subparsers(
@@ -277,25 +280,26 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write the traceability document to this path instead of the default .ody path.",
     )
 
-    proposal_brief_parser = commands.add_parser(
-        "proposal-brief",
-        help="Render one proposal revision as a digest-bound Markdown brief.",
-        description=(
-            "Render one exact proposal revision as a generated Markdown brief: what "
-            "it changes, the full text of each record, relationships, open questions "
-            "and whether it is ready for approval. Read-only: no prompt and no "
-            "database writes. The default path is "
-            ".ody/proposals/proposal-<id>-r<n>.md under the project root."
-        ),
-    )
-    proposal_brief_parser.add_argument("--state", type=Path, required=True)
-    proposal_brief_parser.add_argument("--proposal", type=UUID, required=True)
-    proposal_brief_parser.add_argument("--revision", type=int, required=True)
-    proposal_brief_parser.add_argument(
-        "--out",
-        type=Path,
-        help="Write the brief to this path instead of the default .ody path.",
-    )
+    if _legacy:
+        proposal_brief_parser = commands.add_parser(
+            "proposal-brief",
+            help="Render one proposal revision as a digest-bound Markdown brief.",
+            description=(
+                "Render one exact proposal revision as a generated Markdown brief: what "
+                "it changes, the full text of each record, relationships, open questions "
+                "and whether it is ready for approval. Read-only: no prompt and no "
+                "database writes. The default path is "
+                ".ody/proposals/proposal-<id>-r<n>.md under the project root."
+            ),
+        )
+        proposal_brief_parser.add_argument("--state", type=Path, required=True)
+        proposal_brief_parser.add_argument("--proposal", type=UUID, required=True)
+        proposal_brief_parser.add_argument("--revision", type=int, required=True)
+        proposal_brief_parser.add_argument(
+            "--out",
+            type=Path,
+            help="Write the brief to this path instead of the default .ody path.",
+        )
 
     contract_brief_parser = commands.add_parser(
         "contract-brief",
@@ -328,17 +332,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     contract_parser = commands.add_parser(
         "authorize-implementation",
-        help=(
-            "Preview and separately authorize a proposal's implementation scope "
-            "or one contract revision."
-        ),
+        help="Preview and authorize one implementation contract revision.",
     )
     contract_parser.add_argument("--state", type=Path, required=True)
-    contract_parser.add_argument(
-        "--proposal",
-        type=UUID,
-        help="Applied proposal whose implementation scope is being authorized.",
-    )
+    if _legacy:
+        contract_parser.set_defaults(legacy_authorization=True)
+        contract_parser.add_argument(
+            "--proposal",
+            type=UUID,
+            help="Applied proposal whose implementation scope is being authorized.",
+        )
+    else:
+        contract_parser.set_defaults(proposal=None)
     contract_parser.add_argument(
         "--contract",
         type=UUID,
@@ -434,36 +439,49 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    approve_parser = commands.add_parser(
-        "approve",
-        help="Preview and explicitly approve one proposal revision.",
-        description=(
-            "Preview one exact proposal revision, require interactive "
-            "confirmation, then approve and apply it atomically. "
-            "The approver is resolved from --approver, then "
-            "ODY_APPROVER, then getpass.getuser(). This is a "
-            "cooperative governance boundary, not an authenticated "
-            "security boundary."
-        ),
+    if _legacy:
+        approve_parser = commands.add_parser(
+            "approve",
+            help="Preview and explicitly approve one proposal revision.",
+            description=(
+                "Preview one exact proposal revision, require interactive "
+                "confirmation, then approve and apply it atomically. "
+                "The approver is resolved from --approver, then "
+                "ODY_APPROVER, then getpass.getuser(). This is a "
+                "cooperative governance boundary, not an authenticated "
+                "security boundary."
+            ),
+        )
+        approve_parser.add_argument("--state", type=Path, required=True)
+        approve_parser.add_argument("--proposal", type=UUID, required=True)
+        approve_parser.add_argument("--revision", type=int, required=True)
+        approve_parser.add_argument(
+            "--file",
+            type=Path,
+            help=(
+                "A rendered proposal brief. When supplied, it must carry the same "
+                "proposal, revision and digest as the stored revision or approval is "
+                "refused before prompting."
+            ),
+        )
+        approve_parser.add_argument(
+            "--approver",
+            help=(
+                "Approver name. Falls back to ODY_APPROVER, then "
+                "getpass.getuser(). The name is unverified local input."
+            ),
+        )
+
+    approve_story_parser = commands.add_parser(
+        "approve-story", help="Review and approve one exact delivery story and its scope."
     )
-    approve_parser.add_argument("--state", type=Path, required=True)
-    approve_parser.add_argument("--proposal", type=UUID, required=True)
-    approve_parser.add_argument("--revision", type=int, required=True)
-    approve_parser.add_argument(
-        "--file",
-        type=Path,
-        help=(
-            "A rendered proposal brief. When supplied, it must carry the same "
-            "proposal, revision and digest as the stored revision or approval is "
-            "refused before prompting."
-        ),
-    )
-    approve_parser.add_argument(
-        "--approver",
-        help=(
-            "Approver name. Falls back to ODY_APPROVER, then "
-            "getpass.getuser(). The name is unverified local input."
-        ),
+    approve_story_parser.add_argument("--state", type=Path, required=True)
+    approve_story_parser.add_argument("--story", type=UUID, required=True)
+    approve_story_parser.add_argument("--revision", type=int, required=True)
+    approve_story_parser.add_argument("--approver")
+    approve_story_parser.set_defaults(legacy=_legacy)
+    approve_story_parser.add_argument(
+        "--allow-dirty", action="store_true", help="Record existing working tree changes."
     )
 
     approve_checkpoint_parser = commands.add_parser(
@@ -687,6 +705,11 @@ def _render_preview(preview: ProposalPreview) -> None:
     )
     print(f"Summary: {preview.summary}")
     print(f"Rationale: {preview.rationale}")
+    if preview.review_brief is not None:
+        for heading, bullets in preview.review_brief.sections():
+            print(heading)
+            for bullet in bullets:
+                print(f"- {bullet}")
 
     if preview.provenance is not None:
         if preview.provenance.original_owner_intent is not None:
@@ -803,6 +826,91 @@ def _render_approval(approval: Approval) -> None:
     print(f"- Proposal revision: {approval.proposal_revision}")
     print(f"- Digest: {approval.proposal_digest}")
     print(f"- Graph revision: {approval.base_graph_revision} -> {approval.applied_graph_revision}")
+
+
+def _run_native_story_approval(store: ProjectStore, args: argparse.Namespace) -> None:
+    story = get_native_story(store, args.story)
+    if story.revision != args.revision:
+        raise ImplementationScopeArgumentError("The requested story revision is no longer current.")
+    if story.status == "approved":
+        print("This story is already approved.")
+        return
+    print(f"{story.plan.title} · revision {story.revision}")
+    print(story.plan.model_dump_json(indent=2))
+    baseline = resolve_commit(store.get_summary().repository_root, "HEAD")
+    print(f"Baseline commit: {baseline}")
+    print(f"Story digest: {story.digest}")
+    approver = _resolve_approver(args.approver)
+    if not _confirm(f"Approve this story for the graph as {approver}? [y/N]: "):
+        print("Story approval cancelled.")
+        return
+    approve_native_story(
+        store,
+        story.id,
+        story.revision,
+        approver=approver,
+        expected_digest=story.digest,
+        baseline_commit=baseline,
+        allow_dirty=args.allow_dirty,
+    )
+    print("Story approved. Prepare its first checkpoint for owner approval before building.")
+
+
+def _run_story_approval(store: ProjectStore, args: argparse.Namespace) -> None:
+    _require_interactive_terminal()
+    if not args.legacy:
+        _run_native_story_approval(store, args)
+        return
+    story = get_delivery_story(store, args.story)
+    if story.revision != args.revision:
+        raise ImplementationScopeArgumentError("The requested story revision is no longer current.")
+    if story.status != "draft":
+        print(f"This story is already {story.status}. No changes were made.")
+        return
+    preview = preview_proposal(store, story.id, story.revision)
+    if not preview.eligible_for_approval:
+        for question in story.open_questions:
+            if question.blocking:
+                print(f"Blocking question: {question.question}")
+        for issue in preview.validation.issues:
+            print(issue.message)
+        raise ImplementationScopeArgumentError("Resolve the story review issues before approval.")
+    plan = story.plan
+    baseline = resolve_commit(store.get_summary().repository_root, "HEAD")
+    print(f"{plan.title} · revision {story.revision}")
+    print(f"Outcome: {plan.outcome}")
+    print(f"For: {plan.actor}. Benefit: {plan.benefit}")
+    print(f"Source: {plan.source}")
+    print("Expected behavior:")
+    for rule in plan.expected_behavior:
+        print(f"- {rule}")
+    print(f"Approach: {plan.approach}")
+    print(f"End-to-end check: {plan.end_to_end_check}")
+    print("Checkpoints:")
+    for step in plan.checkpoints:
+        print(f"- {step.title}: {step.outcome}")
+        print(f"  Check: {step.check}")
+    for question in story.open_questions:
+        print(f"Open question: {question.question}")
+    print("Allowed paths: " + ", ".join(plan.allowed_paths))
+    print(f"Baseline commit: {baseline}")
+    print(f"Story digest: {story.digest}")
+    if args.allow_dirty:
+        print("Existing working-tree changes will be recorded as pre-existing.")
+    approver = _resolve_approver(args.approver)
+    if not _confirm(f"Approve this story scope as {approver}? [y/N]: "):
+        print("Story approval cancelled.")
+        return
+    approve_delivery_story(
+        store,
+        story.id,
+        story.revision,
+        approver=approver,
+        expected_digest=story.digest,
+        baseline_commit=baseline,
+        allow_dirty=args.allow_dirty,
+    )
+    print("Story approved. Prepare its first checkpoint for owner approval before building.")
 
 
 def _run_approval(
@@ -1283,6 +1391,13 @@ def _validate_implementation_authorization_arguments(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
 ) -> None:
+    if (
+        not hasattr(args, "legacy_authorization")
+        and args.proposal is None
+        and args.contract is None
+    ):
+        parser.error("provide --contract for the contract revision you want to authorize.")
+
     if (args.proposal is None) == (args.contract is None):
         parser.error("provide exactly one of --proposal or --contract")
 
@@ -1910,8 +2025,8 @@ def _run_acceptance_brief(store: ProjectStore, args: argparse.Namespace) -> None
     print(target)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = _build_parser()
+def main(argv: Sequence[str] | None = None, *, _legacy: bool = False) -> None:
+    parser = _build_parser(_legacy=_legacy)
     args = parser.parse_args(argv)
 
     try:
@@ -2008,6 +2123,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         elif args.command == "approve":
             _run_approval(parser, store, args)
+
+        elif args.command == "approve-story":
+            _run_story_approval(store, args)
 
         elif args.command == "approve-checkpoint":
             _run_checkpoint_approval(parser, store, args)

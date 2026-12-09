@@ -36,6 +36,7 @@ from ..domain.checkpoints import (
     ImplementationPlan,
     canonical_plan_json,
 )
+from ..domain.delivery import NativeScopeApproval
 from ..domain.implementation import (
     ImplementationContract,
     ImplementationScope,
@@ -46,7 +47,9 @@ from ..domain.knowledge import Behavior
 from ..domain.text import SingleLineTextError, ensure_single_line
 from ..implementation_store import load_contract
 from ..integrations.git import GitError, changed_entries, is_ancestor, resolve_commit
+from ..proposal_store import load_revision
 from ..store import ProjectStore, require_schema_version
+from .delivery_stories import delivery_steps, is_delivery_contract, native_delivery_steps
 from .implementation_baseline import load_contract_baseline
 from .implementation_contract_freshness import FreshnessSeverity, evaluate_contract_freshness
 from .scope_check import classify_path
@@ -488,6 +491,50 @@ def start_implementation_checkpoint(
         contract = load_current_checkpoint_contract(connection, contract_id, revision)
         validate_plan_for_scope(plan, contract.scope, contract_revision=revision)
         repository, contract_baseline = _require_baseline(connection, contract_id, revision)
+        baseline_commit = (
+            _checkpoint_baseline(repository, contract_baseline)
+            if schema_version >= WITHDRAWAL_SCHEMA
+            else None
+        )
+        approval = contract.scope.approval
+        if isinstance(approval, NativeScopeApproval):
+            steps = native_delivery_steps(connection, approval.story_id)
+        else:
+            story_revision = load_revision(
+                connection,
+                approval.proposal_id,
+                approval.proposal_revision,
+            )
+            steps = (
+                delivery_steps(connection, story_revision, approved=True)
+                if story_revision.delivery_story is not None
+                else None
+            )
+        if steps is not None:
+            step = next((item for item in steps if item.status != "accepted"), None)
+            if step is None:
+                raise ImplementationCheckpointArgumentError(
+                    "All checkpoints in this story have already been accepted."
+                )
+            if step.contract_id != contract_id or step.title != title or step.outcome != objective:
+                raise ImplementationCheckpointArgumentError(
+                    "Use the scope, title and outcome of the next story checkpoint, "
+                    f"{step.title!r}."
+                )
+            if {check.criterion_id for check in plan.checks} != {
+                str(criterion.id) for criterion in step.criteria
+            }:
+                raise ImplementationCheckpointArgumentError(
+                    "The plan must include every check for this checkpoint, including the "
+                    "end-to-end story check on the final checkpoint."
+                )
+            for prior in steps:
+                if prior.accepted_commit is not None and not is_ancestor(
+                    repository, prior.accepted_commit, baseline_commit
+                ):
+                    raise ImplementationCheckpointArgumentError(
+                        "The checkpoint must build on the previously accepted story commits."
+                    )
 
         active = connection.execute(
             f"""
@@ -530,8 +577,7 @@ def start_implementation_checkpoint(
                 now,
             ),
         )
-        if schema_version >= WITHDRAWAL_SCHEMA:
-            baseline_commit = _checkpoint_baseline(repository, contract_baseline)
+        if baseline_commit is not None:
             connection.execute(
                 "UPDATE implementation_checkpoints SET baseline_commit = ? WHERE id = ?",
                 (baseline_commit, str(checkpoint_id)),
@@ -560,6 +606,19 @@ def record_implementation_checkpoint_update(
         _require_schema(connection)
         row = _select_checkpoint(connection, checkpoint_id)
         current = row["status"]
+        if (
+            kind == "progress"
+            and row["candidate_id"]
+            and is_delivery_contract(connection, row["contract_id"])
+        ):
+            accepted = connection.execute(
+                "SELECT 1 FROM implementation_acceptances WHERE checkpoint_id = ?",
+                (str(checkpoint_id),),
+            ).fetchone()
+            if accepted is not None:
+                raise ImplementationCheckpointArgumentError(
+                    "This story checkpoint is already accepted. Continue with the next checkpoint."
+                )
         target = _target_status(kind, current)
         if kind in ("progress", "blocker_resolved"):
             load_current_checkpoint_contract(

@@ -40,34 +40,10 @@ Before modifying software, establish:
 - Important constraints and dependencies.
 - The verification strategy.
 
-Retrieve relevant Ody knowledge when it could change the
-implementation. Distinguish agreed knowledge from draft
-proposals.
-
-A validated proposal is not implementation authorization.
-Approval of engineering knowledge does not by itself
-authorize source-code changes.
+Read the agreed requirements, the linked story, and the owner-approved checkpoint in delivery/.
 
 If essential information is missing, ask the smallest
 clarifying question that unblocks the work.
-
-## Checkpoints
-
-Start a checkpoint only under an authorized, non-revoked contract revision,
-with a structured plan: approach, responsibilities, files, functions, new
-concepts, exclusions, decisions needed, checks and risks. A checkpoint begins
-`proposed`; it is not permission to work. Work begins only after the owner
-approves the plan.
-
-Read the generated brief, then implement only inside the contract's allowed
-paths. Record progress and blockers as checkpoint events. Register the
-immutable commit as the candidate; a branch, tag, `HEAD` or dirty tree is not a
-candidate. After implementation, produce the checkpoint report of what was
-built and observed.
-
-If the work needs scope the contract does not allow, stop, report it and
-request a new contract revision through the Engineering Lead. Never widen
-scope yourself.
 
 ## Investigate First
 
@@ -179,7 +155,8 @@ not as a file inventory.
 Do not approve your own implementation, declare acceptance
 or silently change agreed requirements.
 
-Do not draft or apply engineering proposals unless the
-assigned role explicitly permits it.
-
 Do not bypass security, approval or verification controls.
+
+## Delivery handoff
+
+Explain the implemented solution in the order one input moves through it. Say what each responsibility achieves and why it exists, and attach the actual file and function to that step.

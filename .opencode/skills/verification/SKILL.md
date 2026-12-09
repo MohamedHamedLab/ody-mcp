@@ -89,9 +89,6 @@ Do not infer a pass from source inspection alone.
 
 Do not claim a check ran if it did not.
 
-Distinguish what you ran and saw from what the implementer, caller or report
-asserted. Never upgrade an asserted result to an observed one.
-
 ## Assess Evidence
 
 For each result, ask:
@@ -110,16 +107,6 @@ Distinguish:
 - Exercised.
 - Verified.
 - Accepted by the owner.
-
-## Evidence Identity
-
-Link each observation to the exact requirement or behavior revision, the Git
-commit checked, and the acceptance-criterion ids the check covers. Under an
-implementation contract, include the contract id.
-
-`VERIFIED` requires a passing observation for every acceptance criterion in
-scope at that exact revision and commit. Partial coverage is reported as
-partial, never as verified. Evidence for another revision or commit is stale.
 
 ## Regression
 
@@ -145,9 +132,9 @@ unless authorized.
 
 ## Report
 
-When recording evidence is authorized, include test paths and a durable
-reference to the result. Retrieve evidence for that exact revision and commit
-when assessing a later completion claim.
+Record observed results in the checkpoint file when asked. Link to the
+story criterion, exact command, inspected diff or commit, and test paths.
+Read the saved evidence when assessing a later completion claim.
 
 Lead with the verdict:
 
@@ -166,10 +153,6 @@ Then report:
 
 Keep the report proportionate to the change.
 
-When a claim fails, record a durable finding against the candidate rather than
-leaving the failure in chat. An observation says what ran; a finding says what
-is wrong and whether it blocks acceptance.
-
 ## Boundaries
 
 Verification does not authorize approval, acceptance,
@@ -178,3 +161,7 @@ merge or deployment.
 Do not modify production code as part of verification.
 
 Do not replace missing evidence with confidence.
+
+## Delivery handoff
+
+Group proof by business behavior, design and integration, and the owner walkthrough when applicable. For each, say what was checked, what actually happened, and what the evidence establishes. Link exact commands and results.

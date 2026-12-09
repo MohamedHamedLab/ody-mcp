@@ -52,6 +52,7 @@ from .acceptance import (
     _load_candidate,
     readiness_for_connection,
 )
+from .delivery_stories import is_delivery_contract
 from .implementation_checkpoints import (
     ImplementationCheckpointArgumentError,
     _select_checkpoint,
@@ -479,7 +480,21 @@ def _validated_checkpoint(
     checkpoint_id: UUID | None,
 ) -> UUID | None:
     if checkpoint_id is None:
-        return None
+        if not is_delivery_contract(connection, candidate.contract_id):
+            return None
+        attached = connection.execute(
+            """
+            SELECT id FROM implementation_checkpoints
+            WHERE candidate_id = ? AND status IN ('candidate_ready', 'completed')
+            ORDER BY created_at DESC, id DESC LIMIT 1
+            """,
+            (str(candidate.id),),
+        ).fetchone()
+        if attached is None:
+            raise ImplementationAcceptanceArgumentError(
+                "Attach this story candidate to its approved checkpoint before acceptance."
+            )
+        checkpoint_id = UUID(attached["id"])
     try:
         row = _select_checkpoint(connection, checkpoint_id)
     except ImplementationCheckpointArgumentError as error:

@@ -151,9 +151,10 @@ Implementation evidence and implementation scope are **revision-pinned**:
   or behavior, and criterion ids must belong to that exact behavior revision.
   It is stored append-only in
   [`evidence_store.py`](../src/ody_mcp/evidence_store.py).
-- An implementation contract names an exact applied proposal revision and
-  approval digest, and the exact `(record id, record revision)` pairs in scope,
-  together with `authorized_graph_revision`. It is stored in
+- An implementation contract names an exact native story approval revision and
+  digest (or a legacy applied proposal revision and approval), and the exact
+  `(record id, record revision)` pairs in scope, together with
+  `authorized_graph_revision`. It is stored in
   [`implementation_store.py`](../src/ody_mcp/implementation_store.py).
 
 The consequence is easy to get wrong: **a current relationship is not proof
@@ -212,25 +213,28 @@ constraints. The exact clauses verified are:
 - `engineering_relationships.source_id -> engineering_records.id ON DELETE RESTRICT`
 - `engineering_relationships.target_id -> engineering_records.id ON DELETE RESTRICT`
 - `implementation_evidence.(record_id, record_revision) -> engineering_record_revisions(record_id, revision) ON DELETE RESTRICT`
-- `change_proposal_revisions.proposal_id -> change_proposals.id ON DELETE RESTRICT`
-- `proposal_approvals.proposal_id -> change_proposals.id ON DELETE RESTRICT`
-- `proposal_approvals.(proposal_id, proposal_revision) -> change_proposal_revisions(proposal_id, revision) ON DELETE RESTRICT`
-- `implementation_contracts.proposal_id -> proposal_approvals.proposal_id` (no `ON DELETE` clause; SQLite applies the default `NO ACTION`)
+- `native_delivery_story_approvals.(story_id, revision) -> native_delivery_story_revisions(story_id, revision) ON DELETE RESTRICT`
+- `native_delivery_story_graph_records.story_id -> native_delivery_story_approvals.story_id ON DELETE RESTRICT`
+- `implementation_authorities.story_id -> native_delivery_story_approvals.story_id`
+- `implementation_contracts.proposal_id -> implementation_authorities.id` (the column keeps its historical name; it stores a story or legacy proposal authority id)
+- Legacy proposal tables retain their original foreign keys for upgrade and history.
 
-Approvals and contracts pin proposals and scopes, not record rows directly.
+Approvals and contracts pin story approvals or legacy proposals, and scopes,
+not record rows directly.
 Records are protected by their revisions, the evidence recorded against those
 revisions, and the relationship endpoints that reference them. Deleting a
 record with a revision raises a foreign-key error and leaves the record
 readable.
 
-A record is retired or superseded only by a change that goes through the
-proposal workflow and is owner-approved. Retiring a record changes
-authoritative knowledge, so it needs the same authority as any other change.
+A record is retired or superseded only by a change that goes through the owner
+approval workflow and is authorized. Retiring a record changes authoritative
+knowledge, so it needs the same authority as any other change.
 
 The `retire_record` change operation is **not implemented**. There is no
 supported path to retire a record today. A retirement operation would be added
-to the proposal operation union. It would apply as a new record revision marked
-retired, leaving all historical references intact.
+to the supported change operations. It would apply as a new record revision
+marked retired, leaving all historical references intact.
 
-Withdrawal is different. Withdrawing a draft abandons a proposal; it does not
-retire knowledge, delete history or change any engineering record.
+Withdrawal is different. Withdrawing a draft story or checkpoint plan abandons
+that draft; it does not retire knowledge, delete history or change any
+engineering record.

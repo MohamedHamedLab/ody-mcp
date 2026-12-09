@@ -411,12 +411,12 @@ def test_genuine_v8_database_migrates_to_v9_without_data_loss(tmp_path):
 
     store = ProjectStore(database)
 
-    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 21
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION == 22
 
     after = _snapshot(database)
 
     with sqlite3.connect(database) as connection:
-        assert get_schema_version(connection) == 21
+        assert get_schema_version(connection) == 22
 
         revision_columns = {
             row[1]: row

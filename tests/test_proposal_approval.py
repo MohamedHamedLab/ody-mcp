@@ -17,7 +17,8 @@ from ody_mcp.application.proposal_approval import (
     preview_proposal,
 )
 from ody_mcp.application.proposal_workflow import ProposalValidator
-from ody_mcp.cli import _render_preview, main
+from ody_mcp.cli import _render_preview
+from ody_mcp.cli import main as runtime_main
 from ody_mcp.domain.knowledge import (
     AcceptanceCriterion,
     Behavior,
@@ -1397,6 +1398,7 @@ def test_cli_fails_loudly_when_an_applied_proposal_has_no_approval(
     )
 
     with project_store.connect() as connection:
+        connection.execute("DELETE FROM implementation_authorities")
         connection.execute("DELETE FROM proposal_approvals")
 
     before = snapshot(project_store)
@@ -2383,3 +2385,7 @@ def test_approve_accepts_a_matching_expected_project(
     )
 
     assert outcome.newly_applied
+
+
+def main(argv):
+    return runtime_main(argv, _legacy=True)

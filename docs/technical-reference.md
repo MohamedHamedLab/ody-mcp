@@ -16,7 +16,6 @@ Ody. For a walkthrough with a concrete example, start with the
 | `status` | Inspect project identity, schema version, and graph revision. |
 | `handoff` | Print the read-only engineering handoff bundle as JSON. |
 | `brief` | Render one checkpoint plan as a locked Markdown brief with a plan digest. |
-| `proposal-brief` | Render one proposal revision as a digest-bound Markdown brief to read before `approve`. |
 | `contract-brief` | Render one contract revision as a digest-bound Markdown brief to read before `authorize-implementation`. |
 | `report` | Render one checkpoint report of what was built and observed. |
 | `status-report` | Render the engineering handoff as a generated project status document. |
@@ -24,7 +23,7 @@ Ody. For a walkthrough with a concrete example, start with the
 | `migrate` | Upgrade an existing database explicitly. |
 | `serve` | Launch a local stdio MCP server from a configured client; `--profile` selects `reader`, `drafter`, `implementer`, `reviewer` or `full` (default). |
 | `story-graph` | Export a story graph for a Git commit as Mermaid. |
-| `approve` | Preview and apply an exact proposal revision in the owner’s terminal. |
+| `approve-story` | Preview and approve one exact native story revision in the owner's terminal. |
 | `approve-checkpoint` | Preview a proposed checkpoint and its plan, then approve it to start work. |
 | `withdraw-checkpoint` | Retire a proposed checkpoint with an owner-attributed reason and preserve its plan. |
 | `authorize-implementation` | Authorize an exact implementation scope or one contract revision as the owner. |
@@ -34,85 +33,51 @@ Ody. For a walkthrough with a concrete example, start with the
 
 Run `uv run ody-mcp --help` for the command list or use `--help` on a subcommand.
 
-## Proposals and validation
+## Native stories and approval
 
-A proposal records intended changes and open questions against a base graph
-revision. The base graph revision is recorded and shown for context, but it is
-not a freshness gate: unrelated work elsewhere in the graph does not invalidate
-a proposal. A revision is stale only when a record it creates already exists, a
-record it revises has moved, a relationship it argues about changed, a decision
-that actively constrains one of its touched records changed since drafting, or a
-relationship incident to a touched record was retired elsewhere. Each revision
-has a digest and remains in history. Optional `provenance` carries the original
-owner intent, explicit owner decisions, and source references. The Lead can
-submit operations inline or use a JSON document under `.ody/proposals/`.
-[Proposal authoring skill](../.opencode/skills/engineering-proposals/SKILL.md)
+A delivery story records the owner-facing outcome, the expected behavior, an
+end-to-end check, the allowed paths and an ordered checkpoint outline. Saving
+a draft writes a versioned story revision; it does not change engineering
+knowledge or approve work. Each revision carries a SHA-256 digest.
 
-Validation simulates the proposed operations in a rollback transaction. Use its
-result to see whether the revision is current, whether its touched records,
-relationships and constraining decisions are still in the expected state,
-whether changes apply cleanly, and whether blocking questions need a decision.
-The owner decides whether the proposal describes the behavior the team should
-build.
+`save_delivery_story` saves a draft and its ordered checkpoints without
+creating a proposal. Pass the story ID and expected revision to revise a
+current draft. The story can link existing requirement and decision ids or
+introduce reviewed new requirements. Open questions must be resolved before a
+native story is saved for approval.
 
-`draft_change` and `revise_proposal` accept an optional `request_id`. Reusing
-it with an identical payload replays the original proposal or revision instead
-of writing a second one. Reusing it with different content, or across the two
-operations, raises a conflict. Receipts are stored in schema v8 and replay
-survives reopening the database; on schema v5-v7 the same tools work without
-request ids.
+`get_delivery_story` reads the latest story revision and derives each
+checkpoint's state from its contract and acceptance records.
 
-## Human approval
+The owner approves one exact story revision with the interactive
+`approve-story` command. On confirmation Ody records the story and its planned
+checkpoint behaviors in the graph, links its requirements and decisions, and
+establishes the exact execution authority for each checkpoint in one
+transaction. Approval is idempotent for the same revision and digest and
+refuses a changed revision. Approval applies only to the exact revision that
+was shown.
 
-Set `ody_proposal_id` and `ody_revision` to the exact values returned by the
-Lead. The owner runs the command in an interactive terminal and confirms
-after reading its preview. Without an interactive stdin and stdout, the
-command refuses with `AUTHORIZATION_REQUIRED`.
-
-```bash
-uv run ody-mcp approve \
-  --state "$ody_state" --proposal "$ody_proposal_id" --revision "$ody_revision"
-```
-
-Ody builds the preview from a read-only snapshot that is rolled back before
-the prompt. The preview shows the project name, id and repository root; the
-proposal id, title, revision, status and eligibility; the exact SHA-256 digest;
-the base and current graph revision; the summary, rationale and provenance
-(owner intent, owner decisions and source references); record creations;
-revised records with their current and proposed content, field changes and
-added, removed or changed acceptance criteria; relationship additions and
-retirements with source and target titles and any problems; blocking and
-non-blocking open questions; validation issues; and any existing approval.
-
-On confirmation, Ody re-reads and re-verifies everything in one
-`BEGIN IMMEDIATE` transaction using the previewed digest and project identity.
-Approval therefore applies only to the exact revision that was shown. Repeating
-approval for the same applied revision and digest is idempotent and returns the
-existing approval. Repeating it for a different revision or digest fails with
-`APPROVAL_MISMATCH` or a digest mismatch and changes nothing. Approval applies
-once per proposal. [Approval implementation](../src/ody_mcp/application/proposal_approval.py)
+Proposal tables and proposal modules remain available only to upgrade older
+databases and read historical approvals. They are not exposed by the MCP
+server, the default CLI or the default board.
 
 ## Implementation authorization
 
-After a proposal is applied, the owner selects which approved requirement
-and behavior revisions may be implemented. Set `ody_record_id` to an eligible
-record ID. Repeat `--record` for a subset of the proposal, or omit it to
-preview all eligible records.
+After the owner approves a story, Ody records the implementation authority and
+a contract revision for each planned checkpoint. The owner can also authorize
+one exact contract revision directly when a checkpoint scope is revised.
 
 ```bash
 uv run ody-mcp authorize-implementation \
-  --state "$ody_state" --proposal "$ody_proposal_id" --revision "$ody_revision" \
-  --record "$ody_record_id" \
-  --baseline-commit "$ody_baseline_commit" \
-  --allow src/ody_mcp --allow tests --prohibit docs \
-  --exclude "Does not cover the MCP transport."
+  --state "$ody_state" --contract "$ody_contract_id" --revision "$ody_revision"
 ```
 
 `--baseline-commit` records the commit the work starts from. At authorization
 Ody resolves that commit in the project repository and fails if it does not
 exist; a commit records committed content only, never uncommitted edits.
 `--allow` and `--prohibit` record relative repository paths the work may and
-must not touch; repeat either flag for multiple paths. `--prohibit` is the
+must not touch when the owner is staging or revising a scope; repeat either
+flag for multiple paths. `--prohibit` is the
 path-level control and takes precedence over `--allow`. `--exclude` records a
 human-readable statement of what the contract does not cover; it is not a path
 pattern, receives no path validation or normalisation and is stored as
@@ -156,12 +121,11 @@ uv run ody-mcp authorize-implementation \
 Add `--file <path>` with a rendered contract brief to check its contract id,
 revision and digest before the prompt. A stale brief is refused naming both
 digests and nothing is applied; a malformed or wrong-kind file fails with
-`INVALID_ARGUMENT`. `--file` is not valid in `--proposal` mode. Without
-`--file`, the command behaves exactly as before.
+`INVALID_ARGUMENT`. Without `--file`, the command behaves as before.
 
 The command shows the contract ID, requested and current revision, state,
-creation time, rationale and revision digest; the proposal ID, approval ID,
-proposal revision and digest; the baseline commit, allowed and prohibited
+creation time, rationale and revision digest; the native story ID and digest
+(or the legacy proposal ID and approval); the baseline commit, allowed and prohibited
 paths, exclusion statements, assumptions, open questions, work type and every
 scoped record with its kind, revision, title, statement and acceptance
 criteria; the repository root, resolved baseline and current working-tree
@@ -209,7 +173,7 @@ alongside the Ody contract and review the scope for each checkpoint.
 
 ## MCP server and tools
 
-Ody exposes **42 tools** over local stdio. The server uses the Python
+Ody exposes **37 tools** over local stdio. The server uses the Python
 `mcp` SDK and returns structured results. [Tool registration](../src/ody_mcp/server.py)
 Every tool, whether it reads or writes, the profiles that expose it, and its
 principal failure are listed in the [tool inventory](tool-inventory.md).
@@ -217,16 +181,16 @@ principal failure are listed in the [tool inventory](tool-inventory.md).
 ### Operating profiles
 
 `serve --profile` selects how much of the tool surface the server exposes.
-`full` is the default and exposes all 42 tools. The other profiles are
+`full` is the default and exposes all 37 tools. The other profiles are
 cumulative over `reader`:
 
 | Profile | Tools | Adds |
 | --- | --- | --- |
-| `reader` | 28 | Read-only tools only. Excludes `validate_proposal`, which runs `BEGIN IMMEDIATE`. |
-| `drafter` | 32 | `draft_change`, `revise_proposal`, `withdraw_proposal`, `validate_proposal`. |
-| `implementer` | 35 | `record_implementation_evidence`, `revise_implementation_contract`, `register_implementation_candidate`, `start_implementation_checkpoint`, `record_implementation_checkpoint_update`, `attach_implementation_candidate`, `complete_implementation_checkpoint`. |
-| `reviewer` | 31 | `record_implementation_review`, `record_review_finding`, `update_review_finding`. |
-| `full` | 42 | Every registered tool. |
+| `reader` | 26 | Read-only tools only. |
+| `drafter` | 27 | `save_delivery_story`. |
+| `implementer` | 33 | `record_implementation_evidence`, `revise_implementation_contract`, `register_implementation_candidate`, `start_implementation_checkpoint`, `record_implementation_checkpoint_update`, `attach_implementation_candidate`, `complete_implementation_checkpoint`. |
+| `reviewer` | 29 | `record_implementation_review`, `record_review_finding`, `update_review_finding`. |
+| `full` | 37 | Every registered tool. |
 
 The store mode must match the profile: `reader` requires a read-only store and
 every other profile requires a read-write store. A mismatch is a startup error
@@ -258,17 +222,18 @@ the `graph_revision`. The capability flags include `request_receipts`,
 A client can compare these values with what it expects to detect an outdated
 or incompatible server. Ody does not perform that comparison itself.
 
-### Knowledge and impact (12 tools)
+### Knowledge and impact (13 tools)
 
 | Tool | Result |
 | --- | --- |
 | `get_project_summary` | Project identity, version and schema details, capabilities, and graph revision. |
+| `get_markdown_delivery` | Delivery progress, stories and checkpoint results read from project Markdown. |
 | `get_engineering_handoff` | The bounded, read-only context a fresh session needs: project, approved context, contract freshness and validation, active checkpoint, candidate, derived verification, reviews for the candidate, recorded acceptance and its drift, blockers and available next actions. |
 | `get_record` | Latest, exact, or as-of-graph-revision version of an engineering record. |
 | `list_records` | Paginated records with an optional kind filter. |
 | `search_records` | Unicode NFC, case-folded substring search across current record content; no tokenisation, stemming or ranking. |
 | `get_record_history` | Recorded revisions of one record in order. |
-| `get_record_provenance` | Applied proposal and recorded approval for a record revision, when available. |
+| `get_record_provenance` | Native story revision and approval, or the legacy applied proposal and approval, for a record revision. |
 | `get_relationships` | Active links to a record, optionally at an earlier graph revision. |
 | `get_story` | A story with its requirements, behaviors, decisions, and relationships. |
 | `get_story_graph` | Story context, Mermaid source, and verification status for a selected commit. |
@@ -335,26 +300,16 @@ of the same text match. It does not tokenise, stem, rank or strip diacritics.
 `get_record` accepts either `revision` or `at_graph_revision`, not both;
 supplying both is rejected as an invalid argument.
 
-### Proposals (8 tools)
+### Story delivery (2 tools)
 
 | Tool | Result |
 | --- | --- |
-| `draft_change` | Saves the first revision of a draft proposal. |
-| `revise_proposal` | Appends a revision to an existing draft. |
-| `withdraw_proposal` | Abandons a draft proposal with attribution and time; not record retirement. |
-| `get_proposal` | A requested revision with its digest, base graph revision, and any approval. |
-| `list_proposals` | Paginated proposals with an optional status filter. |
-| `get_proposal_history` | Metadata, status and digests for the saved revisions of a proposal. |
-| `compare_proposal_revisions` | Differences in metadata, operations, open questions, and ordering. |
-| `validate_proposal` | Applicability and approval eligibility for an exact revision. |
+| `save_delivery_story` | Saves a draft story with scope, an end-to-end check and ordered checkpoint outlines. Pass the story ID and expected revision to update that draft. |
+| `get_delivery_story` | Reads a story and the derived status, scope and criteria for its checkpoints. |
 
-Withdrawal is ordinary draft management, not an owner-authority operation. It
-changes only a draft proposal's lifecycle state, records who withdrew it and
-when (with an optional reason), and leaves every revision, digest, engineering
-record and the graph revision untouched. Withdrawn proposals cannot be revised
-or approved, and repeating the call returns the existing withdrawal. Withdrawing
-a draft is **not** record retirement: no engineering knowledge is retired or
-deleted.
+A saved story is a draft, not approved engineering knowledge. Approval is
+owner CLI only. The active workflow does not create or approve proposals;
+legacy proposal tables remain readable for upgrades and history.
 
 ### Implementation evidence (2 tools)
 
@@ -371,7 +326,7 @@ A retry with the same ID and content returns the original observation.
 
 | Tool | Result |
 | --- | --- |
-| `list_implementation_contracts` | Each contract's current revision document for an applied proposal, whatever its state. |
+| `list_implementation_contracts` | Each contract's current revision document for a native story approval or a legacy applied proposal, whatever its state. |
 | `get_implementation_contract` | An authorized revision's scope and derived freshness, with verification status when supplied a full commit hash. |
 | `get_implementation_contract_history` | Every revision of a contract with its number, state, digest, creation time, rationale and whether it is current. |
 | `validate_implementation_contract` | Read-only check of one revision's structural integrity, engineering binding, scope completeness and derived freshness, with explicit not-checked boundaries. |
@@ -393,8 +348,9 @@ implementation-contract document; only the revision state distinguishes them.
 A scope-shaped draft written by the previous release is rejected by revision
 as not storing a contract document rather than being rewritten.
 
-`list_implementation_contracts` lists every contract saved for the applied
-proposal and returns the document of each contract's current revision, whatever
+`list_implementation_contracts` lists every contract saved for the native
+story approval (or a legacy applied proposal) and returns the document of each
+contract's current revision, whatever
 state that revision is in: `authorized`, `draft`, `revoked` or `superseded`. One
 contract's state never prevents the other contracts from being listed. The list
 item does not carry state; read it with `get_implementation_contract` or
@@ -436,7 +392,7 @@ than `y`/`yes`, end-of-file or interrupt changes nothing. No transaction is
 held while waiting for input. Revocation writes `revoked_by`, `revoked_at`,
 `revocation_reason` and `state='revoked'` atomically, and never changes the
 revision payload, digest, prior authorisation attribution, evidence,
-checkpoints, records, relationships, proposals or the graph revision.
+checkpoints, records, relationships, delivery records or the graph revision.
 Repeating the same revocation with the same reason is a no-op; a different
 reason is refused. Revoking a `draft` or `superseded` revision is refused.
 
@@ -463,8 +419,8 @@ precedence. Uncovered criteria are reported separately.
 still valid and implementable without changing anything. It checks that the
 contract and requested revision exist, that the stored document decodes and
 matches its digest and identity, that the revision is current and
-`authorized`, that the recorded proposal approval still matches the contract's
-lineage, that scoped record revisions still exist and remain current, that a
+`authorized`, that the recorded story or legacy proposal approval still matches
+the contract's lineage, that scoped record revisions still exist and remain current, that a
 behavior implementation contract scopes at least one behavior, that
 constraining decisions have not changed since authorization, that every
 contracted acceptance criterion belongs to the scoped behavior revision, and
@@ -595,7 +551,7 @@ reported per reason. The reason codes are:
 Freshness is **derived on every read and never stored**. Evaluating it does
 not change the graph revision, does not write any row, and cannot make a
 contract stale by itself. The baseline is the contract's
-`authorized_graph_revision`, not a proposal's base graph revision.
+`authorized_graph_revision`, not a story's base graph revision.
 
 Only change connected to the contract affects freshness. A scoped record that
 was revised after authorization is `stale`, and a scoped record that no longer
@@ -603,7 +559,7 @@ exists or decodes is `stale`. A constraining decision that changed, a
 relationship incident to the scope that was retired after authorization, or
 changed acceptance criteria on a scoped behavior requires review. An unrelated
 record, decision or relationship change does not affect freshness, even though
-it advances the graph revision. Attention is scoped the same way as proposal
+it advances the graph revision. Attention is scoped the same way as story
 staleness: it follows the records, decisions and relationships the contract
 actually references.
 
@@ -686,7 +642,7 @@ A finding moves through this lifecycle:
 
 - `open → resolution_proposed` (`propose_resolution`), recording who proposed it
   and when.
-- `resolution_proposed → open` (`withdraw_resolution`), clearing the proposal
+- `resolution_proposed → open` (`withdraw_resolution`), clearing the resolution
   attribution.
 - `resolution_proposed → resolved` (`resolve`), recording who closed it.
 - `open → accepted_risk` (`accept_risk`), requiring a non-empty reason and
@@ -882,8 +838,9 @@ attachment and preserves its earlier attachment event.
 `.ody/checkpoints/checkpoint-<id>-brief.md`, or wherever `--out` points. The
 brief is derived output, not source: `.ody/checkpoints/` is gitignored, and so
 are the derived `.ody/reports/`, `.ody/status.md` and `.ody/traceability.md`
-paths. `.ody/` is not ignored wholesale, so `.ody/proposals/` keeps its existing
-entry and any future intentionally committed `.ody/` content is unaffected.
+paths. `.ody/` is not ignored wholesale, so the legacy `.ody/proposals/` path
+keeps its existing entry and any future intentionally committed `.ody/` content
+is unaffected.
 One combined section, `## How it behaves and how we prove it`, prints each
 acceptance check exactly once: its given/when/then, the acceptance criterion it
 proves with the criterion id in parentheses, and the command that runs it.
@@ -904,34 +861,19 @@ longer matches the stored plan, naming both digests, so approval binds to the
 recorded plan rather than to edited prose. Approving without `--file` is
 unchanged.
 
-`approve` accepts the same `--file` pattern for a proposal brief. It checks the
-brief's `kind`, proposal id, revision and digest before prompting and refuses a
-stale file naming both digests. [Decision briefs](#decision-briefs) explains
-the proposal and contract documents.
+`contract-brief` renders one exact contract revision as a generated Markdown
+brief at `.ody/contracts/contract-<id>-r<n>.md`, or wherever `--out` points. It
+shows the scoped records, the behavior the work must satisfy, the active
+decisions that constrain it, the exact scope being authorized, how the revision
+will be checked and what it does not check. It is read-only and writes nothing
+except the document. `.ody/contracts/` is gitignored.
 
-### Decision briefs
-
-`ody-mcp proposal-brief` renders one exact proposal revision as a generated
-Markdown brief at `.ody/proposals/proposal-<id>-r<n>.md`, or wherever `--out`
-points. It shows what the revision changes, the full text of every created or
-revised record, relationship additions and retirements, open questions and a
-one-line readiness verdict with every blocking issue. `ody-mcp contract-brief`
-does the same for one contract revision at `.ody/contracts/contract-<id>-r<n>.md`:
-the scoped records, the behaviour the work must satisfy, the active decisions
-that constrain it, the exact scope being authorised, how the revision will be
-checked and what it does not check. Both are read-only and write nothing except
-the document. `.ody/proposals/` and `.ody/contracts/` are gitignored.
-
-Each brief's front matter records the proposal digest or contract revision
-digest. `approve --file <path>` and
-`authorize-implementation --contract <id> --revision <n> --file <path>` verify
-that digest before prompting: a stale file is refused with both digests named
-and nothing is applied, and a malformed or wrong-kind file fails with
-`INVALID_ARGUMENT`. Without `--file`, both commands behave exactly as before.
-Record text is reproduced in full and marked as verbatim, never truncated;
-composed prose keeps the two-line limit. Both briefs allow a body of 20-140
-lines, while the checkpoint brief keeps 30-90. The approval or authorisation
-still binds to the recorded revision and digest, not to the file.
+Each brief's front matter records the contract revision digest.
+`authorize-implementation --contract <id> --revision <n> --file <path>` verifies that
+digest before prompting: a stale file is refused with both digests named and
+nothing is applied, and a malformed or wrong-kind file fails with
+`INVALID_ARGUMENT`. Without `--file`, the command behaves as before. The
+authorization still binds to the recorded revision and digest, not to the file.
 
 ### Generated reports
 
@@ -946,11 +888,9 @@ derived output, regenerated from recorded state rather than edited, and
 All generated documents share one writer and the same core format rules: no
 tables, no line over 100 characters, exactly one trailing newline, and an
 atomic write that leaves no file when rendering fails. Body bounds are
-per document: 30-90 lines for the checkpoint brief and 20-140 for the proposal
-and contract briefs. The proposal brief's revision blocks pair each changed
-field as `was`/`now`, name unchanged fields once and print each acceptance
-criterion once, labelled unchanged, changed, added or removed; wrapped
-messages use an indented continuation rather than a second bullet. The
+per document: 30-90 lines for the checkpoint brief and 20-140 for the
+contract brief. Wrapped messages use an indented continuation rather than a
+second bullet. The
 checkpoint report states what was built, what ran, results against
 the plan, scope, what is still open, a `## Review` section listing the
 candidate's findings and an `## Acceptance` section stating whether the exact
@@ -1007,8 +947,8 @@ uv run ruff check .
 
 | Where | What lives there |
 | --- | --- |
-| [`src/ody_mcp/domain/`](../src/ody_mcp/domain/) | Requirements, stories, behaviors, decisions, proposals, and contract types. |
-| [`src/ody_mcp/application/`](../src/ody_mcp/application/) | Knowledge queries, proposals, impact analysis, and verification reports. |
+| [`src/ody_mcp/domain/`](../src/ody_mcp/domain/) | Requirements, stories, behaviors, decisions, native delivery records and contract types; legacy proposal types remain for upgrades. |
+| [`src/ody_mcp/application/`](../src/ody_mcp/application/) | Knowledge queries, native delivery, impact analysis and verification reports; legacy proposal code remains for upgrades. |
 | [`store.py`](../src/ody_mcp/store.py) and [`migrations.py`](../src/ody_mcp/migrations.py) | SQLite project state and versioned schema upgrades. |
 | [`server.py`](../src/ody_mcp/server.py) and [`cli.py`](../src/ody_mcp/cli.py) | MCP registration and command-line entry points. |
 | [`.opencode/`](../.opencode/) and [`tests/`](../tests/) | Reusable workflow configuration and automated checks. |
@@ -1036,8 +976,8 @@ contracts remains available from v7. Contract revision history requires v12,
 owner authorisation of a contract revision requires v14, and owner revocation
 or automatic supersession of a contract revision requires v14. Request ids
 require v8:
-on a v5-v7 database, `draft_change` and `revise_proposal` still work without a
-`request_id`. Record revision graph attribution requires v9: on a v5-v8
+on a v5-v7 database, the legacy proposal draft and revision tools still work
+without a `request_id`. Record revision graph attribution requires v9: on a v5-v8
 database, `get_record` still returns the latest or exact revision, but an
 as-of graph revision query needs the v9 column. Proposal withdrawal requires
 v10: on a v5-v9 database, approval, revision and query still work, but

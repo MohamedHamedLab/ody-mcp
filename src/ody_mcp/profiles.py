@@ -30,6 +30,7 @@ READER_TOOLS = frozenset(
     {
         "get_project_summary",
         "get_engineering_handoff",
+        "get_markdown_delivery",
         "get_record",
         "list_records",
         "search_records",
@@ -37,6 +38,7 @@ READER_TOOLS = frozenset(
         "get_record_provenance",
         "get_relationships",
         "get_story",
+        "get_delivery_story",
         "get_story_graph",
         "analyze_impact",
         "get_traceability_report",
@@ -62,6 +64,7 @@ READER_TOOLS = frozenset(
 DRAFTER_TOOL_ADDITIONS = frozenset(
     {
         "draft_change",
+        "save_delivery_story",
         "revise_proposal",
         "withdraw_proposal",
         "validate_proposal",
@@ -112,10 +115,30 @@ def _build_manifest() -> dict[str, tuple[str, ...]]:
 TOOL_PROFILES: dict[str, tuple[str, ...]] = _build_manifest()
 
 
-def tools_for_profile(profile: str) -> frozenset[str]:
+# Kept only for historical compatibility checks. Production servers do not
+# publish proposal tools.
+LEGACY_PROPOSAL_TOOLS = frozenset(
+    {
+        "draft_change",
+        "revise_proposal",
+        "withdraw_proposal",
+        "validate_proposal",
+        "get_proposal",
+        "list_proposals",
+        "get_proposal_history",
+        "compare_proposal_revisions",
+    }
+)
+
+
+def tools_for_profile(profile: str, *, _legacy: bool = False) -> frozenset[str]:
     """Return the tool names a profile exposes, derived from the current manifest."""
     if profile not in PROFILE_NAMES:
         raise UnknownProfileError(
             f"Unknown profile '{profile}'. Choose one of: {', '.join(PROFILE_NAMES)}."
         )
-    return frozenset(tool for tool, profiles in TOOL_PROFILES.items() if profile in profiles)
+    return frozenset(
+        tool
+        for tool, profiles in TOOL_PROFILES.items()
+        if profile in profiles and (_legacy or tool not in LEGACY_PROPOSAL_TOOLS)
+    )

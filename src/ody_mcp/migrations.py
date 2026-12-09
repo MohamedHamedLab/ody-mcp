@@ -3,7 +3,7 @@ import sqlite3
 
 from .contract_digest import contract_payload_digest
 
-CURRENT_SCHEMA_VERSION = 21
+CURRENT_SCHEMA_VERSION = 22
 MINIMUM_SUPPORTED_SCHEMA_VERSION = 5
 
 # Before schema 18 a checkpoint had no plan and no owner approval. The upgrade
@@ -946,6 +946,103 @@ def migrate_v20_to_v21(connection: sqlite3.Connection) -> None:
     connection.execute("ALTER TABLE implementation_checkpoints ADD COLUMN baseline_commit TEXT")
 
 
+def migrate_v21_to_v22(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS native_delivery_story_revisions (
+            story_id TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            base_graph_revision INTEGER NOT NULL CHECK (base_graph_revision >= 0),
+            payload TEXT NOT NULL CHECK (json_valid(payload)),
+            digest TEXT NOT NULL CHECK (length(digest) = 64),
+            PRIMARY KEY (story_id, revision)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS native_delivery_story_approvals (
+            story_id TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL,
+            graph_revision INTEGER NOT NULL CHECK (graph_revision > 0),
+            approved_by TEXT NOT NULL CHECK (length(trim(approved_by)) > 0),
+            approved_at TEXT NOT NULL,
+            FOREIGN KEY (story_id, revision)
+                REFERENCES native_delivery_story_revisions(story_id, revision)
+                ON DELETE RESTRICT
+        )
+    """)
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS native_delivery_story_graph_records (
+            record_id TEXT NOT NULL,
+            record_revision INTEGER NOT NULL,
+            story_id TEXT NOT NULL,
+            PRIMARY KEY (record_id, record_revision),
+            FOREIGN KEY (story_id) REFERENCES native_delivery_story_approvals(story_id),
+            FOREIGN KEY (record_id, record_revision)
+                REFERENCES engineering_record_revisions(record_id, revision)
+        )
+    """)
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS implementation_authorities (
+            id TEXT PRIMARY KEY,
+            proposal_id TEXT UNIQUE REFERENCES proposal_approvals(proposal_id),
+            story_id TEXT UNIQUE REFERENCES native_delivery_story_approvals(story_id),
+            CHECK ((proposal_id IS NOT NULL) != (story_id IS NOT NULL)),
+            CHECK (id = coalesce(proposal_id, story_id))
+        )
+    """)
+    connection.execute("""
+        INSERT OR IGNORE INTO implementation_authorities (id, proposal_id)
+        SELECT proposal_id, proposal_id FROM proposal_approvals
+    """)
+    connection.execute("""
+        INSERT OR IGNORE INTO implementation_authorities (id, story_id)
+        SELECT story_id, story_id FROM native_delivery_story_approvals
+    """)
+    connection.execute("""
+        CREATE TRIGGER IF NOT EXISTS implementation_legacy_authority
+        AFTER INSERT ON proposal_approvals BEGIN
+            INSERT INTO implementation_authorities (id, proposal_id)
+            VALUES (new.proposal_id, new.proposal_id);
+        END
+    """)
+    connection.execute("""
+        CREATE TRIGGER IF NOT EXISTS implementation_native_authority
+        AFTER INSERT ON native_delivery_story_approvals BEGIN
+            INSERT INTO implementation_authorities (id, story_id)
+            VALUES (new.story_id, new.story_id);
+        END
+    """)
+    targets = {
+        row[2] for row in connection.execute("PRAGMA foreign_key_list(implementation_contracts)")
+    }
+    if "implementation_authorities" not in targets:
+        connection.execute("""
+            CREATE TABLE implementation_contracts_v22 (
+                id TEXT PRIMARY KEY,
+                proposal_id TEXT NOT NULL REFERENCES implementation_authorities(id),
+                scope_digest TEXT NOT NULL CHECK (length(scope_digest) = 64),
+                payload TEXT NOT NULL CHECK (json_valid(payload)),
+                baseline_commit TEXT,
+                allowed_paths TEXT,
+                current_revision INTEGER NOT NULL DEFAULT 1,
+                UNIQUE (proposal_id, scope_digest)
+            )
+        """)
+        fields = (
+            "id, proposal_id, scope_digest, payload, "
+            "baseline_commit, allowed_paths, current_revision"
+        )
+        connection.execute(f"""
+            INSERT INTO implementation_contracts_v22 ({fields})
+            SELECT {fields} FROM implementation_contracts
+        """)
+        connection.execute("DROP TABLE implementation_contracts")
+        connection.execute(
+            "ALTER TABLE implementation_contracts_v22 RENAME TO implementation_contracts"
+        )
+
+
 MIGRATIONS = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
@@ -967,6 +1064,7 @@ MIGRATIONS = {
     18: migrate_v18_to_v19,
     19: migrate_v19_to_v20,
     20: migrate_v20_to_v21,
+    21: migrate_v21_to_v22,
 }
 
 

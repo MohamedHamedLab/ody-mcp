@@ -142,15 +142,21 @@ def test_board_uses_saved_draft_stories_and_relationships(project_store):
         ),
     )
     reader = ProjectStore(project_store.database_path, read_only=True)
-    page = board.render(project, reader, {"live": "1"})
+    page = board.render(project, reader, {"live": "1"}, _legacy=True)
     assert "Old milestone archive" not in page
     assert "Discussion" in page and "Intake proposal" in page
     assert "Save an answer &lt;v1&gt;" in page
     assert "Approval pending" in page
+
+    approvals = board.render(project, reader, {"view": "approvals"}, _legacy=True)
+    for heading in ("Questions to review", "User stories", "Business rules and requirements"):
+        assert heading in approvals
+    assert "An owner can resume." in approvals
+    assert "<details><summary>Proposal summary and rationale</summary>" in approvals
     assert "Approved stories 0" in page
     assert 'http-equiv="refresh" content="20"' in page
 
-    graph = board.render(project, reader, {"view": "graph"})
+    graph = board.render(project, reader, {"view": "graph"}, _legacy=True)
     assert "Draft story graph" in graph
     assert "No approved stories" in graph
     assert "Satisfies" in graph and "Persist answers" in graph
@@ -161,7 +167,9 @@ def test_board_uses_saved_draft_stories_and_relationships(project_store):
     document = render_proposal_document(project_store, identifier, 1)
     brief = brief_folder / f"proposal-{str(identifier)[:12]}-r1.md"
     brief.write_text(document, encoding="utf-8")
-    assert "Open proposal Markdown" in board.render(project, reader, {"view": "pipeline"})
+    assert "Open proposal Markdown" in board.render(
+        project, reader, {"view": "pipeline"}, _legacy=True
+    )
     params = {"kind": "proposal", "id": str(identifier), "revision": "1"}
     assert board.read_brief(project, reader, params) == document
 
@@ -227,7 +235,7 @@ def test_board_serves_the_pipeline_with_security_headers(running_board):
     assert status == 200
     assert headers["content-type"] == "text/html; charset=utf-8"
     assert "Pipeline" in body
-    assert "Proposals &amp; approvals" in body
+    assert "Proposals &amp; approvals" not in body
     assert "Story graph" in body
     assert "default-src 'none'" in headers["content-security-policy"]
     assert headers["x-content-type-options"] == "nosniff"

@@ -13,8 +13,10 @@ from .application.implementation_baseline import (
     capture_baseline,
     load_contract_baseline,
 )
+from .application.native_delivery import load_native_story, native_scope_approval
 from .application.proposal_workflow import current_graph_revision
 from .contract_digest import contract_payload_digest
+from .domain.delivery import NativeScopeApproval
 from .domain.implementation import (
     DEFAULT_WORK_TYPE,
     ContractBaseline,
@@ -31,6 +33,7 @@ from .domain.proposals import CreateRecord, ProposalStatus, ReviseRecord
 from .domain.text import ensure_single_line
 from .errors import AuthorizationRequiredError
 from .knowledge_store import load_record
+from .migrations import get_schema_version
 from .proposal_store import get_approval, load_proposal, load_revision, proposal_digest
 from .store import ProjectStore, require_schema_version
 
@@ -116,6 +119,49 @@ def _ensure_scope_statements(execution_scope: Mapping[str, Any]) -> None:
                 ensure_single_line(statement, field)
 
 
+def _load_native_scope(
+    connection: sqlite3.Connection,
+    approval: NativeScopeApproval,
+    revision: int,
+    record_ids: tuple[UUID, ...],
+    execution_scope: Mapping[str, Any] | None,
+) -> ImplementationScope:
+    if approval.story_revision != revision:
+        raise ImplementationContractError("Use the exact approved story revision.")
+    story = load_native_story(connection, approval.story_id)
+    rows = connection.execute(
+        """
+        SELECT link.record_id, link.record_revision
+        FROM native_delivery_story_graph_records link
+        JOIN engineering_records record ON record.id = link.record_id
+        WHERE link.story_id = ? AND record.kind = 'behavior'
+        """,
+        (str(story.id),),
+    )
+    candidates = {UUID(row["record_id"]): row["record_revision"] for row in rows}
+    if len(record_ids) != 1 or record_ids[0] not in candidates:
+        raise ImplementationContractError("Select exactly one behavior from the approved story.")
+    record = load_record(connection, record_ids[0], candidates[record_ids[0]])
+    if not isinstance(record, Behavior):
+        raise ImplementationContractError("The approved checkpoint must be a behavior.")
+    scope = execution_scope or {}
+    for path in scope.get("allowed_paths", ()):
+        if not any(
+            path == allowed or (allowed.endswith("/") and path.startswith(allowed))
+            for allowed in story.plan.allowed_paths
+        ):
+            raise ImplementationScopeArgumentError("Checkpoint paths exceed the approved story.")
+    digest = hashlib.sha256(
+        json.dumps(
+            [str(approval.id), approval.story_digest, str(record.id), record.revision],
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    return ImplementationScope(
+        approval=approval, title=story.plan.title, records=(record,), digest=digest, **scope
+    )
+
+
 def _load_scope(
     connection: sqlite3.Connection,
     proposal_id: UUID,
@@ -123,6 +169,10 @@ def _load_scope(
     record_ids: tuple[UUID, ...],
     execution_scope: Mapping[str, Any] | None = None,
 ) -> ImplementationScope:
+    if get_schema_version(connection) >= 22:
+        approval = native_scope_approval(connection, proposal_id)
+        if approval is not None:
+            return _load_native_scope(connection, approval, revision, record_ids, execution_scope)
     proposal = load_proposal(connection, proposal_id)
     approval = get_approval(connection, proposal_id)
     if (
@@ -257,130 +307,146 @@ def authorize_implementation(
 
     with store.connect(require_schema=True) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        schema_version = require_schema_version(
+        return authorize_implementation_in_connection(
             connection,
-            feature="Implementation execution scope",
-            minimum=11,
+            scope,
+            authorized_by,
+            execution_scope=execution_scope,
+            allow_dirty=allow_dirty,
         )
-        current = _current_scope(
-            connection,
-            scope.approval.proposal_id,
-            scope.approval.proposal_revision,
-            tuple(record.id for record in scope.records),
-            execution_scope,
-        )
-        if current != scope:
-            raise ImplementationContractError(
-                "The implementation scope no longer matches its preview."
-            )
-        existing = connection.execute(
-            """
-            SELECT id
-            FROM implementation_contracts
-            WHERE proposal_id = ? AND scope_digest = ?
-            """,
-            (str(current.approval.proposal_id), current.digest),
-        ).fetchone()
-        if existing is not None:
-            contract = load_contract(connection, UUID(existing["id"]))
-            if contract.scope != current:
-                raise ImplementationScopeConflictError(
-                    "The proposal is already authorized with different execution details "
-                    "and cannot be re-scoped until revocation exists."
-                )
-            return contract
 
-        baseline = None
-        if schema_version >= 15:
-            baseline = capture_baseline(
-                _project_repository_root(connection),
-                baseline_commit=current.baseline_commit,
-                allow_dirty=allow_dirty,
-            )
 
-        contract = ImplementationContract(
-            id=uuid4(),
-            scope=current,
-            authorized_by=authorized_by,
-            authorized_at=datetime.now(UTC),
-            authorized_graph_revision=current_graph_revision(connection),
+def authorize_implementation_in_connection(
+    connection: sqlite3.Connection,
+    scope: ImplementationScope,
+    authorized_by: str,
+    *,
+    execution_scope: Mapping[str, Any],
+    allow_dirty: bool,
+) -> ImplementationContract:
+    """Authorize the reviewed execution scope in the caller's write transaction."""
+    schema_version = require_schema_version(
+        connection,
+        feature="Implementation execution scope",
+        minimum=11,
+    )
+    current = _current_scope(
+        connection,
+        scope.approval.proposal_id,
+        scope.approval.proposal_revision,
+        tuple(record.id for record in scope.records),
+        execution_scope,
+    )
+    if current != scope:
+        raise ImplementationContractError("The implementation scope no longer matches its preview.")
+    existing = connection.execute(
+        """
+        SELECT id
+        FROM implementation_contracts
+        WHERE proposal_id = ? AND scope_digest = ?
+        """,
+        (str(current.approval.proposal_id), current.digest),
+    ).fetchone()
+    if existing is not None:
+        contract = load_contract(connection, UUID(existing["id"]))
+        if contract.scope != current:
+            raise ImplementationScopeConflictError(
+                "The proposal is already authorized with different execution details "
+                "and cannot be re-scoped until revocation exists."
+            )
+        return contract
+
+    baseline = None
+    if schema_version >= 15:
+        baseline = capture_baseline(
+            _project_repository_root(connection),
+            baseline_commit=current.baseline_commit,
+            allow_dirty=allow_dirty,
         )
-        payload = contract.model_dump_json()
+
+    contract = ImplementationContract(
+        id=uuid4(),
+        scope=current,
+        authorized_by=authorized_by,
+        authorized_at=datetime.now(UTC),
+        authorized_graph_revision=current_graph_revision(connection),
+    )
+    payload = contract.model_dump_json()
+    connection.execute(
+        """
+        INSERT INTO implementation_contracts (
+            id, proposal_id, scope_digest, payload, baseline_commit, allowed_paths
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(contract.id),
+            str(current.approval.proposal_id),
+            current.digest,
+            payload,
+            current.baseline_commit,
+            json.dumps(list(current.allowed_paths)),
+        ),
+    )
+
+    if schema_version >= 15:
         connection.execute(
             """
-            INSERT INTO implementation_contracts (
-                id, proposal_id, scope_digest, payload, baseline_commit, allowed_paths
+            INSERT INTO implementation_contract_revisions (
+                contract_id, revision, payload, digest, state, rationale, created_at,
+                authorized_by, authorized_at, authorized_graph_revision,
+                repository_root, baseline_commit, baseline_dirty,
+                baseline_dirty_paths, baseline_captured_at
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, 1, ?, ?, 'authorized', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(contract.id),
-                str(current.approval.proposal_id),
-                current.digest,
                 payload,
-                current.baseline_commit,
-                json.dumps(list(current.allowed_paths)),
+                contract_payload_digest(payload),
+                contract.authorized_at.isoformat(),
+                contract.authorized_by,
+                contract.authorized_at.isoformat(),
+                contract.authorized_graph_revision,
+                *baseline_column_values(baseline),
+            ),
+        )
+    elif schema_version >= 13:
+        connection.execute(
+            """
+            INSERT INTO implementation_contract_revisions (
+                contract_id, revision, payload, digest, state, rationale, created_at,
+                authorized_by, authorized_at, authorized_graph_revision
+            )
+            VALUES (?, 1, ?, ?, 'authorized', NULL, ?, ?, ?, ?)
+            """,
+            (
+                str(contract.id),
+                payload,
+                contract_payload_digest(payload),
+                contract.authorized_at.isoformat(),
+                contract.authorized_by,
+                contract.authorized_at.isoformat(),
+                contract.authorized_graph_revision,
+            ),
+        )
+    elif schema_version >= 12:
+        connection.execute(
+            """
+            INSERT INTO implementation_contract_revisions (
+                contract_id, revision, payload, digest, state, rationale, created_at
+            )
+            VALUES (?, 1, ?, ?, 'authorized', NULL, ?)
+            """,
+            (
+                str(contract.id),
+                payload,
+                contract_payload_digest(payload),
+                contract.authorized_at.isoformat(),
             ),
         )
 
-        if schema_version >= 15:
-            connection.execute(
-                """
-                INSERT INTO implementation_contract_revisions (
-                    contract_id, revision, payload, digest, state, rationale, created_at,
-                    authorized_by, authorized_at, authorized_graph_revision,
-                    repository_root, baseline_commit, baseline_dirty,
-                    baseline_dirty_paths, baseline_captured_at
-                )
-                VALUES (?, 1, ?, ?, 'authorized', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    str(contract.id),
-                    payload,
-                    contract_payload_digest(payload),
-                    contract.authorized_at.isoformat(),
-                    contract.authorized_by,
-                    contract.authorized_at.isoformat(),
-                    contract.authorized_graph_revision,
-                    *baseline_column_values(baseline),
-                ),
-            )
-        elif schema_version >= 13:
-            connection.execute(
-                """
-                INSERT INTO implementation_contract_revisions (
-                    contract_id, revision, payload, digest, state, rationale, created_at,
-                    authorized_by, authorized_at, authorized_graph_revision
-                )
-                VALUES (?, 1, ?, ?, 'authorized', NULL, ?, ?, ?, ?)
-                """,
-                (
-                    str(contract.id),
-                    payload,
-                    contract_payload_digest(payload),
-                    contract.authorized_at.isoformat(),
-                    contract.authorized_by,
-                    contract.authorized_at.isoformat(),
-                    contract.authorized_graph_revision,
-                ),
-            )
-        elif schema_version >= 12:
-            connection.execute(
-                """
-                INSERT INTO implementation_contract_revisions (
-                    contract_id, revision, payload, digest, state, rationale, created_at
-                )
-                VALUES (?, 1, ?, ?, 'authorized', NULL, ?)
-                """,
-                (
-                    str(contract.id),
-                    payload,
-                    contract_payload_digest(payload),
-                    contract.authorized_at.isoformat(),
-                ),
-            )
-
-        return contract
+    return contract
 
 
 def _select_contract_revision(
@@ -837,15 +903,10 @@ def revise_implementation_contract(
             current_revision,
             allow_unusable_revision=True,
         )
-        proposal_id = UUID(row["proposal_id"])
-        approval = get_approval(connection, proposal_id)
-        if approval is None:
-            raise ImplementationContractError("The proposal has no recorded approval.")
-
         scope = _current_scope(
             connection,
-            proposal_id,
-            approval.proposal_revision,
+            base.scope.approval.proposal_id,
+            base.scope.approval.proposal_revision,
             record_ids,
             execution_scope,
         )

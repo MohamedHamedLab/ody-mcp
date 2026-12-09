@@ -1,0 +1,77 @@
+"""Read the delivery records maintained by a project's OpenCode workflow."""
+
+import re
+from pathlib import Path
+
+from pydantic import BaseModel
+
+
+class DeliveryRecord(BaseModel):
+    path: str
+    title: str
+    status: str
+    outcome: str
+    result: str
+
+
+class MarkdownStory(BaseModel):
+    milestone: str
+    story: DeliveryRecord
+    checkpoints: list[DeliveryRecord]
+
+
+class MarkdownDelivery(BaseModel):
+    progress: str
+    stories: list[MarkdownStory]
+
+
+def _read(path: Path) -> str:
+    # A record must live in this project's delivery tree, including its parents.
+    if path.resolve() != path or not path.is_file():
+        return ""
+    with path.open(encoding="utf-8") as source:
+        return source.read(64_000)
+
+
+def _section(markdown: str, title: str) -> str:
+    match = re.search(rf"^## {re.escape(title)}\s*\n(.*?)(?=^## |\Z)", markdown, re.M | re.S)
+    return match[1].strip()[:4000] if match else ""
+
+
+def _record(root: Path, path: Path) -> DeliveryRecord | None:
+    markdown = _read(path)
+    title = re.match(r"^# (.+)$", markdown, re.M)
+    status = re.search(r"^\*\*Status\*\* — (.+)$", markdown, re.M)
+    if not title or not status:
+        return None
+    return DeliveryRecord(
+        path=path.relative_to(root).as_posix(),
+        title=title[1],
+        status=status[1].strip(),
+        outcome=_section(markdown, "By the end of this checkpoint")
+        or _section(markdown, "What the user gets"),
+        result=_section(markdown, "Result"),
+    )
+
+
+def read_markdown_delivery(project: Path, milestone: str | None = None) -> MarkdownDelivery:
+    project = project.resolve()
+    delivery = project / "delivery"
+    stories = []
+    for path in sorted(delivery.glob("*/*/STORY.md")):
+        name = path.parent.parent.name
+        if milestone is not None and name != milestone:
+            continue
+        story = _record(project, path)
+        if story is None:
+            continue
+        checkpoints = []
+        for child in sorted(path.parent.glob("[0-9][0-9]-*.md")):
+            record = _record(project, child)
+            if record is not None:
+                checkpoints.append(record)
+        stories.append(MarkdownStory(milestone=name, story=story, checkpoints=checkpoints))
+    return MarkdownDelivery(
+        progress=_read(delivery / "PROGRESS.md"),
+        stories=stories,
+    )

@@ -571,7 +571,7 @@ async def test_acceptance_readiness_tool_is_registered_and_the_surface_is_forty_
         names = {tool.name for tool in tools.tools}
 
         assert "get_acceptance_readiness" in names
-        assert len(tools.tools) == 42
+        assert len(tools.tools) == 37
 
         result = await client.call_tool(
             "get_acceptance_readiness",
