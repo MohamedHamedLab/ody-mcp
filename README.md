@@ -261,13 +261,16 @@ Profiles restrict tool exposure, not OS access. The [tool inventory](docs/tool-i
 
 ## Board, handoff and reports
 
-Start `serve` with `--board` to open the read-only board on `127.0.0.1`. It has four tabs, with Pipeline and Delivery files sharing one view:
+Start `serve` with `--board` to open the read-only board on `127.0.0.1`.
 
-- **Pipeline / Delivery files** — the consumer project's Markdown delivery records.
-- **Stories** — native story revisions, checkpoint status and evidence.
-- **Story graph** — recorded relationships and derived verification.
+- **Pipeline** shows checkpoint cards in To do, In progress, Awaiting review, and Accepted. Filter by milestone or story, or open a checkpoint to read its plan and result.
+- **Delivery files** groups Markdown checkpoints under their stories.
+- **Stories** shows the project’s stories, including native story revisions and evidence where available.
+- **Story graph** shows the delivery hierarchy and any relationships recorded in Ody’s database.
 
-<img alt="Ody story graph" src="docs/images/ody-story-graph.png" width="720">
+The screenshot below shows the running Pipeline board with a fictional library project.
+
+![Ody checkpoint board showing a fictional library project across four status columns](docs/images/ody-checkpoint-board.png)
 
 For a fresh session, `get_engineering_handoff` is the intended entry point. It returns bounded approved context, contract freshness, the active checkpoint, the exact commit under review, derived verification, reviews, blockers and available next actions — an index, not a dump of every record.
 
