@@ -9,6 +9,7 @@ from ody_mcp.domain.knowledge import (
 )
 from ody_mcp.knowledge_store import (
     KnowledgeStore,
+    KnowledgeStoreError,
     RecordNotFoundError,
     RevisionConflictError,
 )
@@ -187,3 +188,162 @@ def test_read_does_not_increment_graph_revision(
     knowledge_store.list_records()
 
     assert project_store.get_summary().graph_revision == 1
+
+
+def _attributions(project_store, record_id):
+    with project_store.connect() as connection:
+        return [
+            (row["revision"], row["graph_revision"])
+            for row in connection.execute(
+                """
+                SELECT revision, graph_revision
+                FROM engineering_record_revisions
+                WHERE record_id = ?
+                ORDER BY revision ASC
+                """,
+                (str(record_id),),
+            )
+        ]
+
+
+def test_append_revision_records_the_graph_revision_it_produced(
+    project_store,
+    knowledge_store,
+    requirement,
+):
+    knowledge_store.append_revision(
+        requirement,
+        expected_revision=0,
+    )
+
+    revised = requirement.model_copy(
+        update={
+            "revision": 2,
+            "statement": "Owners and administrators must confirm information.",
+        }
+    )
+
+    knowledge_store.append_revision(
+        revised,
+        expected_revision=1,
+    )
+
+    assert _attributions(project_store, requirement.id) == [(1, 1), (2, 2)]
+    assert project_store.get_summary().graph_revision == 2
+
+
+def test_get_record_at_graph_revision_returns_the_revision_current_then(
+    knowledge_store,
+    requirement,
+):
+    second = requirement.model_copy(
+        update={
+            "revision": 2,
+            "statement": "Owners and administrators must confirm information.",
+        }
+    )
+    third = requirement.model_copy(
+        update={
+            "revision": 3,
+            "statement": "Owners, administrators and auditors must confirm information.",
+        }
+    )
+
+    knowledge_store.append_revision(requirement, expected_revision=0)
+    knowledge_store.append_revision(second, expected_revision=1)
+    knowledge_store.append_revision(third, expected_revision=2)
+
+    assert knowledge_store.get_record(requirement.id, at_graph_revision=1) == requirement
+    assert knowledge_store.get_record(requirement.id, at_graph_revision=2) == second
+    assert knowledge_store.get_record(requirement.id, at_graph_revision=3) == third
+
+
+def test_get_record_at_graph_revision_before_attribution_fails(
+    knowledge_store,
+    requirement,
+):
+    knowledge_store.append_revision(requirement, expected_revision=0)
+
+    with pytest.raises(
+        RecordNotFoundError,
+        match="no revision at or before graph revision 0",
+    ):
+        knowledge_store.get_record(requirement.id, at_graph_revision=0)
+
+
+def test_legacy_unattributed_revision_is_not_returned_by_an_as_of_query(
+    project_store,
+    knowledge_store,
+    requirement,
+):
+    knowledge_store.append_revision(requirement, expected_revision=0)
+
+    with project_store.connect() as connection:
+        connection.execute(
+            """
+            UPDATE engineering_record_revisions
+            SET graph_revision = NULL
+            WHERE record_id = ?
+            """,
+            (str(requirement.id),),
+        )
+
+    assert knowledge_store.get_record(requirement.id) == requirement
+
+    with pytest.raises(RecordNotFoundError, match="attribution is unknown"):
+        knowledge_store.get_record(requirement.id, at_graph_revision=1)
+
+
+def test_get_record_rejects_revision_and_at_graph_revision_together(
+    knowledge_store,
+    requirement,
+):
+    knowledge_store.append_revision(requirement, expected_revision=0)
+
+    with pytest.raises(
+        KnowledgeStoreError,
+        match="Specify either revision or at_graph_revision, not both",
+    ):
+        knowledge_store.get_record(
+            requirement.id,
+            revision=1,
+            at_graph_revision=1,
+        )
+
+
+def test_get_record_at_graph_revision_is_idempotent(
+    knowledge_store,
+    requirement,
+):
+    revised = requirement.model_copy(
+        update={
+            "revision": 2,
+            "statement": "Owners and administrators must confirm information.",
+        }
+    )
+
+    knowledge_store.append_revision(requirement, expected_revision=0)
+    knowledge_store.append_revision(revised, expected_revision=1)
+
+    first = knowledge_store.get_record(requirement.id, at_graph_revision=1)
+    second = knowledge_store.get_record(requirement.id, at_graph_revision=1)
+
+    assert first == second == requirement
+
+
+def test_get_record_without_as_of_revision_is_unchanged(
+    knowledge_store,
+    requirement,
+):
+    revised = requirement.model_copy(
+        update={
+            "revision": 2,
+            "statement": "Owners and administrators must confirm information.",
+        }
+    )
+
+    knowledge_store.append_revision(requirement, expected_revision=0)
+    knowledge_store.append_revision(revised, expected_revision=1)
+
+    assert knowledge_store.get_record(requirement.id) == revised
+    assert knowledge_store.get_record(requirement.id, revision=1) == requirement

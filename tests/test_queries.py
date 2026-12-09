@@ -1,10 +1,24 @@
+import unicodedata
+from uuid import uuid4
+
 import pytest
 
 from ody_mcp.application.queries import (
     EngineeringQueries,
     QueryError,
 )
-from ody_mcp.domain.knowledge import RecordKind
+from ody_mcp.domain.knowledge import (
+    RecordKind,
+    Requirement,
+    RequirementKind,
+)
+from ody_mcp.knowledge_store import KnowledgeStore
+
+UNICODE_SEARCH_QUERIES = [
+    "étagère",
+    "ÉTAGÈRE",
+    unicodedata.normalize("NFD", "Étagère"),
+]
 
 
 def test_list_empty_graph(project_store):
@@ -74,6 +88,50 @@ def test_search_is_case_insensitive(
     result = queries.search_records("OWNERS MUST CONFIRM")
 
     assert result.records == [graph[0]]
+
+
+@pytest.mark.parametrize("query", UNICODE_SEARCH_QUERIES)
+def test_search_is_unicode_case_insensitive_and_normalized(project_store, query):
+    record = Requirement(
+        id=uuid4(),
+        revision=1,
+        title="Étagère booking",
+        requirement_kind=RequirementKind.FUNCTIONAL,
+        statement="Accented titles remain searchable.",
+    )
+    KnowledgeStore(project_store).append_revision(record, expected_revision=0)
+
+    queries = EngineeringQueries(project_store)
+
+    result = queries.search_records(query)
+
+    assert [item.id for item in result.records] == [record.id]
+
+
+def test_ody_casefold_udf_is_deterministic_and_registered(project_store):
+    nfc = unicodedata.normalize("NFC", "Étagère")
+    nfd = unicodedata.normalize("NFD", "Étagère")
+
+    with project_store.connect() as connection:
+        assert connection.execute("SELECT ody_casefold(?)", (nfc,)).fetchone()[0] == "étagère"
+        assert connection.execute("SELECT ody_casefold(?)", (nfd,)).fetchone()[0] == "étagère"
+
+        connection.execute(
+            "CREATE TEMP TABLE ody_casefold_probe ("
+            " value TEXT,"
+            " folded TEXT GENERATED ALWAYS AS (ody_casefold(value)) STORED"
+            ")"
+        )
+        connection.execute(
+            "INSERT INTO ody_casefold_probe (value) VALUES (?)",
+            ("ÉTAGÈRE",),
+        )
+        assert (
+            connection.execute("SELECT folded FROM ody_casefold_probe").fetchone()[0] == "étagère"
+        )
+
+    with project_store.connect(create=True) as connection:
+        assert connection.execute("SELECT ody_casefold(?)", ("ÉTAGÈRE",)).fetchone()[0] == "étagère"
 
 
 def test_story_context(project_store, graph):

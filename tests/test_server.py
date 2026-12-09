@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import pytest
 from mcp import Client
 
@@ -107,6 +109,18 @@ async def test_search_records_through_mcp(store):
 
 
 @pytest.mark.anyio
+async def test_get_record_rejects_both_revision_and_graph_revision(store):
+    async with Client(build_server(store)) as client:
+        result = await client.call_tool(
+            "get_record",
+            {"record_id": str(uuid4()), "revision": 1, "at_graph_revision": 1},
+        )
+
+    assert result.is_error
+    assert "INVALID_ARGUMENT:" in result.content[0].text
+
+
+@pytest.mark.anyio
 async def test_unknown_record_returns_error(store):
     from uuid import uuid4
 
@@ -117,6 +131,11 @@ async def test_unknown_record_returns_error(store):
         )
 
         assert result.is_error
+
+        text = result.content[0].text
+
+        assert "RECORD_NOT_FOUND:" in text
+        assert text.strip() != "Error executing tool get_record"
 
 
 @pytest.mark.anyio

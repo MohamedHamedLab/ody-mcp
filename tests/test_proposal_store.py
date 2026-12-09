@@ -1,4 +1,5 @@
 import hashlib
+import json
 import sqlite3
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -14,6 +15,7 @@ from ody_mcp.domain.knowledge import (
 )
 from ody_mcp.domain.proposals import (
     CreateRecord,
+    ProposalProvenance,
     ProposalRevision,
     ProposalStatus,
 )
@@ -139,27 +141,26 @@ def snapshot(database) -> dict:
             "graph_revision": graph_revision,
             "records": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM engineering_records ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM engineering_records ORDER BY id")
             ],
             "revisions": [
                 tuple(row)
                 for row in connection.execute(
-                    "SELECT * FROM engineering_record_revisions "
-                    "ORDER BY record_id, revision"
+                    """
+                    SELECT record_id, revision, payload, created_at
+                    FROM engineering_record_revisions
+                    ORDER BY record_id, revision
+                    """
                 )
             ],
             "relationships": [
                 tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM engineering_relationships ORDER BY id"
-                )
+                for row in connection.execute("SELECT * FROM engineering_relationships ORDER BY id")
             ],
         }
 
 
-def test_migrate_v3_to_v4_preserves_engineering_knowledge(tmp_path):
+def test_migrate_v3_to_current_preserves_engineering_knowledge(tmp_path):
     database = tmp_path / "v3.sqlite3"
 
     build_v3_database(database)
@@ -202,12 +203,11 @@ def test_migrate_v3_to_v4_preserves_engineering_knowledge(tmp_path):
     assert before["graph_revision"] == 3
     assert len(before["relationships"]) == 1
 
-    assert CURRENT_SCHEMA_VERSION == 5
-    assert store.migrate_schema() == 5
+    assert store.migrate_schema() == CURRENT_SCHEMA_VERSION
 
     after = snapshot(database)
 
-    assert after["schema_version"] == 5
+    assert after["schema_version"] == CURRENT_SCHEMA_VERSION
 
     for key in ("graph_revision", "records", "revisions", "relationships"):
         assert after[key] == before[key]
@@ -215,9 +215,7 @@ def test_migrate_v3_to_v4_preserves_engineering_knowledge(tmp_path):
     with sqlite3.connect(database) as connection:
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
 
     assert "change_proposals" in tables
@@ -225,7 +223,7 @@ def test_migrate_v3_to_v4_preserves_engineering_knowledge(tmp_path):
 
     summary = store.get_summary()
 
-    assert summary.schema_version == 5
+    assert summary.schema_version == CURRENT_SCHEMA_VERSION
     assert summary.graph_revision == 3
 
 
@@ -239,13 +237,13 @@ def test_proposal_store_requires_the_current_schema(tmp_path):
 
     revision = proposal_revision()
 
-    with pytest.raises(ProjectStoreError, match="Run the Ody migration command"):
+    with pytest.raises(ProjectStoreError, match="older than the minimum supported"):
         proposals.get_proposal(uuid4())
 
-    with pytest.raises(ProjectStoreError, match="Run the Ody migration command"):
+    with pytest.raises(ProjectStoreError, match="older than the minimum supported"):
         proposals.create_proposal(revision)
 
-    with pytest.raises(ProjectStoreError, match="Run the Ody migration command"):
+    with pytest.raises(ProjectStoreError, match="older than the minimum supported"):
         proposals.append_revision(
             revision.proposal_id,
             revision,
@@ -371,9 +369,7 @@ def test_create_proposal_reports_non_duplicate_constraint_failures(
     assert "SQLITE_CONSTRAINT_TRIGGER" in str(error.value)
 
     with project_store.connect() as connection:
-        count = connection.execute("SELECT COUNT(*) FROM change_proposals").fetchone()[
-            0
-        ]
+        count = connection.execute("SELECT COUNT(*) FROM change_proposals").fetchone()[0]
 
     assert count == 0
 
@@ -533,9 +529,7 @@ def test_failed_append_rolls_back_atomically(project_store, proposal_store):
     assert proposal_store.get_history(first.proposal_id) == [first]
 
     with project_store.connect() as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM change_proposal_revisions"
-        ).fetchone()[0]
+        count = connection.execute("SELECT COUNT(*) FROM change_proposal_revisions").fetchone()[0]
 
     assert count == 1
 
@@ -554,6 +548,36 @@ def test_digest_is_deterministic_for_identical_payloads():
     )
 
     assert proposal_digest(first) != proposal_digest(changed)
+
+
+def test_optional_provenance_preserves_legacy_payload_and_changes_digest_when_present():
+    first = proposal_revision()
+    original_fields = {
+        "proposal_id",
+        "revision",
+        "base_graph_revision",
+        "title",
+        "summary",
+        "rationale",
+        "operations",
+        "open_questions",
+        "created_at",
+    }
+    legacy_payload = json.dumps(
+        first.model_dump(mode="json", include=original_fields),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    restored = ProposalRevision.model_validate_json(legacy_payload)
+    assert restored.provenance is None
+    assert canonical_payload(restored) == legacy_payload
+    assert proposal_digest(restored) == hashlib.sha256(legacy_payload.encode()).hexdigest()
+
+    traced = restored.model_copy(
+        update={"provenance": ProposalProvenance(original_owner_intent="Exact wording")}
+    )
+    assert proposal_digest(traced) != proposal_digest(restored)
 
 
 def test_stored_digest_matches_recomputation(project_store, proposal_store):
@@ -613,9 +637,7 @@ def test_missing_proposal_is_reported(proposal_store):
         proposal_store.get_history(missing)
 
 
-def test_list_proposals_filters_and_orders_deterministically(
-    project_store, proposal_store
-):
+def test_list_proposals_filters_and_orders_deterministically(project_store, proposal_store):
     first = proposal_revision(created_at=CREATED_AT)
     second = proposal_revision(created_at=LATER)
 
@@ -637,14 +659,13 @@ def test_list_proposals_filters_and_orders_deterministically(
         proposal_store.get_proposal(second.proposal_id),
     ]
 
-    assert [
-        proposal.id for proposal in proposal_store.list_proposals(ProposalStatus.DRAFT)
-    ] == [first.proposal_id]
+    assert [proposal.id for proposal in proposal_store.list_proposals(ProposalStatus.DRAFT)] == [
+        first.proposal_id
+    ]
 
-    assert [
-        proposal.id
-        for proposal in proposal_store.list_proposals(ProposalStatus.APPLIED)
-    ] == [second.proposal_id]
+    assert [proposal.id for proposal in proposal_store.list_proposals(ProposalStatus.APPLIED)] == [
+        second.proposal_id
+    ]
 
     assert proposal_store.list_proposals(ProposalStatus.WITHDRAWN) == []
 
