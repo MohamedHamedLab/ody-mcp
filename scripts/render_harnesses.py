@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -249,7 +250,10 @@ CODEX_CONFIG_BODY = (
     'args = ["serve", "--project", ".", "--state", ".ody/state/engineering.sqlite3", '
     '"--profile", "full"]\n'
 )
-CODEX_CONFIG = f"{GENERATED_TOML}\n{CODEX_CONFIG_BODY}"
+CODEX_CONFIG = (
+    "# Ody MCP configuration. Regeneration preserves existing settings and adds "
+    "a missing ody server.\n" + CODEX_CONFIG_BODY
+)
 
 ARGUMENT_PLACEHOLDER = "The owner's message is the argument."
 
@@ -736,7 +740,120 @@ def _stale_prune_candidates(stale_paths: list[str], base: Path) -> set[Path]:
     return candidates
 
 
+LOCAL_CONFIGS = {".mcp.json", ".codex/config.toml", ".claude/settings.json"}
+
+
+def _with_local_config(
+    expected: dict[str, bytes], *, write: bool
+) -> dict[str, bytes]:
+    """Validate local configs and merge only the Ody entries they require.
+
+    Generated harness files are byte-for-byte owned. The three local config files
+    are user-editable: `--check` requires their Ody entries and `--write` adds a
+    missing entry while preserving every other setting and byte.
+    """
+    resolved = expected.copy()
+    for rel in sorted(LOCAL_CONFIGS & expected.keys()):
+        path = ROOT / rel
+        if not path.exists():
+            continue
+        current = path.read_bytes()
+
+        if rel == ".mcp.json":
+            try:
+                config = json.loads(current)
+            except json.JSONDecodeError as error:
+                raise ValueError(f"{rel}: {error}") from error
+            if not isinstance(config, dict):
+                raise ValueError(f"{rel}: expected a JSON object")
+            servers = config.get("mcpServers")
+            if servers is None:
+                if not write:
+                    raise ValueError(f"{rel}: missing mcpServers.ody")
+                servers = {}
+                config["mcpServers"] = servers
+            if not isinstance(servers, dict):
+                raise ValueError(f"{rel}: mcpServers must be an object")
+            if "ody" not in servers:
+                if not write:
+                    raise ValueError(f"{rel}: missing mcpServers.ody")
+                expected_config = json.loads(expected[rel])
+                servers["ody"] = expected_config["mcpServers"]["ody"]
+                current = _json_text(config).encode("utf-8")
+            elif not isinstance(servers["ody"], dict):
+                raise ValueError(f"{rel}: mcpServers.ody must be an object")
+
+        elif rel == ".claude/settings.json":
+            try:
+                config = json.loads(current)
+            except json.JSONDecodeError as error:
+                raise ValueError(f"{rel}: {error}") from error
+            if not isinstance(config, dict):
+                raise ValueError(f"{rel}: expected a JSON object")
+            permissions = config.get("permissions")
+            if permissions is None:
+                if not write:
+                    raise ValueError(f"{rel}: missing required deny rules")
+                permissions = {}
+                config["permissions"] = permissions
+            if not isinstance(permissions, dict):
+                raise ValueError(f"{rel}: permissions must be an object")
+            deny = permissions.get("deny")
+            if deny is None:
+                if not write:
+                    raise ValueError(f"{rel}: missing required deny rules")
+                deny = []
+                permissions["deny"] = deny
+            if not isinstance(deny, list) or not all(
+                isinstance(rule, str) for rule in deny
+            ):
+                raise ValueError(f"{rel}: permissions.deny must be a list of strings")
+            required = json.loads(expected[rel])["permissions"]["deny"]
+            missing = [rule for rule in required if rule not in deny]
+            if missing:
+                if not write:
+                    raise ValueError(f"{rel}: missing required deny rules")
+                deny.extend(missing)
+                current = _json_text(config).encode("utf-8")
+
+        else:  # .codex/config.toml
+            try:
+                parsed = tomllib.loads(current.decode("utf-8"))
+            except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+                raise ValueError(f"{rel}: {error}") from error
+            servers = parsed.get("mcp_servers")
+            if servers is None:
+                if not write:
+                    raise ValueError(f"{rel}: missing [mcp_servers.ody]")
+                servers = {}
+            if not isinstance(servers, dict):
+                raise ValueError(f"{rel}: mcp_servers must be a table")
+            if "ody" not in servers:
+                if not write:
+                    raise ValueError(f"{rel}: missing [mcp_servers.ody]")
+                text = current.decode("utf-8")
+                if not text.endswith("\n"):
+                    text += "\n"
+                if "agents" not in parsed:
+                    text += "[agents]\nenabled = true\n\n"
+                text += (
+                    "[mcp_servers.ody]\n"
+                    'command = "ody-mcp"\n'
+                    'args = ["serve", "--project", ".", "--state", '
+                    '".ody/state/engineering.sqlite3", "--profile", "full"]\n'
+                )
+                current = text.encode("utf-8")
+
+        resolved[rel] = current
+    return resolved
+
+
 def run_check(expected: dict[str, bytes]) -> int:
+    try:
+        expected = _with_local_config(expected, write=False)
+    except (OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
     problems: list[str] = []
     expected_paths = set(expected)
     canonical_skills = {skill_dir.name for skill_dir in _iter_skill_dirs()}
@@ -775,6 +892,11 @@ def run_check(expected: dict[str, bytes]) -> int:
 
 
 def run_write(expected: dict[str, bytes]) -> int:
+    try:
+        expected = _with_local_config(expected, write=True)
+    except (OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
     _validate_skill_names()
     expected_paths = set(expected)
     canonical_skills = {skill_dir.name for skill_dir in _iter_skill_dirs()}
@@ -808,7 +930,8 @@ def run_write(expected: dict[str, bytes]) -> int:
     for rel in sorted(expected):
         path = ROOT / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(expected[rel])
+        if not path.is_file() or path.read_bytes() != expected[rel]:
+            path.write_bytes(expected[rel])
 
     removed = 0
     for root, manifest in old_manifests.items():
