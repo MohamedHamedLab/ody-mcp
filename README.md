@@ -1,8 +1,23 @@
-# Ody MCP
+<h1 align="center">Ody MCP</h1>
 
-Ody gives developers a human-led workflow for building with AI. Turn a rough requirement into a user story, plan one small checkpoint at a time, and review the code and test evidence before you accept the result.
+<p align="center"><strong>Behavior first. Written down. Approved by a human.</strong></p>
 
-Ody keeps the plan, decisions, and evidence with the project so a fresh session can pick up the work. Use the bundled agents, skills, and commands with **OpenCode**, **Claude Code**, or **Codex**.
+<p align="center">
+Ody turns a requirement into clear user behavior, a written specification, small checkpoint plans and proof tied to the actual code commit. The human owner approves the plan and accepts the result; agents do the work and leave evidence.
+</p>
+
+<p align="center">
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue">
+  <img alt="Behavior first" src="https://img.shields.io/badge/behavior-first-success">
+  <img alt="Written specification" src="https://img.shields.io/badge/written-specification-blueviolet">
+  <img alt="Human approved" src="https://img.shields.io/badge/human-approved-orange">
+  <img alt="MCP tools: 37" src="https://img.shields.io/badge/MCP_tools-37-informational">
+  <img alt="Schema 22" src="https://img.shields.io/badge/schema-22-purple">
+  <img alt="Local stdio" src="https://img.shields.io/badge/transport-stdio-lightgrey">
+  <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-supported-blueviolet">
+  <img alt="Claude Code" src="https://img.shields.io/badge/Claude_Code-supported-blueviolet">
+  <img alt="Codex" src="https://img.shields.io/badge/Codex-supported-blueviolet">
+</p>
 
 ## Board and CLI
 
