@@ -771,7 +771,7 @@ def _with_local_config(
 
     Generated harness files are byte-for-byte owned. The three local config files
     are user-editable: `--check` requires their Ody entries and `--write` adds a
-    missing entry while preserving every other setting and byte.
+    missing entry while preserving every other setting.
     """
     resolved = expected.copy()
     for rel in sorted(LOCAL_CONFIGS & expected.keys()):
