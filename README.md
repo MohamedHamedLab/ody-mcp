@@ -1,13 +1,16 @@
 <h1 align="center">Ody MCP</h1>
 
-<p align="center"><strong>Durable, owner-approved delivery for AI coding agents.</strong></p>
+<p align="center"><strong>Behavior-driven, specification-led delivery for human-owned AI engineering.</strong></p>
 
 <p align="center">
-Ody turns requirements into native stories, small checkpoint plans, Git-bound evidence and recorded owner decisions — so an agent can resume work in a fresh chat without guessing.
+Ody turns requirements into explicit behavior, user stories, acceptance criteria and small checkpoint plans. The human owner keeps authority; agents do the work and leave Git-bound evidence.
 </p>
 
 <p align="center">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue">
+  <img alt="Behavior-driven" src="https://img.shields.io/badge/behavior--driven-yes-success">
+  <img alt="Specification-led" src="https://img.shields.io/badge/specification--led-yes-blueviolet">
+  <img alt="Human-led" src="https://img.shields.io/badge/human--led-owner%20authority-orange">
   <img alt="MCP tools: 37" src="https://img.shields.io/badge/MCP_tools-37-informational">
   <img alt="Schema 22" src="https://img.shields.io/badge/schema-22-purple">
   <img alt="Local stdio" src="https://img.shields.io/badge/transport-stdio-lightgrey">
@@ -24,10 +27,20 @@ AI coding agents are useful, but the work around them is fragile:
 
 Ody keeps those facts in a local graph and delivery ledger. The owner still makes the decisions. Agents do the work and leave evidence.
 
+## Principles
+
+- **Behavior before code.** Start from the user outcome and the observable behavior. Acceptance criteria describe what the user sees, including failure paths, not what the implementation happens to do.
+- **Specification, not chat memory.** Requirements, stories, behaviors, decisions, scope and checks are versioned records. A new session reads them instead of re-inventing them.
+- **Human-led authority.** The owner approves the exact story and checkpoint and accepts the reviewed candidate. Agents may draft, implement and verify, but not authorize their own work.
+- **Evidence over assertion.** Work is tied to an exact commit, changed paths, observed tests and review findings. "Done" means recorded evidence, not a confident message.
+- **Traceability by design.** A merged change can be followed back to the requirement, behavior, approved plan, reviewed commit and owner acceptance.
+
 ## What Ody gives you
 
-- **🧭 Durable context.** `get_engineering_handoff` returns the project, approved context, active checkpoint, candidate, verification, reviews, blockers and next actions in one read-only call. A fresh chat can start where the last one stopped.
-- **🔐 Exact owner authority.** A story is saved as a versioned revision with a digest. The owner approves that exact revision; a changed revision is refused.
+- **🎯 Behavior-first delivery.** Requirements become observable behavior and acceptance criteria before implementation. Failure paths are part of the agreed behavior.
+- **📐 Specification ledger.** Requirements, stories, behaviors, decisions, scope and checks live in one revisioned graph. The specification survives the chat.
+- **🧭 Durable context.** `get_engineering_handoff` returns the project, approved context, active checkpoint, candidate, verification, reviews, blockers and next actions in one read-only call.
+- **🔐 Human-led authority.** A story is saved as a versioned revision with a digest. The owner approves that exact revision and accepts the reviewed candidate; agents cannot approve their own work.
 - **📌 Checkpoint-sized work.** Each checkpoint records one objective, a structured plan, its file scope, its checks and its risks. Work stays small and reviewable.
 - **🧾 Git-bound evidence.** Verification is recorded against an exact engineering record revision and an immutable commit. Branches, tags and dirty trees are not candidates.
 - **👀 Review before acceptance.** Findings bind to the exact candidate. Blocking findings stay open until resolved, accepted as a risk or waived by the owner.
@@ -186,7 +199,7 @@ Legacy proposal tables and code remain only for upgrading older databases and re
 
 ## Honest limits
 
-- Ody is **not an autonomous coder**. It records and constrains delivery; people own the decisions.
+- Ody is **not an autonomous coder**. It is the behavior, specification and delivery layer around one; people own the decisions.
 - Ody is **not a security boundary**. Profiles, permissions and approval rules are cooperative.
 - Recorded evidence is **not verification by itself**. Ody does not execute a candidate's tests, scans or builds; it records observations the caller asserts, against an exact revision and commit.
 - Acceptance means the owner judged this exact candidate; it does **not** mean the code is correct.
