@@ -37,16 +37,16 @@ Ody keeps those facts in a local graph and delivery ledger. The owner still make
 ## How it works
 
 ```mermaid
-flowchart LR
-    A[Requirement] --> B[Native story draft]
-    B --> C[Checkpoint plan]
-    C --> D{Owner approves story and checkpoint}
-    D --> E[Agent builds in approved scope]
-    E --> F[Record Git candidate and verification]
-    F --> G[Review findings]
-    G --> H{Owner accepts candidate}
-    H --> I[Story PR and merge]
-    I --> J[Resume next checkpoint]
+graph LR
+    A["Requirement"] --> B["Native story draft"]
+    B --> C["Checkpoint plan"]
+    C --> D{"Owner approval"}
+    D --> E["Agent builds in approved scope"]
+    E --> F["Record candidate and checks"]
+    F --> G["Review findings"]
+    G --> H{"Owner acceptance"}
+    H --> I["Story PR and merge"]
+    I --> J["Resume next checkpoint"]
 ```
 
 The active flow is **requirement → native story draft → checkpoint plan → owner approval → build → candidate and evidence → review → owner acceptance → story PR/merge → resume**. Schema 22 adds native story revisions and approvals, plus the implementation authorities that scope each checkpoint.
