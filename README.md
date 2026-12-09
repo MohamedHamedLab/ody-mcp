@@ -54,18 +54,19 @@ Ody keeps those facts in a local record. The owner still makes the decisions. Ag
 
 ```mermaid
 graph LR
-    A["Requirement"] --> B["Native story draft"]
-    B --> C["Checkpoint plan"]
-    C --> D{"Owner approval"}
-    D --> E["Agent builds in approved scope"]
-    E --> F["Record the exact commit and checks"]
-    F --> G["Review findings"]
-    G --> H{"Owner acceptance"}
-    H --> I["Story PR and merge"]
-    I --> J["Resume next checkpoint"]
+    A["Requirement"] --> B["Story draft"]
+    B --> C{"Owner approves story"}
+    C --> D["Checkpoint plan"]
+    D --> E{"Owner approves checkpoint"}
+    E --> F["Agent builds in approved scope"]
+    F --> G["Record the exact commit and checks"]
+    G --> H["Review findings"]
+    H --> I{"Owner accepts result"}
+    I --> J["Story PR, CI and merge"]
+    J --> K["Resume next checkpoint"]
 ```
 
-The active flow is **requirement → native story draft → checkpoint plan → owner approval → build → the exact commit and evidence → review → owner acceptance → story PR/merge → resume**. Schema 22 adds native story revisions and approvals, plus the approved scope for each checkpoint.
+The active flow is **requirement → story draft → owner approves story → checkpoint plan → owner approves checkpoint → build → the exact commit and evidence → review → owner accepts the result → story PR/CI/merge → resume**. The final checkpoint also verifies the story's end-to-end check.
 
 ## Quickstart
 
@@ -157,27 +158,76 @@ surface with no per-agent MCP, skill, subagent, path or web scoping; its
 read-only `features.shell_tool = false` is unverified and owner-command denial
 is instruction-only.
 
+## Write the requirement
+
+Put the requirement in your project, not in Ody's generated state. A simple convention is:
+
+```text
+delivery/<milestone>/REQUIREMENTS.md
+```
+
+Include:
+
+- The user or role.
+- The outcome they need.
+- The normal behavior.
+- The failure or refusal case.
+- What is in scope and out of scope.
+- Fixed constraints.
+- Any decision the owner has not made yet.
+
+Start from the file:
+
+```text
+/ody/start <milestone> delivery/<milestone>/REQUIREMENTS.md
+```
+
+You can also run `/ody/start <milestone>` and paste the requirement text. Ody reads the exact text, checks the engineering handoff and relevant code and tests, then drafts native stories with checkpoint outlines. The requirement is not approved just because it was saved.
+
+Do not put requirements under `.ody/`; that directory is generated state.
+
 ## The `/ody/` workflow
 
 The OpenCode commands wrap the delivery loop. They prepare work and show evidence; they do not approve it.
 
 | Command | What it does |
 | --- | --- |
-| `/ody/start <requirement>` | Inspect current work and draft native stories with checkpoint outlines. |
+| `/ody/start <requirement>` | Inspect existing work and draft native stories with checkpoint outlines. The story is not approved yet. |
 | `/ody/story <story or requirement>` | Discuss or revise a native story draft. |
-| `/ody/checkpoint <story or checkpoint>` | Prepare the next detailed checkpoint plan for owner review. |
+| `/ody/checkpoint <story or checkpoint>` | After the story is approved, prepare the next detailed checkpoint plan for owner review. |
 | `/ody/discuss <story or checkpoint> [question]` | Answer questions about a saved plan, read-only. |
 | `/ody/change <change>` | Assess a change to accepted work and route it to a story, revision or renewed approval. |
-| `/ody/approve <story or checkpoint>` | Show the exact saved plan and the owner's interactive approval command. |
-| `/ody/build <checkpoint>` | Build within the saved checkpoint approval; `--dry-run` stops before edits. |
+| `/ody/approve <story or checkpoint>` | Show the exact CLI command for the owner to approve a story or checkpoint. |
+| `/ody/build <checkpoint>` | Build inside the approved checkpoint scope; `--dry-run` stops before edits. |
 | `/ody/verify <scope>` | Run the agreed checks and report observed evidence. |
 | `/ody/git [status\|diff\|history] [target]` | Inspect Git state read-only. |
 | `/ody/review <checkpoint>` | Explain the exact commit under review, its files, evidence and unresolved findings. |
-| `/ody/accept <checkpoint>` | Show readiness, review blockers and the owner's acceptance command. |
-| `/ody/pr <story>` | Prepare the story PR and its evidence after the end-to-end check. |
+| `/ody/accept <checkpoint>` | Show readiness, review blockers and the owner's exact acceptance command. |
+| `/ody/pr <story>` | Prepare the story PR after the end-to-end check. |
 | `/ody/ci <run or commit>` | Explain the actual CI result. |
 | `/ody/merge <pull request>` | Check the reviewed head and CI before the owner decides to merge. |
 | `/ody/resume [milestone or story]` | Recover the last accepted checkpoint, evidence and next action. |
+
+## From requirement to merged story
+
+1. **Write the requirement.** Use a file under `delivery/<milestone>/REQUIREMENTS.md`, or paste the text.
+2. **Draft stories.** `/ody/start <milestone> <file-or-text>` checks existing work and saves native story drafts with checkpoint outlines.
+3. **Review the story.** `/ody/story <story>` revises the draft. `/ody/discuss <story> <question>` answers questions read-only.
+4. **Approve the story.** `/ody/approve <story>` shows the exact `approve-story` command. The owner runs it in a terminal.
+5. **Plan the first checkpoint.** `/ody/checkpoint <story>` prepares the first ready-to-plan checkpoint, with its scope and checks.
+6. **Approve the checkpoint.** `/ody/approve <checkpoint>` shows the exact `approve-checkpoint` command. The owner runs it.
+7. **Build.** `/ody/build <checkpoint>` builds inside the approved scope and records the exact commit, progress and observed checks. Use `--dry-run` to inspect the plan first.
+8. **Verify and review.** `/ody/verify <scope>` runs the agreed checks. `/ody/review <checkpoint>` explains the exact commit, its files, evidence and unresolved findings.
+9. **Accept the result.** `/ody/accept <checkpoint>` shows readiness and the exact `accept-implementation` command. The owner runs it.
+10. **Repeat checkpoints.** Go back to step 5 for each remaining checkpoint. The final checkpoint verifies the story's end-to-end check.
+11. **Open the story PR.** `/ody/pr <story>` prepares the PR after the end-to-end check is verified.
+12. **Check CI.** `/ody/ci <run-or-commit>` explains the actual CI result.
+13. **Check merge readiness.** `/ody/merge <pull-request>` checks the reviewed head, accepted checkpoint commits and CI. The owner decides whether to merge.
+14. **Resume.** `/ody/resume` recovers the last accepted checkpoint and next action in a fresh chat.
+
+`/ody/approve` and `/ody/accept` only show the exact owner command. They do not record the decision. The owner runs the interactive CLI command.
+
+`authorize-implementation` is only needed when an approved checkpoint scope is materially revised. It is not part of the normal first pass.
 
 ## Owner-only decisions 🔐
 
