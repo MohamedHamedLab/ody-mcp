@@ -324,7 +324,7 @@ uv run ruff check src tests scripts
 uv run pytest -q
 ```
 
-The merged release reports `uv run pytest -q` → **1140 passed** and `uv run ruff check src tests scripts` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
+The merged release reports `uv run pytest -q` → **1145 passed** and `uv run ruff check src tests scripts` → clean. CI runs the same checks in [verify.yml](.github/workflows/verify.yml).
 
 Upgrade an existing database with `uv run ody-mcp migrate --state <database-path>` after taking a backup. Migration preserves earlier records and approvals; it does not manufacture native approvals or Git evidence.
 

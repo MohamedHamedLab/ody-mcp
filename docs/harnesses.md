@@ -43,7 +43,10 @@ Markers identify the files the generator fully owns:
   `.codex/config.toml` are user-editable and preserved. Regeneration adds a
   missing Ody server or missing owner-only deny rules and leaves every other
   setting unchanged. `.codex/config.toml` starts with a neutral comment,
-  not a generated marker.
+  not a generated marker. The generator adds an `[agents]` table with
+  `enabled = true` only when the `[agents]` table is absent. If an existing
+  config sets `enabled = false`, that setting is preserved; enable it to use
+  Codex agents.
 
 The `.ody-manifest.json` files are trusted generated metadata. `skills` lists
 the canonical skill directories; `files` lists every generated file under that
