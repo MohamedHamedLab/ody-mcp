@@ -110,17 +110,26 @@ as ready, and never infer native acceptance from a Markdown decision.
 
 ## Explain a change in a pull request
 
-Use the consumer repository's PR template. Lead with **Feature**, **Problem
-today**, and **After this PR** so a reviewer can tell what the change delivers.
+Use the consumer repository's PR template. Lead with **Problem and outcome**.
+Under **Problem today**, name the existing action and the specific result it
+cannot deliver. Include the extra step it requires if that is the problem.
+State it as current behavior in one or two sentences. Use a plain description
+of the missing capability in **Feature**. Under **After this PR**, give a concrete
+starting state, action, and result a reviewer can look for. For a backend-only
+or tooling change, use a real test input or developer command.
 
-Follow one path from input to output. Give every design group a heading that
-states what it achieves. Explain why that step exists and what it hands off
-before naming files. Under each group, link the important file and function
-and explain its contribution. Group supporting wiring and generated files with
-the behavior they serve. Include a meaningful refusal and design trade-off
-when they affect the review.
+Read the diff and relevant tests before writing. Trace that same example from
+entry point to result. Use short action headings and bold lead-ins for what
+starts the step, which rule the code applies, and what it passes on. Introduce
+the important files and functions inside the explanation of that rule. Group
+wiring and generated files with the behavior they support.
 
-For each important behavior, give the expected result, the actual check and
-what it showed. Point the reviewer to one important boundary. Close with what
-the next change inherits, any prerequisite PR, and the actual review status.
-Use a user action, backend input, or developer task that belongs to this PR.
+Use the exact visible labels or error messages when they matter. Say what
+appears, changes, is saved, or is refused. For example, replace “shows coverage
+and gaps” with the section to open, the missing fact to look for, and the
+label the code actually renders. If the code exposes raw keys, show one as
+written. Keep a planned walkthrough distinct from a check that actually ran.
+
+For each important behavior, give the exact check and observed result, or
+report what still needs verification. Finish with the owning or prerequisite
+PR, the next part of the solution, and the actual review status.
