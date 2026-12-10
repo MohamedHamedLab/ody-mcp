@@ -327,3 +327,73 @@ def test_board_returns_503_when_the_database_disappears(running_board, project_s
 
     assert status == 503
     assert "Traceback" not in body
+
+
+def test_board_feature_map_resolves_saved_and_unplanned_steps(running_board, project_store):
+    project = Path(project_store.get_summary().repository_root)
+    folder = project / "delivery" / "demo" / "story"
+    folder.mkdir(parents=True)
+    (folder / "STORY.md").write_text(
+        "# Review intake\n\n**Status** — Draft\n\n"
+        "## Checkpoints in order\n\n### Checkpoint 02 — Show gaps\n"
+    )
+    checkpoint = folder / "01-read.md"
+    checkpoint.write_text("# Read draft\n\n**Status** — Accepted by owner\n")
+    (folder.parent / "FEATURE-MAP.json").write_text(
+        json.dumps(
+            {
+                "title": "Business intake",
+                "outcome": "Review a draft",
+                "steps": [
+                    {
+                        "id": "review",
+                        "action": "Open review",
+                        "expected": "See draft",
+                        "proof": "Open Sam",
+                        "engineering": {"database": "Reuse the draft table"},
+                        "later": "Capture one answer",
+                        "work": [
+                            {
+                                "kind": "markdown",
+                                "story": "delivery/demo/story/STORY.md",
+                                "checkpoint": 1,
+                            },
+                            {
+                                "kind": "markdown",
+                                "story": "delivery/demo/story/STORY.md",
+                                "checkpoint": 2,
+                            },
+                        ],
+                    },
+                    {
+                        "id": "publish",
+                        "action": "Publish",
+                        "expected": "New version",
+                        "proof": "Try publish",
+                    },
+                ],
+            }
+        )
+    )
+    server, _, _ = running_board
+    status, _, html = get(server, "/?view=graph&map=feature&milestone=demo")
+    assert status == 200
+    for expected in (
+        "Business intake",
+        "What you should see",
+        "How to try it",
+        "Engineering details",
+        "href='#journey-demo-review'",
+        "Reuse the draft table",
+        "Capture one answer",
+        "Accepted by owner",
+        "Show gaps",
+        "Outline",
+        "No story or checkpoint linked yet.",
+    ):
+        assert expected in html
+    assert "view=checkpoint" in html
+    checkpoint.write_text("# Read draft\n\n**Status** — Awaiting review\n")
+    _, _, updated = get(server, "/?view=graph&map=feature")
+    assert "Awaiting review" in updated
+    assert "Accepted by owner" not in updated

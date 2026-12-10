@@ -137,6 +137,10 @@ checks.
 
 ## Explain
 
+For a meaningful progress update, give three short bullets: **What works now**,
+**Why and how**, and **Next**. Carry the checkpoint’s user action through
+the update. Say what the backend reads or saves, and what the user can try.
+
 Connect the change to the requirement it serves.
 
 Explain:

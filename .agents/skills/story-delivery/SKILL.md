@@ -11,6 +11,46 @@ instructions about excluded or archived material. Use the consumer's story
 and checkpoint templates when installed, or the copies in this skill's
 templates directory.
 
+## Explain one user action from screen to saved result
+
+Use one real scenario from the requirement or a named test fixture.
+Start with what a person sees and does. For technical-only work, start
+with a concrete input and say which later user action depends on it.
+Use short steps and bold labels. Carry the same example through the plan,
+implementation updates, review, and acceptance.
+
+1. **On screen** — Name the page, section, control, and action. Say what
+   the person sees before and after.
+2. **In the backend** — Say what the page sends or asks for, which rule
+   applies, and what comes back. Introduce the actual file and function
+   at the step where they make a difference. Mark proposed names as such.
+3. **Read or saved** — Say which business's data is read, what is written,
+   and what should still be there after refresh. For a read-only action,
+   say that it reads existing data. If an action is refused, explain why
+   and what the person sees.
+4. **Check it** — Give the exact action or test and expected result.
+   Separate what was observed from what remains planned.
+
+Use the words the person sees on screen. Define a necessary technical
+term the first time it appears. For example, a draft is saved business
+information the owner can still edit. Start short chat updates with the
+behavior that now works or the problem the person will notice. Keep
+paths, commands and counts beside the explanation they support.
+
+## Explain how a developer builds the feature
+
+In a story, summarize the engineering layers each checkpoint advances.
+In the checkpoint plan, walk through the layers that matter: database
+and migrations, backend models and API, frontend pages and components,
+then the check that proves they work together. For each layer, state
+what already exists, what changes, why it belongs there, and what it
+hands to the next layer. Link files and functions in that explanation.
+Mention unchanged layers when reuse is important to the design.
+
+Under scope, name the next checkpoint that delivers each important
+deferred action, or say it is unplanned. Explain what the person can
+try when that work lands. Use the same structure for PR walkthroughs.
+
 ## Review the writing before presenting a draft
 
 The Engineering Lead drafts the plan. The Product Orchestrator checks these
@@ -27,6 +67,32 @@ Lead for revision before asking the owner to approve it.
 4. **Proof** — Tie each important behavior to a check and its expected
    result. Say what the owner can try in the app and what needs a technical
    check.
+
+## Save the feature map during intake
+
+Draft the user's journey in order before asking for agreement on the story
+split. For each step explain the action, the expected result and how the
+owner could verify it. After saving the story drafts, have the Engineering
+Lead save the map alongside the requirement in
+`delivery/<milestone>/FEATURE-MAP.json`. Keep the story and checkpoint scope
+with their own records.
+
+The JSON has a `title`, an `outcome` and an ordered `steps` array. Each step
+has a stable slug `id`, `action`, `expected`, `proof` and a `work` array.
+Use `engineering` with relevant `database`, `backend` and `frontend` notes
+to show what is built or reused for the step. Use `later` to name the
+next planned capability and its checkpoint or story. Say when unplanned.
+
+- Native work uses `{"kind":"native","story":"<story UUID>"}`. Add
+  `"checkpoint":"<exact saved step title>"` to link one checkpoint.
+- Markdown work uses `{"kind":"markdown","story":"delivery/<milestone>/<story>/STORY.md"}`.
+  Add `"checkpoint":1` to link checkpoint 01.
+- Keep `work` empty when no story or checkpoint covers a step. Ody reads
+  status from the linked record. Revise the map when the plan changes.
+
+Use `get_markdown_delivery` to verify the saved links. Show the map and
+uncovered steps before asking the owner to approve the story breakdown.
+On resume, use the same map to explain why the next checkpoint matters.
 
 ## Discuss and save
 

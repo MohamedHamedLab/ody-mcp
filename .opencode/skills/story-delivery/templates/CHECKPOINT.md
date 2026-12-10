@@ -5,8 +5,8 @@
 
 ## By the end of this checkpoint
 
-- **Adds** — [What is introduced or changed].
-- **Key behavior** — [What the owner or system can expect by the end].
+- **Adds** — [What the person sees or can do, with the page or concrete input].
+- **Key behavior** — [What happens after that action and what changes or stays saved].
 
 ## How you can verify it
 
@@ -41,17 +41,17 @@
 ## Solution design
 
 ### What we need to achieve
-
 - [Use the same example. Explain the result this checkpoint needs to produce and why it matters to the story].
 
 ### What we’ll build and why
 
-1. **[Responsibility in plain English]** — [Explain what this part achieves for the example, why it is needed and what it hands off].
+1. **[Responsibility in plain English]** — [Group by database, backend/API or frontend. Say what exists, what changes, why and what the next layer receives].
    - **[Exact file and function]** — [Name only the relevant file and function. Explain its contribution here].
 
 ### How the pieces connect
-
-1. [Trace the same business example from its entry point through the relevant parts to the result].
+1. **On screen** — [Name what the person opens, enters, or selects.]
+2. **In the backend** — [Follow that action to the rule and the actual file and function that apply it.]
+3. **Read or saved** — [Say what data is read or written and what the person sees after refresh.]
 
 ## New in this checkpoint — [Concept, if applicable]
 
@@ -62,7 +62,7 @@
 
 ## What we do not build
 
-- [Adjacent work that stays outside this checkpoint].
+- [What the user cannot do yet, where that is planned, and what they will be able to try then].
 
 ## What you authorise
 
