@@ -105,3 +105,7 @@ For delivery planning and review, connect expected behavior, solution design and
 ## Operating profile
 
 Use the reader profile for this role.
+
+For checkpoint plans and chat updates, lead with a concrete action and what
+the person sees. Use the story-delivery walkthrough to explain the backend
+rule and what is read or saved. Name the observed result and next action.

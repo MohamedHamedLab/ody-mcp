@@ -32,6 +32,7 @@ from .application.engineering_handoff import (
 from .application.engineering_handoff import (
     get_engineering_handoff as read_engineering_handoff,
 )
+from .application.feature_map import DeliveryWithFeatureMaps, read_delivery_with_feature_maps
 from .application.impact import (
     ImpactAnalysis,
     ImpactAnalyzer,
@@ -91,7 +92,6 @@ from .application.implementation_reviews import (
 from .application.implementation_reviews import (
     update_review_finding as update_finding,
 )
-from .application.markdown_delivery import MarkdownDelivery, read_markdown_delivery
 from .application.native_delivery import (
     NativeDeliveryError,
     NativeStoryPlan,
@@ -329,9 +329,11 @@ def build_server(store: ProjectStore, profile: str = "full", *, _legacy: bool = 
         return read_engineering_handoff(store, contract_id)
 
     @_register_tool()
-    def get_markdown_delivery(milestone: str | None = None) -> MarkdownDelivery:
-        """Read saved milestones, stories, checkpoint status and results from delivery Markdown."""
-        return read_markdown_delivery(Path(store.get_summary().repository_root), milestone)
+    def get_markdown_delivery(milestone: str | None = None) -> DeliveryWithFeatureMaps:
+        """Read saved delivery records and feature maps with linked checkpoint status."""
+        return read_delivery_with_feature_maps(
+            Path(store.get_summary().repository_root), store, milestone
+        )
 
     @_register_tool()
     def get_record(

@@ -2,7 +2,9 @@
 
 # ruff: noqa: F811 - imported pytest fixtures appear as parameters below.
 
+import json
 import sqlite3
+from pathlib import Path
 
 import pytest
 from test_delivery_stories import PLAN
@@ -10,6 +12,7 @@ from test_implementation_checkpoints import project_store, repository  # noqa: F
 from test_scope_check import _head
 
 from ody_mcp.application.delivery_stories import approve_delivery_story, save_delivery_story
+from ody_mcp.application.feature_map import read_delivery_with_feature_maps
 from ody_mcp.application.native_delivery import (
     NativeDeliveryError,
     approve_native_story,
@@ -286,3 +289,44 @@ def test_native_story_reaches_checkpoint_acceptance(project_store, repository):
         ]
         assert connection.execute("SELECT COUNT(*) FROM change_proposals").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM proposal_approvals").fetchone()[0] == 0
+
+
+def test_feature_map_reads_native_draft_step_and_reports_missing_link(project_store):
+    draft = save_native_story(project_store, PLAN, expected_graph_revision=0)
+    root = Path(project_store.get_summary().repository_root)
+    folder = root / "delivery" / "demo"
+    folder.mkdir(parents=True)
+    (folder / "FEATURE-MAP.json").write_text(
+        json.dumps(
+            {
+                "title": "Review business information",
+                "outcome": "Make the facts reviewable",
+                "steps": [
+                    {
+                        "id": "review",
+                        "action": "Open a business",
+                        "expected": "See the saved facts",
+                        "proof": "Load the selected workspace",
+                        "work": [
+                            {
+                                "kind": "native",
+                                "story": str(draft.id),
+                                "checkpoint": PLAN.checkpoints[0].title,
+                            },
+                            {
+                                "kind": "native",
+                                "story": str(draft.id),
+                                "checkpoint": "Missing step",
+                            },
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+    result = read_delivery_with_feature_maps(root, project_store, "demo")
+    first, missing = result.feature_maps[0].steps[0].linked_work
+    assert first.title == PLAN.checkpoints[0].title
+    assert first.status == "planned"
+    assert first.story_id == draft.id
+    assert missing.status == "Linked checkpoint unavailable"

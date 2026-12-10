@@ -24,6 +24,7 @@ from .application.delivery_stories import (
     get_native_delivery_story,
     list_native_delivery_story_ids,
 )
+from .application.feature_map import read_delivery_with_feature_maps
 from .application.implementation_acceptance import get_implementation_acceptance
 from .application.implementation_candidates import get_implementation_candidate
 from .application.implementation_checkpoints import list_implementation_checkpoints
@@ -691,6 +692,34 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .checkpoint-review ul,.checkpoint-review ol{padding-left:1.45rem}
 .checkpoint-review ul{list-style:disc}
 .checkpoint-review p,.checkpoint-review li{overflow-wrap:anywhere}
+.journey{--journey-ink:#163c3d;--journey-line:#99bdb7}
+.journey>h2{margin-bottom:.65rem}
+.journey-intro{background:#eaf4f2;border:1px solid #c7e0da;border-radius:14px;
+    padding:1.1rem 1.25rem}
+.journey-intro h3{margin:0;color:var(--journey-ink);font-size:1.4rem}
+.journey-intro p{margin:.3rem 0 0;max-width:65ch}
+.journey-index{gap:.4rem;margin:.8rem 0 1.4rem}
+.journey-index a{font-size:.83rem;padding:.25rem .55rem}
+.journey-steps{padding:0;margin:0;list-style:none}
+.journey-step{position:relative;display:grid;grid-template-columns:2.1rem minmax(0,1fr);
+    gap:.7rem;border:0;padding:0 0 1rem;scroll-margin-top:1rem}
+.journey-step:not(:last-child)::before{content:"";position:absolute;inset:2rem auto 0 1rem;
+    border-inline-start:2px solid var(--journey-line)}
+.journey-number{display:grid;place-items:center;width:2.1rem;height:2.1rem;border-radius:50%;
+    font-size:.88rem;font-weight:700;background:#d9ece7;color:var(--journey-ink);z-index:1}
+.journey-card{min-width:0;border:1px solid var(--line);border-radius:12px;padding:1rem}
+.journey-card h4{margin:0 0 .65rem;font-size:1.1rem;color:var(--journey-ink)}
+.journey-card h5{margin:.8rem 0 0;font-size:.88rem}
+.journey-outcomes{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;margin:0}
+.journey-outcomes div{border-radius:8px;padding:.6rem .7rem;background:#f1f6f6}
+.journey-outcomes dt{font-weight:700;font-size:.8rem;color:var(--journey-ink)}
+.journey-outcomes dd{margin:.15rem 0 0}
+.journey-later{margin:.65rem 0 0;color:var(--muted);font-size:.88rem}
+.journey-work li,.journey-engineering li{padding:.3rem 0;border:0}
+.journey-work li{display:flex;align-items:start;justify-content:space-between;gap:.7rem}
+.journey-work .badge{flex-shrink:0}
+.journey-engineering{margin-top:.65rem;font-size:.88rem}
+@media(max-width:600px){.journey-outcomes{grid-template-columns:1fr}.journey-work li{display:block}}
 :focus-visible{outline:3px solid #d2812b;outline-offset:2px}
 @media(max-width:480px){.edge{grid-template-columns:1fr}.edge .relation{padding-inline-start:1em}}
 """
@@ -990,6 +1019,83 @@ def markdown_delivery_view(project: Path, *, graph: bool = False) -> str:
     )
 
 
+def feature_map_view(project: Path, store: ProjectStore, query: dict[str, str]) -> str:
+    delivery = read_delivery_with_feature_maps(project, store, query.get("milestone") or None)
+    content = ["<section class='journey'><h2>Feature map</h2>"]
+    if not delivery.feature_maps:
+        content.append("<p>No feature map saved for this selection.</p>")
+    for feature in delivery.feature_maps:
+        anchors = [h(f"journey-{feature.milestone}-{step.id}") for step in feature.steps]
+        content.append(
+            f"<div class='journey-intro'><h3>{h(feature.title)}</h3>"
+            f"<p>{h(feature.outcome)}</p></div>"
+        )
+        index = "".join(
+            f"<a href='#{anchor}'>{number}. {h(step.action)}</a>"
+            for number, (anchor, step) in enumerate(zip(anchors, feature.steps, strict=True), 1)
+        )
+        content.append(f"<nav class='journey-index' aria-label='Journey steps'>{index}</nav>")
+        content.append("<ol class='journey-steps' role='list'>")
+        for number, (anchor, step) in enumerate(zip(anchors, feature.steps, strict=True), 1):
+            content.append(
+                f"<li class='journey-step' id='{anchor}'>"
+                f"<span class='journey-number' aria-hidden='true'>{number}</span>"
+                f"<div class='journey-card'><h4>{h(step.action)}</h4>"
+                "<dl class='journey-outcomes'>"
+                f"<div><dt>What you should see</dt><dd>{h(step.expected)}</dd></div>"
+                f"<div><dt>How to try it</dt><dd>{h(step.proof)}</dd></div></dl>"
+            )
+            work = []
+            for entry in step.linked_work:
+                title = h(entry.title)
+                if entry.checkpoint_path:
+                    href = url(view="checkpoint", checkpoint=entry.checkpoint_path)
+                elif entry.story_path:
+                    href = url(view="stories") + "#" + h(entry.story_path)
+                elif entry.story_id:
+                    href = url(view="stories", story=entry.story_id)
+                else:
+                    href = ""
+                if href:
+                    title = f"<a href='{href}'>{title}</a>"
+                phase, short = delivery_phase(entry.status.replace("_", " "))
+                badge = entry.status if phase == "other" else short
+                if entry.status.casefold().startswith("on hold"):
+                    phase, badge = "blocked", "On hold"
+                work.append(
+                    f"<span>{title}</span><span class='badge {phase}' "
+                    f"title='{h(entry.status)}'>{h(badge)}</span>"
+                )
+            content.append(
+                "<div class='journey-work'><h5>Work behind this step</h5>"
+                + items(work, "No story or checkpoint linked yet.")
+                + "</div>"
+            )
+            layers = [
+                f"<strong>{name}</strong> — {h(value)}"
+                for name, value in (
+                    ("Database", step.engineering.database),
+                    ("Backend", step.engineering.backend),
+                    ("Frontend", step.engineering.frontend),
+                )
+                if value
+            ]
+            if layers:
+                content.append(
+                    "<details class='journey-engineering'><summary>Engineering details</summary>"
+                    + items(layers, "")
+                    + "</details>"
+                )
+            if step.later:
+                content.append(
+                    f"<p class='journey-later'><strong>Later</strong> — {h(step.later)}</p>"
+                )
+            content.append("</div></li>")
+        content.append("</ol>")
+    content.extend(f"<p>{h(error)}</p>" for error in delivery.feature_map_errors)
+    return "".join(content) + "</section>"
+
+
 def render(
     project: Path, store: ProjectStore, query: dict[str, str], *, _legacy: bool = False
 ) -> str:
@@ -1004,7 +1110,16 @@ def render(
     history = _legacy and view == "approvals" and query.get("history") == "1"
     query = {
         key: query[key]
-        for key in ("draft", "story", "page", "live", "milestone", "delivery_story", "checkpoint")
+        for key in (
+            "draft",
+            "story",
+            "page",
+            "live",
+            "milestone",
+            "delivery_story",
+            "checkpoint",
+            "map",
+        )
         if key in query
     }
     if history:
@@ -1106,6 +1221,8 @@ def render(
             + pagination(query, proposals, offset)
             + "</section>"
         )
+    elif view == "graph" and query.get("map") == "feature":
+        content = feature_map_view(project, store, query)
     else:
         if (
             _legacy
@@ -1131,6 +1248,16 @@ def render(
             content = markdown_delivery_view(project, graph=True) + (
                 content if stories.total else ""
             )
+
+    if view == "graph":
+        graph_tabs = []
+        for key, name in (("", "Story relationships"), ("feature", "Feature map")):
+            href = url(
+                view="graph", map=key, live=query.get("live"), milestone=query.get("milestone")
+            )
+            current = "true" if query.get("map", "") == key else "false"
+            graph_tabs.append(f"<a href='{href}' aria-current='{current}'>{name}</a>")
+        content = "<nav aria-label='Graph views'>" + "".join(graph_tabs) + "</nav>" + content
 
     refresh = '<meta http-equiv="refresh" content="20">' if live else ""
     toggle = url(**(query | {"live": "" if live else "1"}))

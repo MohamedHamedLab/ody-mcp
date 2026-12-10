@@ -9,4 +9,7 @@ target, inspect the latest native story, or use Markdown progress when none
 exists. Report the latest accepted checkpoint, recorded evidence and next
 action. Keep this command read-only.
 
+Read any saved feature map via get_markdown_delivery. Show which journey
+step the next checkpoint advances and what still has no linked work.
+
 $ARGUMENTS
