@@ -2,6 +2,7 @@
 
 **Status** — Draft, waiting for approval.
 **Story** — [Link to STORY.md and the criterion this checkpoint serves].
+**Builds on** — [Prerequisite and what it supplies, or Independent].
 
 ## By the end of this checkpoint
 
@@ -14,7 +15,6 @@
 - **User-testable now?** — [Yes, read-only, or no. Say what can be tried in the app or where it can be verified instead].
 
 ## What this does
-
 - **Today** — [What happens today in business terms].
 
 ## How it behaves

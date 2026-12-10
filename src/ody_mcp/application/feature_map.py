@@ -62,6 +62,7 @@ class LinkedWork(BaseModel):
     status: str
     story_path: str | None = None
     checkpoint_path: str | None = None
+    builds_on: str = ""
     story_id: UUID | None = None
 
 
@@ -84,7 +85,12 @@ class DeliveryWithFeatureMaps(MarkdownDelivery):
 def _markdown_work(entry: MarkdownStory, number: int | None) -> LinkedWork:
     story_path = entry.story.path
     if number is None:
-        return LinkedWork(title=entry.story.title, status=entry.story.status, story_path=story_path)
+        return LinkedWork(
+            title=entry.story.title,
+            status=entry.story.status,
+            story_path=story_path,
+            builds_on=entry.story.builds_on,
+        )
     for item in entry.checkpoints:
         if Path(item.path).name.startswith(f"{number:02d}-"):
             return LinkedWork(
@@ -92,10 +98,16 @@ def _markdown_work(entry: MarkdownStory, number: int | None) -> LinkedWork:
                 status=item.status,
                 story_path=story_path,
                 checkpoint_path=item.path,
+                builds_on=item.builds_on,
             )
     for outline in entry.outlines:
         if outline.number == number:
-            return LinkedWork(title=outline.title, status="Outline", story_path=story_path)
+            return LinkedWork(
+                title=outline.title,
+                status="Outline",
+                story_path=story_path,
+                builds_on=entry.story.builds_on,
+            )
     return LinkedWork(
         title=f"Checkpoint {number:02d}",
         status="Linked checkpoint unavailable",

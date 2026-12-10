@@ -4,6 +4,7 @@ import json
 import socket
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
 from threading import Thread
 from unittest.mock import MagicMock
@@ -397,3 +398,38 @@ def test_board_feature_map_resolves_saved_and_unplanned_steps(running_board, pro
     _, _, updated = get(server, "/?view=graph&map=feature")
     assert "Awaiting review" in updated
     assert "Accepted by owner" not in updated
+
+
+def test_checkpoint_preview_link_requires_fresh_ready_state(tmp_path):
+    checkpoint = "delivery/demo/story/01-read.md"
+    folder = tmp_path / ".ody" / "preview"
+    folder.mkdir(parents=True)
+    state = {
+        "checkpoint": checkpoint,
+        "commit": "a" * 40,
+        "status": "Ready",
+        "checked_at": time.time(),
+    }
+    path = folder / "status.json"
+    path.write_text(json.dumps(state))
+    assert "Open preview" in board.checkpoint_preview_panel(tmp_path, checkpoint)
+    assert board.checkpoint_preview_panel(tmp_path, "delivery/other.md") == ""
+    path.write_text(json.dumps(state | {"checked_at": 0}))
+    stale = board.checkpoint_preview_panel(tmp_path, checkpoint)
+    assert "Stopped" in stale
+    assert "Open preview" not in stale
+
+
+def test_checkpoint_pr_panel_keeps_github_lifecycle_distinct(monkeypatch):
+    from ody_mcp.integrations.github_status import PullRequestStatus
+
+    url = "https://github.com/example/sample/pull/32"
+    monkeypatch.setattr(
+        board, "read_pull_request", lambda _: PullRequestStatus("Open", "CI passed", "main")
+    )
+    assert "PR #32</a> · Open · CI passed" in board.checkpoint_pull_request(url)
+    monkeypatch.setattr(
+        board, "read_pull_request", lambda _: PullRequestStatus("Merged", "CI passed", "main")
+    )
+    assert "Merged into main · CI passed" in board.checkpoint_pull_request(url)
+    assert not board.checkpoint_pull_request("javascript:alert(1)")

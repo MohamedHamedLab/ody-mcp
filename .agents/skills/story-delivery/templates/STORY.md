@@ -35,6 +35,7 @@
 ### Checkpoint [number] — [Use the exact title in its checkpoint plan]
 
 - **Adds** — [What works by the end of this checkpoint].
+- **Builds on** — [Name the prerequisite and what it supplies, or say Independent].
 - **Key behavior** — [The relevant rule or refusal, if applicable].
 - **Proof** — [Where it can be checked, such as unit tests, PostgreSQL or the app].
 - **User-testable now?** — [Yes, read-only, or no. Say what the user can try if applicable].

@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import sys
+import time
 import webbrowser
 from collections import defaultdict
 from collections.abc import Iterator
@@ -47,6 +48,7 @@ from .domain.knowledge import Behavior, Decision, RecordKind, Requirement, UserS
 from .domain.proposals import AddRelationship, CreateRecord, ProposalStatus, ReviseRecord
 from .implementation_store import list_implementation_contracts
 from .integrations.git import GitNotARepositoryError, resolve_repository_root
+from .integrations.github_status import PULL_REQUEST_URL, read_pull_request
 from .models import ProjectSummary
 from .proposal_store import ProposalStoreError
 from .store import ProjectMismatchError, ProjectStore
@@ -735,6 +737,7 @@ def delivery_phase(status: str) -> tuple[str, str]:
         ("in progress", "active", "In progress"),
         ("building", "active", "In progress"),
         ("blocked", "blocked", "Blocked"),
+        ("on hold", "planned", "On hold"),
         ("approved", "approved", "Approved"),
         ("planned", "planned", "Planned"),
         ("outline", "planned", "Outline"),
@@ -810,6 +813,47 @@ def _checkpoint_text(body: str) -> str:
     return "".join(blocks)
 
 
+def checkpoint_preview_panel(project: Path, checkpoint: str) -> str:
+    path = project / ".ody" / "preview" / "status.json"
+    if path.resolve() != path:
+        return ""
+    try:
+        with path.open() as source:
+            state = json.loads(source.read(4096))
+        if not isinstance(state, dict) or state.get("checkpoint") != checkpoint:
+            return ""
+        phase = state["status"]
+        commit = state["commit"]
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            return ""
+        recent = time.time() - float(state["checked_at"]) < 15
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if not recent and phase in {"Starting", "Ready"}:
+        phase = "Stopped"
+    action = (
+        ' <a href="http://localhost:3000/workspace/">Open preview</a>' if phase == "Ready" else ""
+    )
+    message = state.get("message") if phase == "Failed" else ""
+    detail = f" — {h(message)}" if message else ""
+    return (
+        f"<p><strong>Preview</strong> — {h(phase)} · <code>{commit[:8]}</code>{detail}{action}</p>"
+    )
+
+
+def checkpoint_pull_request(url: str) -> str:
+    if not PULL_REQUEST_URL.fullmatch(url):
+        return ""
+    href = h(url)
+    link = f'<a href="{href}">PR #{url.rsplit("/", 1)[-1]}</a>'
+    if status := read_pull_request(url):
+        state = f"Merged into {status.base}" if status.state == "Merged" else status.state
+        detail = f"{state} · {status.ci}"
+    else:
+        detail = "GitHub status unavailable"
+    return f"<p class='checkpoint-pr'>{link} · {h(detail)}</p>"
+
+
 def checkpoint_review_view(project: Path, query: dict[str, str]) -> str:
     selected = query.get("checkpoint", "")
     for entry in read_markdown_delivery(project).stories:
@@ -843,7 +887,14 @@ def checkpoint_review_view(project: Path, query: dict[str, str]) -> str:
                 f"<p class='muted'>{h(entry.milestone.replace('-', ' ').title())} · "
                 f"{h(entry.story.title)}</p><h2>{h(display_title)}</h2>"
                 f"<span class='badge {phase}'>{badge}</span><p>{h(record.status)}</p>"
-                f"<nav aria-label='Checkpoint sections'>{links}</nav></section>"
+                + checkpoint_preview_panel(project, selected)
+                + checkpoint_pull_request(record.pull_request)
+                + (
+                    f"<p><strong>Builds on</strong> — {h(record.builds_on)}</p>"
+                    if record.builds_on
+                    else ""
+                )
+                + f"<nav aria-label='Checkpoint sections'>{links}</nav></section>"
                 + (f"<div class='checkpoint-review'>{content}</div>" if content else "")
                 + f"<p class='muted'><code>{h(record.path)}</code></p>"
             )
@@ -870,7 +921,9 @@ def kanban_view(project: Path, query: dict[str, str]) -> str:
             continue
         milestone_title = entry.milestone.replace("-", " ").title()
         parent = url(view="stories", live=query.get("live")) + "#" + h(entry.story.path)
+        records = {record.path: record for record in entry.checkpoints}
         for number, title, status, outcome, result, path in _checkpoint_rows(entry):
+            record = records.get(path)
             phase, badge = delivery_phase(status)
             lane = {"blocked": "active"}.get(phase, phase)
             if lane not in lanes:
@@ -880,6 +933,12 @@ def kanban_view(project: Path, query: dict[str, str]) -> str:
                 f" · Checkpoint {number:02d}</p><h4>{h(title)}</h4>"
                 f"<a class='kanban-story' href='{parent}'>{h(entry.story.title)}</a>"
                 f"<span class='badge {phase}' title='{h(status)}'>{badge}</span>"
+                + (
+                    f"<p class='kanban-meta'>Builds on {h(record.builds_on)}</p>"
+                    if record and record.builds_on
+                    else ""
+                )
+                + (checkpoint_pull_request(record.pull_request) if record else "")
                 + (
                     f"<a class='checkpoint-open' href='{
                         url(
@@ -1062,6 +1121,8 @@ def feature_map_view(project: Path, store: ProjectStore, query: dict[str, str]) 
                 badge = entry.status if phase == "other" else short
                 if entry.status.casefold().startswith("on hold"):
                     phase, badge = "blocked", "On hold"
+                if entry.builds_on:
+                    title += f"<br><small>Builds on — {h(entry.builds_on)}</small>"
                 work.append(
                     f"<span>{title}</span><span class='badge {phase}' "
                     f"title='{h(entry.status)}'>{h(badge)}</span>"
