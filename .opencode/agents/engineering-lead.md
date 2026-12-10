@@ -17,6 +17,9 @@ permissions:
   - action: shell
     resource: "python3 -B scripts/check-checkpoint-format.py delivery/*"
     effect: allow
+  - action: shell
+    resource: "python3 -B scripts/check-pr-format.py *"
+    effect: allow
   - action: subagent
     resource: "*"
     effect: deny

@@ -94,6 +94,16 @@ Use `get_markdown_delivery` to verify the saved links. Show the map and
 uncovered steps before asking the owner to approve the story breakdown.
 On resume, use the same map to explain why the next checkpoint matters.
 
+## Plan dependencies before parallel builds
+
+For each checkpoint, record **Builds on** in the story and the checkpoint
+plan. Use **Independent** when it can build and be checked against the
+current baseline. Otherwise, name the earlier checkpoint and what it
+supplies. Record owner holds separately. Discuss and plan dependent work
+in parallel. Before building, check the required work is available in
+the selected base and call out shared files, API contracts or migrations.
+Each build and acceptance needs its own plan and evidence.
+
 ## Discuss and save
 
 The Product Orchestrator coordinates the discussion and gives one coherent
@@ -175,6 +185,12 @@ candidate. Verify its identity against the saved result before presenting it
 as ready, and never infer native acceptance from a Markdown decision.
 
 ## Explain a change in a pull request
+
+Keep relevant design decisions, failure cases, observed checks, and open
+issues when making a description easier to scan. Use short bullets under
+the step they explain. When a Markdown checkpoint has a GitHub PR, save
+its URL as `**Pull request** — <url>` so the board can show its status.
+
 
 Use the consumer repository's PR template. Lead with **Problem and outcome**.
 Under **Problem today**, name the existing action and the specific result it

@@ -12,6 +12,8 @@ class DeliveryRecord(BaseModel):
     status: str
     outcome: str
     result: str
+    builds_on: str = ""
+    pull_request: str = ""
 
 
 class CheckpointOutline(BaseModel):
@@ -61,6 +63,8 @@ def _record(root: Path, path: Path) -> DeliveryRecord | None:
     status = re.search(r"^\*\*Status\*\* — (.+)$", markdown, re.M)
     if not title or not status:
         return None
+    dependency = re.search(r"^(?:- )?\*\*Builds on\*\* — (.+)$", markdown, re.M)
+    pull_request = re.search(r"^\*\*Pull request\*\* — (\S+)$", markdown, re.M)
     return DeliveryRecord(
         path=path.relative_to(root).as_posix(),
         title=title[1],
@@ -68,6 +72,8 @@ def _record(root: Path, path: Path) -> DeliveryRecord | None:
         outcome=_section(markdown, "By the end of this checkpoint")
         or _section(markdown, "What the user gets"),
         result=_section(markdown, "Result"),
+        builds_on=dependency[1].strip() if dependency else "",
+        pull_request=pull_request[1] if pull_request else "",
     )
 
 
