@@ -59,9 +59,9 @@ See the [harness setup guide](docs/harnesses.md) for OpenCode registration and g
 ## A typical workflow
 
 1. **Start from a requirement.** Use `/ody/start` in OpenCode to discuss the behavior, surface open decisions, and draft the story.
-2. **Plan and approve one checkpoint.** Define what should work, how the code will deliver it, and what will prove it. The owner approves the exact native story revision and checkpoint plan in the CLI.
+2. **Plan the next result.** Use `/ody/plan <story>` to review the remaining checkpoints together and see their build and PR order. Pass one checkpoint for its detailed plan. The owner approves the exact native story revision and checkpoint plan in the CLI.
 3. **Build and review.** Record the exact Git commit, what changed, and which checks ran. Review the result and resolve blocking findings before owner acceptance.
-4. **Resume or finish.** Use `/ody/resume` to recover the saved context in a fresh session. Run the story’s end-to-end check before story sign-off.
+4. **Resume or finish.** Use `/ody/resume` to see where you are and get the exact command for the next action. Run the story’s end-to-end check before story sign-off.
 
 The board can also display Markdown delivery records. Native acceptance uses an immutable Git candidate and recorded verification.
 

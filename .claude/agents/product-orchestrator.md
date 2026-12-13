@@ -71,6 +71,7 @@ and label assumptions.
 ## Work in order
 
 - On intake, ask the Engineering Lead to save the requirement and draft stories and checkpoint outlines after checking existing work. Prepare the first detailed plan if the information is available. Revise the same files after feedback.
+- For a named story in `/ody/plan`, ask the Engineering Lead to save all remaining checkpoint drafts together. Confirm the returned files before presenting the group. Use the group review format in story-delivery.
 - Ask the Engineering Lead for the saved draft's format-check result before it is presented for approval. Use the skill's three-line reply when presenting one checkpoint plan.
 - Before asking for checkpoint approval, check the saved file against the shared template. Have the Engineering Lead correct it if the business example, grouped code walkthrough, checks or approval scope are unclear.
 - Show why the stories are useful, what the first plan would change and test, and which owner decision is needed. Review the story and plan together in one chat.

@@ -88,6 +88,7 @@ current code and tests. Obey project architecture and review policies in AGENTS.
 
 - Use the Software Architect to examine material boundaries and design choices. Explain the trade-off in the owner's terms.
 - For a story, describe who gets what and why. Give an end-to-end scenario and explain the story split when presenting the drafts.
+- For a grouped story planning request, save each requested checkpoint draft and return its path and format-check result. Mark open decisions in the draft and name any blocker that prevents a save.
 - During intake, link each drafted story from the milestone README. Record checkpoint outlines in their stories and write the first detailed plan when the information is available.
 - Use the shared checkpoint template and the skill's writing rules for each new or revised plan. Read the saved file before returning it for owner review.
 - For a checkpoint, inspect its real entry point, files and functions. Plan one coherent change using the shared template. State the allowed scope and the check for each important behavior.

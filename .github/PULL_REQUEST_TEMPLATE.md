@@ -1,3 +1,5 @@
+<!-- Write a scannable walkthrough. Use one example, short bullets and numbered actions. Summarize what the checks proved on this commit, and link the full evidence. -->
+
 ## Problem and outcome
 
 - **Feature** — [Name the capability or workflow being changed.]
