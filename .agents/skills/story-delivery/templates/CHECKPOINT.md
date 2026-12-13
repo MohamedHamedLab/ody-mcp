@@ -6,12 +6,12 @@
 
 ## By the end of this checkpoint
 
-- **Adds** — [What the person sees or can do, with the page or concrete input].
-- **Key behavior** — [What happens after that action and what changes or stays saved].
+- **Adds** — [The part of the story’s user journey this delivers. Name the action and visible result, or the concrete input and output for backend-only work].
+- **Key behavior** — [What is saved or shown for this example. When one item fails, say what happens to the other items and the original input].
 
 ## How you can verify it
 
-- **Proof** — [What to try or which checks prove the result. Name the layer this reaches].
+- **Proof** — [What to try and what should happen. For owner-run work, add **Run by** — Owner to the metadata and link the walkthrough and expected evidence].
 - **User-testable now?** — [Yes, read-only, or no. Say what can be tried in the app or where it can be verified instead].
 
 ## What this does
@@ -45,13 +45,13 @@
 
 ### What we’ll build and why
 
-1. **[Responsibility in plain English]** — [Group by database, backend/API or frontend. Say what exists, what changes, why and what the next layer receives].
-   - **[Exact file and function]** — [Name only the relevant file and function. Explain its contribution here].
+1. **[Layer · file]** — [Name the frontend, backend, database or cloud work that changes. Say what this checkpoint adds or reuses and why].
+   - **[Function or component]** — [Explain what it receives, does and passes on in plain English. Name the screen, field or saved fact it serves. Mark new names as proposed].
 
 ### How the pieces connect
 1. **On screen** — [Name what the person opens, enters, or selects.]
 2. **In the backend** — [Follow that action to the rule and the actual file and function that apply it.]
-3. **Read or saved** — [Say what data is read or written and what the person sees after refresh.]
+3. **Read or saved** — [Name what is saved and what the screen reads. If the screen shows evidence, say how it gets the original words. Label any later connection.]
 
 ## New in this checkpoint — [Concept, if applicable]
 

@@ -34,11 +34,17 @@
 
 ### Checkpoint [number] — [Use the exact title in its checkpoint plan]
 
-- **Adds** — [What works by the end of this checkpoint].
+**User journey**
+
+- **Adds** — [Which part of the user’s journey works by the end of this checkpoint].
 - **Builds on** — [Name the prerequisite and what it supplies, or say Independent].
 - **Key behavior** — [The relevant rule or refusal, if applicable].
 - **Proof** — [Where it can be checked, such as unit tests, PostgreSQL or the app].
 - **User-testable now?** — [Yes, read-only, or no. Say what the user can try if applicable].
+
+**Technical design**
+
+- **[Affected layer]** — [Say what is introduced or reused and what it gives the next part. Link the checkpoint plan for the files and functions. Mark steps the owner will carry out with **Run by** — Owner].
 
 [Repeat this block for each checkpoint in order. Link its plan when saved.]
 

@@ -125,8 +125,8 @@ def test_agent_counts_and_stems():
 def test_command_counts_and_names():
     claude = sorted((ROOT / ".claude" / "commands").glob("ody-*.md"))
     codex = sorted((ROOT / ".agents" / "skills").glob("ody-*/SKILL.md"))
-    assert len(claude) == 15
-    assert len(codex) == 15
+    assert len(claude) == 16
+    assert len(codex) == 16
     assert {path.stem.removeprefix("ody-") for path in claude} == _command_stems()
     assert {
         path.parent.name.removeprefix("ody-") for path in codex
@@ -148,7 +148,7 @@ def test_skill_directories_and_manifests():
         path.name for path in (ROOT / ".agents" / "skills").iterdir() if path.is_dir()
     }
     assert agents_dirs == expected_agents
-    assert len(agents_dirs) == 29
+    assert len(agents_dirs) == 30
 
     expected = generator.render()
     for root in (".claude/skills", ".agents/skills"):
@@ -306,7 +306,7 @@ def test_codex_agent_toml_structure():
 def test_codex_command_skills_replace_arguments():
     generator = _load_generator()
     skills = sorted((ROOT / ".agents" / "skills").glob("ody-*/SKILL.md"))
-    assert len(skills) == 15
+    assert len(skills) == 16
     for path in skills:
         body = _body_after_marker(
             path.read_text(encoding="utf-8"), generator.GENERATED_MD
