@@ -102,6 +102,35 @@ Give the same example at the depth needed for that reply. Say what works
 today, what the evidence proved, and the one next action when applicable.
 Use the saved records for detailed logs and test counts.
 
+## Save guides beside the story
+
+When a checkpoint introduces a substantial concept the owner needs to
+understand, save a short Markdown design guide in the story's `guides/`
+directory. This includes a knowledge graph, an agent loop, a live model
+provider, or a new infrastructure design. Create the directory only when
+a guide is needed. Reuse a current guide when it already explains the design.
+
+- **Design guide** — Follow one user action through the parts that handle it.
+  Explain why this design fits, what the relevant files and functions do,
+  what is read or saved, what happens on failure, and how to verify it.
+  Mark proposed details as proposed and name decisions the owner still needs
+  to make.
+- **Setup guide** — When the owner will run setup themselves, save the
+  numbered walkthrough and expected evidence in the same `guides/` directory.
+  One guide may cover both for a small change. Use separate guides when the
+  owner will review the design before running setup.
+- **Checkpoint** — Keep the implementation scope, acceptance checks and
+  approval in the checkpoint. Link the design guide under **New in this
+  checkpoint** and the setup guide beside **Run by** — Owner. Apply these
+  links even when using a consumer template. For native plans, use the
+  associated story directory or the project's designated location for that
+  story's documents and link the guide in the saved plan.
+- **Review** — The Engineering Lead checks that the guides exist, the links
+  resolve, and the examples and instructions match the plan before presenting
+  it. Include the links in the planning reply. If a local writing model is
+  configured, it may polish the prose. Verify technical details against the
+  saved plan and code after any rewrite.
+
 ## Guide an owner-run infrastructure checkpoint
 
 Use **Run by** — Owner when the owner wants to do the cloud setup,

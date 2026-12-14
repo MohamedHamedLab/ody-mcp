@@ -11,7 +11,7 @@
 
 ## How you can verify it
 
-- **Proof** — [What to try and what should happen. For owner-run work, add **Run by** — Owner to the metadata and link the walkthrough and expected evidence].
+- **Proof** — [What to try and what should happen. For owner-run work, add **Run by** — Owner to the metadata and link the setup guide in the story’s `guides/` directory, with the expected evidence].
 - **User-testable now?** — [Yes, read-only, or no. Say what can be tried in the app or where it can be verified instead].
 
 ## What this does
@@ -56,7 +56,7 @@
 ## New in this checkpoint — [Concept, if applicable]
 
 - **What it is** — [Explain in plain English].
-- **Why we need it** — [Connect it to the behavior above].
+- **Why we need it** — [Connect it to the behavior above. For a substantial new concept, link the design guide in the story’s `guides/` directory].
 - **What it costs** — [Relevant trade-off].
 - **Alternative considered** — [What else could work and why this approach fits].
 
