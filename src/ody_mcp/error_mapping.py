@@ -140,6 +140,32 @@ _MAPPINGS: tuple[tuple[type[BaseException], ErrorCode], ...] = (
 )
 
 
+_HINTS: dict[ErrorCode, str] = {
+    ErrorCode.PROJECT_NOT_FOUND: "Run `ody-mcp init` to initialize the project database.",
+    ErrorCode.SCHEMA_UPGRADE_REQUIRED: "Run `ody-mcp migrate --state <db>` to upgrade the schema.",
+    ErrorCode.CONTRACT_STALE: (
+        "Call `get_implementation_contract_history` or `get_engineering_handoff` to inspect "
+        "the current authorized revision."
+    ),
+    ErrorCode.AUTHORIZATION_REQUIRED: (
+        "Ask the human owner to run the required approval/authorization CLI command."
+    ),
+    ErrorCode.PROPOSAL_STALE: (
+        "Reload the current graph revision with `get_project_summary` and revise the draft."
+    ),
+    ErrorCode.REVISION_CONFLICT: (
+        "Fetch the latest revision before retrying with the updated expected revision."
+    ),
+    ErrorCode.COMMIT_NOT_FOUND: (
+        "Confirm the commit SHA exists in this repository and retry with a valid commit."
+    ),
+    ErrorCode.GIT_UNAVAILABLE: "Ensure `git` is installed and accessible inside the project root.",
+    ErrorCode.SCOPE_VIOLATION: (
+        "Run `check_implementation_scope` to inspect unauthorized paths before continuing."
+    ),
+}
+
+
 def public_failure(exc: BaseException) -> PublicFailure | None:
     for exception_type, code in _MAPPINGS:
         if isinstance(exc, exception_type):
@@ -147,6 +173,7 @@ def public_failure(exc: BaseException) -> PublicFailure | None:
                 code=code,
                 message=str(exc),
                 retryable=code is ErrorCode.INTERNAL_ERROR,
+                hint=_HINTS.get(code),
             )
 
     return None

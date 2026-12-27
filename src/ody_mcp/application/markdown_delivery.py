@@ -14,6 +14,9 @@ class DeliveryRecord(BaseModel):
     result: str
     builds_on: str = ""
     pull_request: str = ""
+    built_summary: str = ""
+    how_summary: str = ""
+    verified_commit: str = ""
 
 
 class CheckpointOutline(BaseModel):
@@ -57,6 +60,14 @@ def _section(markdown: str, title: str) -> str:
     return match[1].strip()[:4000] if match else ""
 
 
+def _result_field(result: str, *labels: str) -> str:
+    for label in labels:
+        match = re.search(rf"^(?:- )?\*\*{re.escape(label)}\*\* — (.+)$", result, re.M)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
 def _record(root: Path, path: Path) -> DeliveryRecord | None:
     markdown = _read(path)
     title = re.match(r"^# (.+)$", markdown, re.M)
@@ -65,15 +76,19 @@ def _record(root: Path, path: Path) -> DeliveryRecord | None:
         return None
     dependency = re.search(r"^(?:- )?\*\*Builds on\*\* — (.+)$", markdown, re.M)
     pull_request = re.search(r"^\*\*Pull request\*\* — (\S+)$", markdown, re.M)
+    result = _section(markdown, "Result")
     return DeliveryRecord(
         path=path.relative_to(root).as_posix(),
         title=title[1],
         status=status[1].strip(),
         outcome=_section(markdown, "By the end of this checkpoint")
         or _section(markdown, "What the user gets"),
-        result=_section(markdown, "Result"),
+        result=result,
         builds_on=dependency[1].strip() if dependency else "",
         pull_request=pull_request[1] if pull_request else "",
+        built_summary=_result_field(result, "Built", "What"),
+        how_summary=_result_field(result, "How"),
+        verified_commit=_result_field(result, "Verified commit").strip("`"),
     )
 
 

@@ -810,7 +810,7 @@ async def test_handoff_tool_is_registered(project_store, lifecycle):
 
     names = {tool.name for tool in tools.tools}
     assert "get_engineering_handoff" in names
-    assert len(tools.tools) == 37
+    assert len(tools.tools) == 40
     assert not called.is_error
     assert called.structured_content["contract"]["revision"] == 1
 

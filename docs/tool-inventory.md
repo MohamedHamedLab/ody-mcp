@@ -1,8 +1,8 @@
-# Ody tool inventory: 37 tools
+# Ody tool inventory: 40 tools
 
 Ody exposes a fixed surface of MCP tools over local stdio; this document lists each one with its purpose, whether it reads or writes, the operating profiles that expose it, and its principal failure.
 
-A profile name below is the profile that actually exposes the tool. Reader tools appear in every profile. Drafter-only additions appear in drafter and full, implementer-only additions in implementer and full, and reviewer-only additions in reviewer and full.
+A profile name below is the profile that actually exposes the tool. Reader tools appear in reader, drafter, implementer, reviewer and full. Drafter-only additions appear in drafter and full, implementer-only additions in implementer and full, and reviewer-only additions in reviewer and full. The lean `workflow` profile exposes 16 tools for day-to-day Standard and Strict agent workflows: `get_project_summary`, `get_engineering_handoff`, `get_markdown_delivery`, `get_story_build_readiness`, `get_delivery_story`, `get_implementation_contract`, `get_implementation_checkpoint`, `search_records`, `analyze_impact`, `check_implementation_scope`, `save_delivery_story`, `start_implementation_checkpoint`, `complete_implementation_checkpoint`, `verify_checkpoint`, `record_checkpoint_review`, and `get_acceptance_readiness`.
 
 ## Knowledge and impact (13)
 
@@ -37,7 +37,13 @@ A profile name below is the profile that actually exposes the tool. Reader tools
   and ordered checkpoint outlines. Pass the story ID and expected revision to
   update that draft. Exposed by drafter and full. Approval is owner CLI only.
 - `get_delivery_story` — Read a story and the recorded status, scope, and
-  criteria for its checkpoints. Exposed by all profiles.
+  criteria for its checkpoints. Exposed by reader, drafter, implementer, reviewer and full.
+
+- `get_story_build_readiness` — Compute dependency order, stable plan digests, and build readiness for a Markdown delivery story or feature. It reads only and is exposed by reader, drafter, implementer, reviewer, workflow and full. Its principal failure is INVALID_ARGUMENT when the story or feature target is missing or ambiguous.
+
+- `verify_checkpoint` — Execute configured check commands directly from `.ody.toml` (without a shell), capture exit codes and SHA-256 output digests, run scope checks, optionally register a candidate and record verification evidence for native contracts, and atomically update Markdown `## Result` fields. Exposed by implementer, workflow and full. Its principal failure is INVALID_ARGUMENT for an unresolvable commit, unknown check name, or invalid `.ody.toml`.
+
+- `record_checkpoint_review` — Record an implementation review, append all findings, and return updated acceptance readiness in one call. Exposed by reviewer, workflow and full. Its principal failure is INVALID_ARGUMENT when the candidate is missing or a review/finding field is invalid; recording a review is not owner acceptance.
 
 ## Implementation evidence (2)
 
@@ -110,3 +116,29 @@ point. It can coexist with the consumer project’s `/delivery/` commands.
 Markdown statuses are displayed as recorded in the files. Native story
 approval, checkpoint approval, implementation and acceptance remain separate
 owner decisions.
+
+## MCP Annotations, Resources, and Prompts
+
+Every registered tool declares MCP `ToolAnnotations` derived from `profiles.py`:
+
+| Tool group | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+| --- | --- | --- | --- | --- |
+| Read-only (`READER_TOOLS` and `validate_proposal`) | `true` | `false` | `true` | `false` |
+| `verify_checkpoint` (async `.ody.toml` runner) | `false` | `false` | `false` | `true` |
+| Legacy `withdraw_proposal` | `false` | `true` | `true` | `false` |
+| All other write tools | `false` | `false` | `false` | `false` |
+
+Read-only MCP Resources (`application/json`):
+
+- `ody://project/summary` — persistent project identity, schema version, graph revision, and active profile.
+- `ody://engineering/handoff` — bounded session recovery bundle (reports gracefully below schema 17).
+- `ody://delivery/overview` — saved Markdown delivery records and feature maps.
+
+Reusable MCP Prompts:
+
+| Prompt | Purpose |
+| --- | --- |
+| `ody_resume` | Concise live snapshot (**Built**, **Stopped at**, **Next**). |
+| `ody_plan` | One lean story plan with minimal checkpoints and updated `FEATURE-MAP.json`. |
+| `ody_build` | Build, verify with `verify_checkpoint`, silently review, and sync in one shot. |
+| `ody_review` | Fresh-context review against diff, scope, and trusted check evidence. |

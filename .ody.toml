@@ -1,0 +1,10 @@
+[checks]
+timeout_seconds = 300
+commands = [
+  { name = "lint", command = ["uv", "run", "ruff", "check", "src", "tests", "scripts"] },
+  { name = "harnesses", command = ["python3", "scripts/render_harnesses.py", "--check"] },
+  { name = "tests", command = ["uv", "run", "pytest", "-q"] },
+]
+
+[lanes]
+default = "standard"

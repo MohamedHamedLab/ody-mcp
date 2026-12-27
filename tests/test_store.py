@@ -288,3 +288,15 @@ def test_require_schema_version_reports_missing_metadata_as_invalid(store, proje
             require_schema_version(connection, feature="Probe feature", minimum=6)
 
     assert public_failure(error.value).code is ErrorCode.SCHEMA_METADATA_INVALID
+
+
+def test_writable_store_enables_wal_mode_and_allows_concurrent_reader(store, project_root):
+    store.initialize(project_root, "ODyseAI")
+    with store.connect(require_schema=True) as connection:
+        mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+    assert str(mode).lower() == "wal"
+
+    reader = ProjectStore(store.database_path, read_only=True)
+    with store.connect(require_schema=True) as writer_conn:
+        writer_conn.execute("BEGIN IMMEDIATE")
+        assert reader.get_summary().project == "ODyseAI"

@@ -314,7 +314,7 @@ async def test_tool_inventory_matches_registered_surface(store):
     inventory = result.structured_content["tool_inventory"]
 
     assert inventory == sorted(EXPECTED_TOOLS - profiles.LEGACY_PROPOSAL_TOOLS)
-    assert len(inventory) == 37
+    assert len(inventory) == 40
 
 
 @pytest.mark.anyio
@@ -357,7 +357,7 @@ async def test_summary_call_does_not_mutate_proposal_payloads_or_digests(store):
 
     assert after == before
     assert summary.structured_content["graph_revision"] == 0
-    assert len(summary.structured_content["tool_inventory"]) == 45
+    assert len(summary.structured_content["tool_inventory"]) == 48
 
     # A second read on the CLI/store path must also leave persisted bytes alone.
     assert store.get_summary().graph_revision == 0

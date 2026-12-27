@@ -129,6 +129,9 @@ class ProjectStore:
 
             if self.read_only:
                 connection.execute("PRAGMA query_only = ON")
+            else:
+                connection.execute("PRAGMA journal_mode = WAL")
+                connection.execute("PRAGMA synchronous = NORMAL")
 
             with connection:
                 if require_schema:

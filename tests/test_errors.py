@@ -192,3 +192,23 @@ def test_record_not_found_is_not_retryable() -> None:
 
     assert failure is not None
     assert failure.retryable is False
+
+
+def test_public_failure_includes_actionable_recovery_hints() -> None:
+    from ody_mcp.store import ProjectNotFoundError, SchemaUpgradeRequiredError
+
+    missing = public_failure(ProjectNotFoundError("no db"))
+    assert missing is not None
+    assert missing.hint is not None
+    assert "Hint:" in missing.render()
+    assert "ody-mcp init" in missing.render()
+
+    upgrade = public_failure(SchemaUpgradeRequiredError("old schema"))
+    assert upgrade is not None
+    assert upgrade.hint is not None
+    assert "ody-mcp migrate" in upgrade.render()
+
+    contract = public_failure(ImplementationContractError("stale"))
+    assert contract is not None
+    assert contract.hint is not None
+    assert "get_implementation_contract_history" in contract.render()

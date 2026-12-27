@@ -36,6 +36,7 @@
     { "action": "ody_get_story", "resource": "*", "effect": "allow" },
     { "action": "ody_get_delivery_story", "resource": "*", "effect": "allow" },
     { "action": "ody_get_markdown_delivery", "resource": "*", "effect": "allow" },
+    { "action": "ody_get_story_build_readiness", "resource": "*", "effect": "allow" },
     { "action": "ody_get_implementation_checkpoint", "resource": "*", "effect": "allow" },
     { "action": "ody_get_implementation_candidate", "resource": "*", "effect": "allow" },
     { "action": "ody_get_acceptance_readiness", "resource": "*", "effect": "allow" },
