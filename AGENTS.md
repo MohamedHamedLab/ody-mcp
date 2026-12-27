@@ -19,11 +19,16 @@ Git candidates, verification, review and owner acceptance.
 
 ## Approval boundaries
 
-The owner runs interactive story and checkpoint approval and candidate
-acceptance. Agents may prepare the record and report its readiness. They may
-record their own implementation and verification evidence within scope.
+The owner runs interactive review, story and checkpoint approval, and candidate
+acceptance. Agents may prepare drafts and run trusted checks via `.ody.toml`
+(`verify_checkpoint`). Three roles ship in `.opencode/agents/`: `lead` (primary), `builder`
+(subagent), and `reviewer` (subagent), all aligned to the 16-tool `workflow`
+profile (`implementer` and `reviewer` profiles remain available for granular
+tool access).
 
 ```sh
+uv run ody-mcp review --batch
+uv run ody-mcp board --enable-actions
 uv run ody-mcp approve-story --state <db> --story <id> --revision <n>
 uv run ody-mcp approve-checkpoint --state <db> --checkpoint <id>
 uv run ody-mcp accept-implementation --state <db> --candidate <id> --checkpoint <id>

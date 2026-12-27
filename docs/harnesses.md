@@ -112,8 +112,8 @@ runnable checkout.
 The canonical `.opencode/` directory *is* the OpenCode configuration. Register
 the Ody MCP server as `ody` (see the README), then use `/ody/start`,
 `/ody/story`, `/ody/build` and the other slash commands. Commands keep the
-`agent: product-orchestrator` binding. This is the only harness verified
-end-to-end.
+`agent: lead` binding (with `builder` and `reviewer` subagents). This is the
+only harness verified end-to-end.
 
 ### Claude Code
 
@@ -126,13 +126,13 @@ Generated files:
   definitions, so these generated files do not enforce per-type delegation.
 - `.claude/commands/ody-<command>.md` — flat slash commands.
 - `.claude/skills/<skill>/...` — byte-for-byte copies of canonical skills.
-- `.claude/CLAUDE.md` — imports `../AGENTS.md` and points at the orchestrator.
-- `.mcp.json` — registers the `ody` MCP server.
+- `.claude/CLAUDE.md` — imports `../AGENTS.md` and points at the `lead` agent.
+- `.mcp.json` — registers the `ody` MCP server with `--profile workflow`.
 - `.claude/settings.json` — a `permissions.deny` list for owner-only commands.
 
 Claude Code command names use a hyphen: `/ody-start`, not `/ody/start`. The
-generated commands do **not** carry OpenCode's `agent: product-orchestrator`
-binding; each runs in whichever agent is active.
+generated commands do **not** carry OpenCode's `agent: lead` binding; each runs
+in whichever agent is active.
 
 Claude Code asks you to trust the project before it loads `.mcp.json` and the
 settings deny list. Approve the server and review the deny list on first use.
@@ -170,9 +170,9 @@ trust the project first.
 
 Codex limitations and unverified behavior:
 
-- `.codex/config.toml` registers the server with `--profile full`, so every role
-  sees the full 37-tool MCP surface. The generated agents do not configure
-  per-agent MCP, skill or subagent lists; Codex capabilities are inherited.
+- `.codex/config.toml` registers the server with `--profile workflow`, exposing
+  the lean 16-tool surface. The generated agents do not configure per-agent MCP,
+  skill or subagent lists; Codex capabilities are inherited.
 - No path-scoped edits.
 - No per-agent web toggle.
 - `features.shell_tool = false` is emitted for read-only roles, but per-role
@@ -185,7 +185,7 @@ Codex limitations and unverified behavior:
 
 | Harness | Start command | Binding |
 | --- | --- | --- |
-| OpenCode | `/ody/start` | `agent: product-orchestrator` |
+| OpenCode | `/ody/start` | `agent: lead` |
 | Claude Code | `/ody-start` | active agent (no binding) |
 | Codex | `ody-start` skill | active agent (no binding) |
 
@@ -197,11 +197,11 @@ Codex limitations and unverified behavior:
 - Claude Code collapses path-scoped edit and shell permissions to whole-project
   `Edit`/`Write`/`Bash`, and its generated settings do not deny edits to
   workflow-control files.
-- Codex uses `--profile full`; the generated agents do not configure per-agent
+- Codex uses `--profile workflow`; the generated agents do not configure per-agent
   MCP, skill or subagent lists, so Codex capabilities are inherited.
   No path-scoped edits, no per-agent web toggle, and instruction-only
   owner-command denial. Per-role shell suppression is unverified.
-- The owner still runs `approve-story`, `approve-checkpoint`,
+- The owner still runs `review`, `approve-story`, `approve-checkpoint`,
   `authorize-implementation`, `revoke-implementation` and
   `accept-implementation` in a terminal. No generated harness can record those
   decisions for the owner.
