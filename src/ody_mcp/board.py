@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import secrets
 import sys
 import time
 import webbrowser
@@ -44,6 +45,13 @@ from .application.proposal_queries import (
 )
 from .application.queries import EngineeringQueries, RecordPage
 from .application.story_graph import get_story_graph
+from .board_actions import (
+    SESSION_COOKIE,
+    handle_action_post,
+    is_valid_session,
+    render_checkpoint_action_panel,
+)
+from .board_graph import render_delivery_svg, render_knowledge_svg
 from .domain.knowledge import Behavior, Decision, RecordKind, Requirement, UserStory
 from .domain.proposals import AddRelationship, CreateRecord, ProposalStatus, ReviseRecord
 from .implementation_store import list_implementation_contracts
@@ -56,9 +64,10 @@ from .store import ProjectMismatchError, ProjectStore
 logger = logging.getLogger(__name__)
 TABS = {
     "pipeline": "Pipeline",
+    "feature": "Feature map",
+    "graph": "Story graph",
     "delivery": "Delivery files",
     "stories": "Stories",
-    "graph": "Story graph",
 }
 PAGE_SIZE = 50
 DEFAULT_BOARD_PORT = 8344
@@ -463,6 +472,7 @@ def story_graph(store: ProjectStore, stories: RecordPage, query: dict[str, str])
         edge_html(titles[edge.source.id], edge.kind, titles[edge.target.id])
         for edge in context.relationships
     ]
+    svg_diagram = render_knowledge_svg(context, zoom=query.get("zoom", "normal"))
     return (
         "<h3>Approved story graph</h3>"
         f'<div class="choices">{"".join(choices)}</div><h4>{h(selected.title)}</h4>'
@@ -470,6 +480,7 @@ def story_graph(store: ProjectStore, stories: RecordPage, query: dict[str, str])
         f'<p class="muted">{len(context.requirements)} requirements · '
         f"{len(context.behaviors)} behaviors · {len(context.decisions)} decisions · "
         f"Recorded verification {h(label(graph.status).lower())}</p>"
+        + svg_diagram
         + items(relationships, "No recorded relationships for this story.")
     )
 
@@ -606,124 +617,297 @@ def pagination(query: dict[str, str], page: RecordPage | ProposalListPage, offse
 
 
 STYLE = """
-:root{color-scheme:light;--ink:#162835;--muted:#4d6270;--line:#d6e2e8;--accent:#12675f}
+:root{
+    color-scheme:light;
+    --bg:#f4f7f9;--surface:#fff;--surface-alt:#f8fafc;
+    --ink:#0f2537;--muted:#526575;--line:#dce5ec;--line-strong:#bfceda;
+    --accent:#0f766e;--accent-hover:#0d5f59;--accent-soft:#e6f6f4;--accent-border:#99d5ce;
+    --shadow:0 1px 2px rgba(15,37,55,.05),0 1px 3px rgba(15,37,55,.04);
+    --radius:14px;
+}
 *{box-sizing:border-box}
-body{margin:0;background:#f2f6f8;color:var(--ink);font:16px/1.55 system-ui,sans-serif}
-main{max-width:1040px;margin:auto;padding:clamp(16px,5vw,52px)}
-header{border-radius:20px;background:#132b3b;color:white;padding:clamp(20px,4vw,38px)}
-h1,h2,h3,p{margin:0 0 .6em}h1{font-size:clamp(1.7rem,5vw,2.8rem);line-height:1.12}
-header p{color:#d7e7ec;margin:.6rem 0 1rem}header a{color:#beeee5}
-section{
-    background:#fff;padding:clamp(16px,4vw,28px);border:1px solid var(--line);
-    border-radius:16px;margin:16px 0;
-}
-nav,.choices,form,.actions{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center}
-nav{margin-top:1rem}a{color:var(--accent);text-underline-offset:.22em}
-nav a,.choices a{
-    border:1px solid var(--line);border-radius:9px;padding:.4rem .75rem;
-    background:#fff;text-decoration:none;
-}
-a[aria-current=page],a[aria-current=true]{background:#d5f0e9;border-color:#63a99e;color:#12483f;font-weight:650}
-form{margin-bottom:1rem}label{font-weight:650}
-select,button{
-    border:1px solid #a4b7c3;border-radius:8px;padding:.4em .6em;
-    font:inherit;max-width:100%;background:#fff;color:var(--ink);
-}
-button,summary{cursor:pointer}.muted,small{color:var(--muted)}small{display:block;margin-left:1em;font-size:.85rem}
-ul{list-style:none;padding:0;margin:.8rem 0 0}li{border-top:1px solid var(--line);padding:.65rem 0}
-li p,li ul{margin:.55em 0 .3em}li li{padding:.25em 0}code{overflow-wrap:anywhere}
-.lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.85rem}
-.lane{border:1px solid var(--line);border-radius:12px;padding:.75rem;background:#f2f6f8}
-.lane h3{display:flex;align-items:center;justify-content:space-between;font-size:1rem}
-.card{background:#fff;border:1px solid var(--line);border-radius:9px;padding:.75em;margin-top:.6em}
-pre{white-space:pre-wrap;overflow-wrap:anywhere}
-.card h4{margin:.8em 0 .1em;font-size:.85rem}.card p,.card ul{margin:.55em 0 0}
-.edge{display:grid;grid-template-columns:1fr minmax(5rem,auto) 1fr;gap:.65em;align-items:center}
-.edge span{padding:.45em;background:#edf4f6;border-radius:6px;overflow-wrap:anywhere}
-.edge .relation{background:#fff;color:var(--muted)}
-.delivery h2,.delivery h3,.delivery h4{margin:0}
-.delivery-focus{background:#edf5ff;border-radius:12px;padding:1rem;margin:1.2rem 0}
-.delivery-focus ul,.delivery-focus p{margin:.45rem 0 0}
-.delivery-milestone{margin:1.35rem 0}
-.delivery-story{background:#fbfcfe;border:1px solid var(--line);border-radius:12px;
-    padding:1rem;margin:.7rem 0}
-.delivery-story>p{margin:.25rem 0 .6rem}
-.checkpoints{list-style:none;margin:0;padding:0}
-.checkpoint{display:grid;grid-template-columns:2rem minmax(0,1fr) auto;gap:.65rem;align-items:start}
-.checkpoint-number{color:var(--muted);font-variant-numeric:tabular-nums}
-.checkpoint details{margin:.35rem 0;color:var(--muted);font-size:.9rem}
-.badge{display:inline-block;border-radius:1rem;padding:.12rem .6rem;
-    background:#e8edf3;color:#324658;font-size:.8rem;font-weight:650}
-.badge.accepted,.badge.approved{background:#dcf4e7;color:#175139}
-.badge.active{background:#dceaff;color:#163f77}
-.badge.review{background:#fff0cb;color:#674500}
-.badge.blocked{background:#fbe1e4;color:#7c2540}
-.delivery-map .delivery-story{position:relative;margin-left:1.4rem}
-.delivery-map .delivery-milestone{border-inline-start:2px solid #a4bac9;padding-inline-start:1rem}
-.delivery-map .delivery-story::before{content:"";position:absolute;top:1.4rem;right:100%;
-    width:2.4rem;border-top:2px solid #a4bac9}
-.delivery-map .checkpoints{border-inline-start:2px solid #a4bac9;padding-inline-start:.7rem}
-@media(max-width:520px){
-    .checkpoint{grid-template-columns:1.6rem minmax(0,1fr)}
-    .checkpoint>.badge{grid-column:2;justify-self:start}
-}
-.kanban-shell{max-width:1520px}
+body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1280px;margin:0 auto;padding:18px clamp(14px,3vw,32px) 48px}
+.kanban-shell{max-width:1440px}
+
+/* Compact Header & Tabs */
+header{border-radius:16px;background:linear-gradient(135deg,#0f2537 0%,#14384e 100%);
+    color:#fff;padding:18px 24px;box-shadow:var(--shadow);
+    display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:14px}
+.header-brand h1{margin:0;font-size:clamp(1.25rem,2.4vw,1.65rem);line-height:1.2;
+    letter-spacing:-.015em}
+.header-meta{margin:.35rem 0 0;color:#c9dde6;font-size:.86rem}
+.actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.actions a{display:inline-flex;align-items:center;border-radius:8px;padding:.38rem .72rem;
+    font-size:.84rem;font-weight:600;text-decoration:none;
+    color:#e6f6f4;background:rgba(255,255,255,.11);border:1px solid rgba(255,255,255,.2)}
+.actions a:hover{background:rgba(255,255,255,.2)}
+
+nav{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin:14px 0 0}
+nav[aria-label="Board views"]{margin:14px 0 16px;padding:6px;background:var(--surface);
+    border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}
+nav[aria-label="Board views"] a{border:0;border-radius:8px;padding:.45rem .88rem;
+    font-size:.9rem;font-weight:600;color:var(--muted);text-decoration:none;background:transparent}
+nav[aria-label="Board views"] a:hover{color:var(--ink);background:var(--surface-alt)}
+nav[aria-label="Board views"] a[aria-current=page]{background:var(--accent-soft);
+    color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent-border)}
+
+a{color:var(--accent);text-underline-offset:.2em}
+nav a,.choices a{border:1px solid var(--line);border-radius:8px;padding:.34rem .7rem;
+    background:#fff;text-decoration:none;font-size:.86rem;font-weight:550;color:var(--ink)}
+nav a:hover,.choices a:hover{border-color:var(--accent-border);background:var(--accent-soft)}
+a[aria-current=true]{background:var(--accent-soft);border-color:var(--accent-border);
+    color:var(--accent);font-weight:650}
+
+/* Surfaces & Typography */
+h1,h2,h3,h4,p{margin:0 0 .5em}
+h2{font-size:1.3rem;letter-spacing:-.01em}
+h3{font-size:1.05rem}
+section{background:var(--surface);padding:20px 24px;border:1px solid var(--line);
+    border-radius:var(--radius);margin:14px 0;box-shadow:var(--shadow)}
+.muted,small{color:var(--muted)}
+small{font-size:.82rem}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.86em;
+    background:#eff4f7;padding:.08em .35em;border-radius:5px;overflow-wrap:anywhere}
+pre{background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:.85rem 1rem;
+    white-space:pre-wrap;overflow-wrap:anywhere;font-size:.86rem}
+ul,ol{margin:.5rem 0 0;padding:0;list-style:none}
+li{padding:0;border:0}
+button,summary{cursor:pointer}
+select,button{border:1px solid var(--line-strong);border-radius:8px;padding:.4em .7em;
+    font:inherit;font-size:.88rem;background:#fff;color:var(--ink)}
+button:hover{background:var(--surface-alt)}
+form,.choices{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
+label{font-weight:600;font-size:.86rem}
+
+/* KPI Strip */
+.kpi-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
+    gap:.7rem;margin:.9rem 0 1.1rem}
+.kpi-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .9rem;
+    background:var(--surface-alt)}
+.kpi-card .kpi-val{display:block;font-size:1.45rem;font-weight:750;line-height:1.15;
+    font-variant-numeric:tabular-nums;color:var(--ink)}
+.kpi-card .kpi-lbl{display:block;font-size:.76rem;font-weight:600;color:var(--muted);
+    margin-top:.15rem}
+.kpi-card.active .kpi-val{color:#1d4ed8}
+.kpi-card.review .kpi-val{color:#b45309}
+.kpi-card.accepted .kpi-val{color:#158055}
+
+/* Badges */
+.badge{display:inline-flex;align-items:center;border-radius:999px;padding:.14rem .6rem;
+    background:#e9eef3;color:#334155;font-size:.75rem;font-weight:680;white-space:nowrap}
+.badge.accepted,.badge.approved{background:#dcfce7;color:#14532d}
+.badge.active{background:#dbeafe;color:#1e3a8a}
+.badge.review{background:#fef3c7;color:#78350f}
+.badge.blocked{background:#fee2e2;color:#7f1d1d}
+.badge.planned{background:#eef2f6;color:#475569}
+
+/* Progress Bars */
+.progress-row{display:flex;align-items:center;gap:.65rem;margin:.55rem 0 0;
+    font-size:.82rem;color:var(--muted);font-weight:600}
+progress.ody-progress{appearance:none;-webkit-appearance:none;width:180px;max-width:100%;
+    height:8px;border:0;border-radius:999px;background:#e2e8f0;overflow:hidden}
+progress.ody-progress::-webkit-progress-bar{background:#e2e8f0;border-radius:999px}
+progress.ody-progress::-webkit-progress-value{background:#158055;border-radius:999px}
+progress.ody-progress::-moz-progress-bar{background:#158055;border-radius:999px}
+
+/* Kanban Board */
 .kanban h2{margin:0}
-.kanban-filters label{display:grid;min-width:0;max-width:min(100%,24rem);gap:.25rem}
-.kanban-filters{align-items:end}
-.kanban-columns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.8rem}
-.kanban-lane{margin:0;padding:.7rem;background:#f2f6fa;border-top:4px solid #859ab0}
-.kanban-lane.active{border-top-color:#4b80ce}
-.kanban-lane.review{border-top-color:#bf851e}
-.kanban-lane.accepted{border-top-color:#3a8b63}
-.kanban-lane h3{display:flex;justify-content:space-between;gap:.4rem;margin:0;font-size:1rem}
-.kanban-lane h3 span{font-variant-numeric:tabular-nums;color:var(--muted)}
-.kanban-lane ul{margin:.7rem 0 0}
+.kanban-filters{margin:.4rem 0 1rem;padding:.75rem .9rem;border:1px solid var(--line);
+    border-radius:11px;background:var(--surface-alt);align-items:end}
+.kanban-filters label{display:grid;min-width:0;max-width:min(100%,22rem);gap:.22rem}
+.kanban-columns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.85rem}
+.kanban-lane{margin:0;padding:.8rem;background:var(--surface-alt);box-shadow:none;
+    border-top:3px solid #94a3b8;border-radius:12px}
+.kanban-lane.active{border-top-color:#2563eb}
+.kanban-lane.review{border-top-color:#d97706}
+.kanban-lane.accepted{border-top-color:#158055}
+.kanban-lane h3{display:flex;justify-content:space-between;align-items:center;
+    font-size:.9rem;margin:0;color:var(--ink)}
+.kanban-lane h3 span{font-variant-numeric:tabular-nums;font-size:.78rem;
+    padding:.08rem .5rem;border-radius:999px;background:#e2e8f0;color:#334155}
+.kanban-lane ul{margin:.65rem 0 0;display:grid;gap:.55rem}
 .kanban-card{border:1px solid var(--line);border-radius:10px;background:#fff;
-    padding:.75rem;margin:.55rem 0;overflow-wrap:anywhere}
-.kanban-card h4{margin:.25rem 0 .4rem}
-.kanban-card p.kanban-meta{margin:0;font-size:.78rem;color:var(--muted)}
-.kanban-card details{font-size:.85rem;margin-top:.5rem}
-.kanban-story{display:block;font-size:.8rem;margin-bottom:.55rem}
-@media(max-width:780px){.kanban-columns{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:550px){.kanban-columns{grid-template-columns:minmax(0,1fr)}}
-.checkpoint-open{display:block;margin-top:.6rem;font-weight:650;font-size:.86rem}
-.checkpoint-review h2{margin:.35rem 0 .75rem}
-.checkpoint-review section{scroll-margin-top:1rem}
-.checkpoint-review li{border:0;padding:.3rem 0}
-.checkpoint-review ul,.checkpoint-review ol{padding-left:1.45rem}
+    padding:.8rem;box-shadow:0 1px 2px rgba(15,37,55,.04);overflow-wrap:anywhere}
+.kanban-card:hover{border-color:var(--accent-border)}
+.kanban-card h4{margin:.2rem 0 .25rem;font-size:.95rem;line-height:1.3}
+.kanban-card p.kanban-meta{margin:.25rem 0 0;font-size:.77rem;color:var(--muted)}
+.kanban-story{display:block;font-size:.8rem;margin:0 0 .5rem;font-weight:550}
+.kanban-card details{font-size:.83rem;margin-top:.5rem}
+@media(max-width:960px){.kanban-columns{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.kanban-columns{grid-template-columns:minmax(0,1fr)}}
+
+/* Cards & Legacy Pipeline */
+.lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.85rem}
+.lane{border:1px solid var(--line);border-radius:12px;padding:.75rem;background:var(--surface-alt)}
+.lane h3{display:flex;align-items:center;justify-content:space-between;font-size:.95rem}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:.85rem;
+    margin-top:.65rem;box-shadow:0 1px 2px rgba(15,37,55,.04)}
+.card h4{margin:.75em 0 .15em;font-size:.86rem}
+.card p,.card ul{margin:.45em 0 0}
+.card li{border-top:1px solid var(--line);padding:.4rem 0}
+.card li:first-child{border-top:0}
+
+/* Inline SVG Graph & Knowledge Graph */
+.svg-graph-scroll{overflow:auto;max-height:75vh;margin:.9rem 0 1rem;padding:12px;
+    border:1px solid var(--line);border-radius:12px;background-color:#fbfdfe;
+    background-image:radial-gradient(#dbe5ec 1px,transparent 1px);background-size:18px 18px}
+.svg-graph{display:block;max-width:none;height:auto}
+.zoom-bar{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin:.5rem 0 .4rem;
+    font-size:.82rem;color:var(--muted)}
+.zoom-bar a{border:1px solid var(--line);border-radius:7px;padding:.2rem .58rem;
+    background:#fff;text-decoration:none;color:var(--ink);font-weight:550;font-size:.8rem}
+.zoom-bar a[aria-current=true]{background:var(--accent-soft);border-color:var(--accent-border);
+    color:var(--accent);font-weight:650}
+.running-check-banner{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center;
+    margin:.65rem 0 .9rem;padding:.65rem .9rem;border-radius:10px;
+    background:#eff6ff;border:1px solid #93c5fd;color:#1e3a8a;font-size:.88rem}
+.badge.running{background:#dbeafe;color:#1d4ed8;border:1px solid #93c5fd}
+.cmd-copy{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin:.45rem 0 0;
+    padding:.3rem .5rem;border-radius:8px;background:#f1f5f9;border:1px solid var(--line);
+    font-size:.76rem}
+.cmd-label{font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;
+    font-size:.68rem}
+.cmd-select{background:transparent;padding:0;font-size:.76rem;color:#0f172a;
+    user-select:all;-webkit-user-select:all;cursor:pointer;overflow-wrap:anywhere}
+.tab-toggle{margin-left:auto;font-size:.8rem;color:var(--muted)}
+details.delivery-milestone>summary{cursor:pointer;list-style:none;padding:.2rem 0}
+details.delivery-milestone>summary::-webkit-details-marker{display:none}
+details.delivery-milestone>summary h3{display:inline-flex;align-items:center;gap:.4rem}
+details.delivery-milestone>summary h3::before{content:"▸";font-size:.8em;color:var(--muted)}
+details.delivery-milestone[open]>summary h3::before{content:"▾"}
+.svg-node rect{transition:stroke .12s}
+a:hover .svg-node rect{stroke:#0f766e;stroke-width:2}
+.graph-legend{display:flex;flex-wrap:wrap;gap:.9rem;margin:.5rem 0 .2rem;
+    font-size:.8rem;color:var(--muted)}
+.graph-legend span{display:inline-flex;align-items:center;gap:.35rem}
+.legend-dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+.legend-dot.accepted{background:#158055}
+.legend-dot.active{background:#2563eb}
+.legend-dot.review{background:#d97706}
+.legend-dot.blocked{background:#dc2626}
+.legend-dot.planned{background:#64748b}
+.edge{display:grid;grid-template-columns:1fr minmax(5.5rem,auto) 1fr;gap:.55rem;
+    align-items:center;padding:.35rem 0}
+.edge span{padding:.42rem .65rem;background:#f1f6f9;border:1px solid var(--line);
+    border-radius:8px;font-size:.86rem;overflow-wrap:anywhere}
+.edge .relation{background:#fff;border-color:transparent;color:var(--muted);
+    text-align:center;font-size:.78rem;font-weight:650}
+.kg-section h3{margin:0 0 .35rem}
+
+/* Delivery List */
+.delivery-focus{background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;
+    padding:.9rem 1.1rem;margin:1rem 0}
+.delivery-focus ul{display:grid;gap:.35rem;margin:.45rem 0 0}
+.delivery-focus li{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.delivery-milestone{margin:1.25rem 0}
+.delivery-milestone h3{color:var(--muted);font-size:.82rem;text-transform:uppercase;
+    letter-spacing:.06em;margin:0 0 .5rem}
+.delivery-story{background:var(--surface-alt);border:1px solid var(--line);border-radius:12px;
+    padding:1rem 1.15rem;margin:.7rem 0}
+.delivery-story h4{margin:0;font-size:1.05rem}
+.delivery-story>p{margin:.2rem 0 .55rem}
+.checkpoints{list-style:none;margin:.6rem 0 0;padding:0;border-top:1px solid var(--line)}
+.checkpoint{display:grid;grid-template-columns:2.2rem minmax(0,1fr) auto;gap:.7rem;
+    align-items:start;padding:.65rem 0;border-bottom:1px solid var(--line)}
+.checkpoint:last-child{border-bottom:0;padding-bottom:.1rem}
+.checkpoint-number{color:var(--muted);font-variant-numeric:tabular-nums;
+    font-weight:650;font-size:.85rem;padding-top:.1rem}
+.checkpoint details{margin:.3rem 0 0;color:var(--muted);font-size:.88rem}
+.checkpoint-open{display:inline-block;margin-top:.45rem;font-weight:650;font-size:.82rem}
+.checkpoint-summary{margin:.45rem 0 0;padding:.45rem .6rem;border-radius:8px;
+    background:#f4f8fa;border:1px solid var(--line);font-size:.8rem;color:var(--ink)}
+.checkpoint-summary span{display:block;margin:.12rem 0}
+.commit-pill{display:inline-block;font-size:.74rem;padding:.08rem .45rem;border-radius:5px;
+    background:#e6eef3;color:#1e3a4c;margin-top:.2rem}
+
+/* Checkpoint Review */
+.checkpoint-review section{scroll-margin-top:1rem;max-width:860px}
+.checkpoint-review h2{margin:.3rem 0 .5rem;font-size:1.45rem}
+.checkpoint-review h3{margin:1rem 0 .35rem}
+.checkpoint-review p,.checkpoint-review li{max-width:74ch;overflow-wrap:anywhere}
+.checkpoint-review ul,.checkpoint-review ol{padding-left:1.35rem;margin:.4rem 0 .7rem}
 .checkpoint-review ul{list-style:disc}
-.checkpoint-review p,.checkpoint-review li{overflow-wrap:anywhere}
-.journey{--journey-ink:#163c3d;--journey-line:#99bdb7}
-.journey>h2{margin-bottom:.65rem}
-.journey-intro{background:#eaf4f2;border:1px solid #c7e0da;border-radius:14px;
-    padding:1.1rem 1.25rem}
-.journey-intro h3{margin:0;color:var(--journey-ink);font-size:1.4rem}
-.journey-intro p{margin:.3rem 0 0;max-width:65ch}
-.journey-index{gap:.4rem;margin:.8rem 0 1.4rem}
-.journey-index a{font-size:.83rem;padding:.25rem .55rem}
+.checkpoint-review ol{list-style:decimal}
+.checkpoint-review li{padding:.22rem 0}
+.checkpoint-pr{margin:.5rem 0;font-size:.88rem;font-weight:550}
+
+/* Owner Actions */
+.owner-actions{margin:1rem 0;padding:.85rem 1rem;border:1px solid var(--accent-border);
+    border-radius:12px;background:var(--accent-soft)}
+.owner-action{margin:0;gap:.6rem;align-items:center}
+.owner-action input[type=text]{border:1px solid var(--line-strong);border-radius:8px;
+    padding:.38em .6em;font:inherit;font-size:.88rem;background:#fff;color:var(--ink)}
+.owner-action button[type=submit]{background:var(--accent);border-color:var(--accent);
+    color:#fff;font-weight:650;padding:.45em .95em}
+.owner-action button[type=submit]:hover{background:var(--accent-hover)}
+.notice{margin:.8rem 0;padding:.65rem .95rem;border-radius:10px;background:#dcfce7;
+    border:1px solid #86efac;color:#14532d;font-size:.9rem}
+
+/* Feature Map */
+.journey>h2{margin-bottom:.6rem}
+.journey-intro{background:linear-gradient(135deg,#e6f6f4 0%,#eef6fc 100%);
+    border:1px solid #bddfd9;border-radius:14px;padding:1.15rem 1.35rem;margin-top:.8rem}
+.journey-intro h3{margin:0;color:#103d3a;font-size:1.35rem}
+.journey-intro p{margin:.3rem 0 0;max-width:70ch;color:#234c49}
+.journey-index{gap:.4rem;margin:.85rem 0 1.25rem}
+.journey-index a{font-size:.82rem;padding:.28rem .6rem}
 .journey-steps{padding:0;margin:0;list-style:none}
-.journey-step{position:relative;display:grid;grid-template-columns:2.1rem minmax(0,1fr);
-    gap:.7rem;border:0;padding:0 0 1rem;scroll-margin-top:1rem}
-.journey-step:not(:last-child)::before{content:"";position:absolute;inset:2rem auto 0 1rem;
-    border-inline-start:2px solid var(--journey-line)}
-.journey-number{display:grid;place-items:center;width:2.1rem;height:2.1rem;border-radius:50%;
-    font-size:.88rem;font-weight:700;background:#d9ece7;color:var(--journey-ink);z-index:1}
-.journey-card{min-width:0;border:1px solid var(--line);border-radius:12px;padding:1rem}
-.journey-card h4{margin:0 0 .65rem;font-size:1.1rem;color:var(--journey-ink)}
-.journey-card h5{margin:.8rem 0 0;font-size:.88rem}
-.journey-outcomes{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;margin:0}
-.journey-outcomes div{border-radius:8px;padding:.6rem .7rem;background:#f1f6f6}
-.journey-outcomes dt{font-weight:700;font-size:.8rem;color:var(--journey-ink)}
-.journey-outcomes dd{margin:.15rem 0 0}
-.journey-later{margin:.65rem 0 0;color:var(--muted);font-size:.88rem}
-.journey-work li,.journey-engineering li{padding:.3rem 0;border:0}
-.journey-work li{display:flex;align-items:start;justify-content:space-between;gap:.7rem}
-.journey-work .badge{flex-shrink:0}
-.journey-engineering{margin-top:.65rem;font-size:.88rem}
-@media(max-width:600px){.journey-outcomes{grid-template-columns:1fr}.journey-work li{display:block}}
-:focus-visible{outline:3px solid #d2812b;outline-offset:2px}
-@media(max-width:480px){.edge{grid-template-columns:1fr}.edge .relation{padding-inline-start:1em}}
+.journey-step{position:relative;display:grid;grid-template-columns:2.2rem minmax(0,1fr);
+    gap:.8rem;padding:0 0 1rem;scroll-margin-top:1rem}
+.journey-step:not(:last-child)::before{content:"";position:absolute;inset:2.25rem auto 0 1.05rem;
+    border-inline-start:2px solid #cbd9e2}
+.journey-number{display:grid;place-items:center;width:2.2rem;height:2.2rem;border-radius:50%;
+    font-size:.85rem;font-weight:750;background:#e2e8f0;color:#334155;z-index:1;
+    box-shadow:0 0 0 3px var(--surface)}
+.journey-number.accepted,.journey-number.approved{background:#158055;color:#fff}
+.journey-number.active{background:#2563eb;color:#fff}
+.journey-number.review{background:#d97706;color:#fff}
+.journey-number.blocked{background:#dc2626;color:#fff}
+.journey-card{min-width:0;border:1px solid var(--line);border-radius:12px;
+    padding:1rem 1.15rem;background:var(--surface)}
+.journey-card h4{margin:0 0 .6rem;font-size:1.05rem;color:var(--ink)}
+.journey-card h5{margin:.75rem 0 .35rem;font-size:.8rem;text-transform:uppercase;
+    letter-spacing:.05em;color:var(--muted)}
+.journey-outcomes{display:grid;grid-template-columns:1fr 1fr;gap:.65rem;margin:0}
+.journey-outcomes div{border-radius:9px;padding:.6rem .75rem;background:var(--surface-alt);
+    border:1px solid var(--line)}
+.journey-outcomes dt{font-weight:700;font-size:.76rem;color:var(--accent);
+    text-transform:uppercase;letter-spacing:.04em}
+.journey-outcomes dd{margin:.2rem 0 0;font-size:.9rem}
+.journey-work ul{display:grid;gap:.45rem;margin:0}
+.journey-work li{display:flex;align-items:start;justify-content:space-between;gap:.8rem;
+    padding:.55rem .7rem;border:1px solid var(--line);border-radius:9px;
+    background:var(--surface-alt)}
+.journey-work .work-main{min-width:0;flex:1}
+.journey-work .work-main a{font-weight:600;text-decoration:none}
+.journey-work .work-main a:hover{text-decoration:underline}
+.journey-work .badge{flex-shrink:0;margin-top:.1rem}
+.journey-later{margin:.65rem 0 0;color:var(--muted);font-size:.86rem}
+.journey-engineering{margin-top:.65rem;font-size:.86rem}
+.journey-engineering ul{display:grid;gap:.25rem;margin:.35rem 0 0}
+.journey-engineering li{padding:.2rem 0}
+@media(max-width:640px){
+    .journey-outcomes{grid-template-columns:1fr}
+    .journey-work li{flex-direction:column}
+    .checkpoint{grid-template-columns:1.8rem minmax(0,1fr)}
+    .checkpoint>.badge{grid-column:2;justify-self:start}
+    .edge{grid-template-columns:1fr}
+    .edge .relation{text-align:left;padding:0 .2rem}
+}
+.story-status-line{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.3rem 0 .45rem}
+.status-notes{margin:.3rem 0 .5rem;font-size:.86rem;color:var(--muted)}
+.status-notes summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:.82rem}
+.status-notes p{margin:.35rem 0 0;padding:.55rem .7rem;border-radius:8px;
+    background:#fff;border:1px solid var(--line);line-height:1.5;max-width:78ch}
+.dep-chips{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin:.38rem 0 0}
+.dep-label{font-size:.75rem;font-weight:650;color:var(--muted)}
+.dep-chip{display:inline-flex;align-items:center;border-radius:999px;padding:.1rem .55rem;
+    font-size:.75rem;font-weight:600;background:#eef4f7;border:1px solid var(--line);
+    color:var(--ink);text-decoration:none}
+a.dep-chip:hover{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent)}
+:focus-visible{outline:3px solid #d97706;outline-offset:2px}
 """
 
 
@@ -745,7 +929,96 @@ def delivery_phase(status: str) -> tuple[str, str]:
     ):
         if status.startswith(prefix):
             return phase, title
+
+    # Classify real-world multi-sentence statuses accurately.
+    if re.search(
+        r"^(story )?signed off\b|^owner result accepted\b|^checkpoints? [0-9, –-]+ accepted\b"
+        r"|\baccepted by the owner\b|\bsigned off by the owner\b",
+        status,
+    ):
+        return "accepted", "Accepted"
+    if re.search(
+        r"\b(awaiting review|ready for (owner )?review|built and (independently )?verified"
+        r"|implemented)\b",
+        status,
+    ):
+        return "review", "Awaiting review"
+    if re.search(r"\b(in progress|building)\b", status):
+        return "active", "In progress"
+    if re.search(r"\b(approved by the owner|plan approved|approved)\b", status):
+        return "approved", "Approved"
+    if re.search(r"\b(draft|outline|planned)\b", status):
+        return "planned", "Draft"
     return "other", "Recorded status"
+
+
+def _render_inline(text: str) -> str:
+    """Safely render inline Markdown (`code`, **bold**, and http(s) links) after HTML escape."""
+    escaped = h(text)
+    escaped = re.sub(r"`([^`]+)`", lambda m: f"<code>{m[1]}</code>", escaped)
+    escaped = re.sub(r"\*\*([^*]+)\*\*", lambda m: f"<strong>{m[1]}</strong>", escaped)
+
+    def _safe_link(match: re.Match[str]) -> str:
+        label_text, href = match.group(1), match.group(2)
+        if href.startswith(("https://", "http://")):
+            return f'<a href="{href}" rel="noopener noreferrer">{label_text}</a>'
+        return label_text
+
+    return re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _safe_link, escaped)
+
+
+def _story_status_block(status: str) -> str:
+    phase, badge = delivery_phase(status)
+    clean = status.strip()
+    if not clean:
+        return ""
+    if len(clean) <= 120:
+        return (
+            f"<div class='story-status-line'>"
+            f"<span class='badge {phase}'>{badge}</span>"
+            f"<span class='muted'>{_render_inline(clean)}</span></div>"
+        )
+    return (
+        f"<div class='story-status-line'>"
+        f"<span class='badge {phase}'>{badge}</span>"
+        f"<details class='status-notes'><summary>Status notes</summary>"
+        f"<p>{_render_inline(clean)}</p></details></div>"
+    )
+
+
+def _builds_on_chips(project: Path, checkpoint_path: str, builds_on: str) -> str:
+    text = builds_on.strip()
+    if not text or text.casefold().rstrip(".") == "independent":
+        return ""
+    root = project.resolve()
+    pattern = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+    chips: list[str] = []
+    for match in pattern.finditer(text):
+        label_text, relative = match.groups()
+        target = (root / Path(checkpoint_path).parent / relative).resolve()
+        if (
+            checkpoint_path
+            and target.is_relative_to(root)
+            and target.suffix == ".md"
+            and target.is_file()
+        ):
+            relative_path = target.relative_to(root).as_posix()
+            if relative_path.startswith("delivery/"):
+                href = url(view="checkpoint", checkpoint=relative_path)
+                chips.append(f"<a class='dep-chip' href='{href}'>{h(label_text)}</a>")
+                continue
+        chips.append(f"<span class='dep-chip'>{h(label_text)}</span>")
+    if chips:
+        return (
+            "<div class='dep-chips'><span class='dep-label'>Builds on</span> "
+            + "".join(chips)
+            + "</div>"
+        )
+    short = text if len(text) <= 110 else text[:109].rstrip() + "…"
+    return (
+        "<div class='dep-chips'><span class='dep-label'>Builds on</span> "
+        f"<span class='muted' title='{h(text[:300])}'>{_render_inline(short)}</span></div>"
+    )
 
 
 def _checkpoint_rows(entry: MarkdownStory) -> list[tuple[int, str, str, str, str, str]]:
@@ -854,8 +1127,76 @@ def checkpoint_pull_request(url: str) -> str:
     return f"<p class='checkpoint-pr'>{link} · {h(detail)}</p>"
 
 
-def checkpoint_review_view(project: Path, query: dict[str, str]) -> str:
+def _summary_snippet(built: str, how: str, commit: str) -> str:
+    parts = []
+    if built:
+        parts.append(f"<span><strong>Built</strong> — {h(built)}</span>")
+    if how:
+        parts.append(f"<span><strong>How</strong> — {h(how)}</span>")
+    if commit:
+        parts.append(f"<code class='commit-pill'>{h(commit[:8])}</code>")
+    return f"<div class='checkpoint-summary'>{''.join(parts)}</div>" if parts else ""
+
+
+def _read_runner_status(project: Path) -> dict[str, object] | None:
+    path = project / ".ody" / "runner" / "status.json"
+    if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink():
+        return None
+    if not path.is_file() or path.resolve() != path:
+        return None
+    try:
+        with path.open(encoding="utf-8") as source:
+            raw = source.read(4096)
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("status") != "running":
+            return None
+        updated_at = float(data.get("updated_at", 0.0))
+        if time.time() - updated_at > 3600:
+            return None
+        return data
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _running_check_label(status: dict[str, object]) -> str:
+    check_name = str(status.get("current_check") or "").strip()
+    completed = status.get("completed_checks")
+    total = status.get("total_checks")
+    if isinstance(completed, int) and isinstance(total, int) and total > 0:
+        step = f"{min(completed + 1, total)}/{total}"
+        if check_name:
+            return f"Running checks… ({step}: {check_name})"
+        return f"Running checks… ({step})"
+    return f"Running checks… ({check_name})" if check_name else "Running checks…"
+
+
+def _build_command_box(checkpoint_path: str, phase: str) -> str:
+    if not checkpoint_path or phase not in {"planned", "approved", "active"}:
+        return ""
+    return (
+        "<div class='cmd-copy'><span class='cmd-label'>Run</span>"
+        f"<code class='cmd-select'>/ody/build {h(checkpoint_path)}</code></div>"
+    )
+
+
+def _zoom_bar(query: dict[str, str]) -> str:
+    current = query.get("zoom", "normal")
+    if current not in {"compact", "normal", "wide"}:
+        current = "normal"
+    links = []
+    for key, text in (("compact", "Compact 75%"), ("normal", "Normal 100%"), ("wide", "Wide 125%")):
+        href = url(**(query | {"zoom": "" if key == "normal" else key}))
+        links.append(
+            f"<a href='{href}' aria-current='{'true' if key == current else 'false'}'>{text}</a>"
+        )
+    return "<div class='zoom-bar'><span>Zoom</span>" + "".join(links) + "</div>"
+
+
+def checkpoint_review_view(
+    project: Path, query: dict[str, str], *, action_token: str | None = None
+) -> str:
     selected = query.get("checkpoint", "")
+    runner_status = _read_runner_status(project)
     for entry in read_markdown_delivery(project).stories:
         for record in entry.checkpoints:
             if record.path != selected:
@@ -881,19 +1222,36 @@ def checkpoint_review_view(project: Path, query: dict[str, str]) -> str:
                 f"{_checkpoint_text(body)}</section>"
                 for index, (title, body) in enumerate(sections)
             )
+            action_panel = render_checkpoint_action_panel(
+                project,
+                record.path,
+                record.status,
+                record.result,
+                action_token=action_token,
+                notice=query.get("notice", ""),
+            )
+            running_html = ""
+            if runner_status and runner_status.get("checkpoint_path") == record.path:
+                running_html = (
+                    "<div class='running-check-banner'>"
+                    "<span class='badge running'>Running</span>"
+                    f"<span>{h(_running_check_label(runner_status))}</span></div>"
+                )
             return (
                 f"<section class='checkpoint-review'><div class='actions'>"
                 f"<a href='{back}'>Back to board</a><a href='{story}'>Open parent story</a></div>"
                 f"<p class='muted'>{h(entry.milestone.replace('-', ' ').title())} · "
                 f"{h(entry.story.title)}</p><h2>{h(display_title)}</h2>"
-                f"<span class='badge {phase}'>{badge}</span><p>{h(record.status)}</p>"
+                + _story_status_block(record.status)
+                + running_html
+                + _summary_snippet(
+                    record.built_summary, record.how_summary, record.verified_commit
+                )
+                + _build_command_box(record.path, phase)
+                + action_panel
                 + checkpoint_preview_panel(project, selected)
                 + checkpoint_pull_request(record.pull_request)
-                + (
-                    f"<p><strong>Builds on</strong> — {h(record.builds_on)}</p>"
-                    if record.builds_on
-                    else ""
-                )
+                + _builds_on_chips(project, record.path, record.builds_on)
                 + f"<nav aria-label='Checkpoint sections'>{links}</nav></section>"
                 + (f"<div class='checkpoint-review'>{content}</div>" if content else "")
                 + f"<p class='muted'><code>{h(record.path)}</code></p>"
@@ -911,6 +1269,12 @@ KANBAN_LANES = {
 
 def kanban_view(project: Path, query: dict[str, str]) -> str:
     delivery = read_markdown_delivery(project)
+    runner_status = _read_runner_status(project)
+    active_runner_path = (
+        str(runner_status.get("checkpoint_path"))
+        if runner_status and runner_status.get("checkpoint_path")
+        else None
+    )
     milestone = query.get("milestone", "")
     story = query.get("delivery_story", "")
     lanes: dict[str, list[str]] = {lane: [] for lane in KANBAN_LANES}
@@ -928,13 +1292,28 @@ def kanban_view(project: Path, query: dict[str, str]) -> str:
             lane = {"blocked": "active"}.get(phase, phase)
             if lane not in lanes:
                 lane = "todo"
+            is_running = bool(runner_status and path and path == active_runner_path)
+            running_badge = (
+                f" <span class='badge running'>{h(_running_check_label(runner_status))}</span>"
+                if is_running and runner_status
+                else ""
+            )
             lanes[lane].append(
                 f"<li class='kanban-card'><p class='kanban-meta'>{h(milestone_title)}"
                 f" · Checkpoint {number:02d}</p><h4>{h(title)}</h4>"
                 f"<a class='kanban-story' href='{parent}'>{h(entry.story.title)}</a>"
                 f"<span class='badge {phase}' title='{h(status)}'>{badge}</span>"
+                + running_badge
                 + (
-                    f"<p class='kanban-meta'>Builds on {h(record.builds_on)}</p>"
+                    _summary_snippet(
+                        record.built_summary, record.how_summary, record.verified_commit
+                    )
+                    if record
+                    else ""
+                )
+                + _build_command_box(path, phase)
+                + (
+                    _builds_on_chips(project, path, record.builds_on)
                     if record and record.builds_on
                     else ""
                 )
@@ -991,38 +1370,87 @@ def kanban_view(project: Path, query: dict[str, str]) -> str:
         + "</section>"
         for lane, title in KANBAN_LANES.items()
     )
+    total_cards = sum(len(items_list) for items_list in lanes.values())
+    kpi_strip = (
+        "<div class='kpi-strip'>"
+        f"<div class='kpi-card'><span class='kpi-val'>{total_cards}</span>"
+        "<span class='kpi-lbl'>Total checkpoints</span></div>"
+        f"<div class='kpi-card'><span class='kpi-val'>{len(lanes['todo'])}</span>"
+        "<span class='kpi-lbl'>To do</span></div>"
+        f"<div class='kpi-card active'><span class='kpi-val'>{len(lanes['active'])}</span>"
+        "<span class='kpi-lbl'>In progress</span></div>"
+        f"<div class='kpi-card review'><span class='kpi-val'>{len(lanes['review'])}</span>"
+        "<span class='kpi-lbl'>Awaiting review</span></div>"
+        f"<div class='kpi-card accepted'><span class='kpi-val'>{len(lanes['accepted'])}</span>"
+        "<span class='kpi-lbl'>Accepted</span></div>"
+        "</div>"
+        if total_cards
+        else ""
+    )
+    top_banner = ""
+    if runner_status and not active_runner_path:
+        top_banner = (
+            "<div class='running-check-banner'>"
+            "<span class='badge running'>Running</span>"
+            f"<span>{h(_running_check_label(runner_status))}</span></div>"
+        )
     return (
         "<section class='kanban'><h2>Checkpoint board</h2>"
-        "<p>Checkpoint status follows the saved delivery records.</p>"
+        "<p class='muted'>Live status from your saved delivery records.</p>"
+        + top_banner
+        + kpi_strip
         + (filters if delivery.stories else "")
         + f"<div class='kanban-columns'>{columns}</div></section>"
     )
 
 
-def markdown_delivery_view(project: Path, *, graph: bool = False) -> str:
-    delivery = read_markdown_delivery(project)
+def markdown_delivery_view(
+    project: Path,
+    *,
+    graph: bool = False,
+    milestone: str | None = None,
+    zoom: str = "normal",
+    query: dict[str, str] | None = None,
+) -> str:
+    delivery = read_markdown_delivery(project, milestone)
+    records = {
+        project / checkpoint.path: checkpoint
+        for story in delivery.stories
+        for checkpoint in story.checkpoints
+    }
     milestones: dict[str, list[str]] = {}
     outstanding = []
     checkpoint_count = 0
     for entry in delivery.stories:
         anchor = h(entry.story.path)
         rows = []
+        story_done = 0
+        story_total = 0
         for number, title, status, outcome, result, path in _checkpoint_rows(entry):
             checkpoint_count += 1
+            story_total += 1
             phase, badge = delivery_phase(status)
+            if phase == "accepted":
+                story_done += 1
             if phase in {"active", "review", "blocked"}:
                 outstanding.append(
                     f"<li><a href='#{anchor}'>{h(title)}</a> "
                     f"<span class='badge {phase}'>{badge}</span></li>"
                 )
             detail = ""
-            if not graph:
+            if path or not graph:
                 detail = (
                     f"<a class='checkpoint-open' href='{url(view='checkpoint', checkpoint=path)}'>"
                     "Open checkpoint</a>"
                     if path
                     else checkpoint_details(outcome, result, path)
                 )
+            if path and (record := records.get(project / path)):
+                detail += _summary_snippet(
+                    record.built_summary, record.how_summary, record.verified_commit
+                )
+                if graph and record.builds_on:
+                    detail += _builds_on_chips(project, path, record.builds_on)
             rows.append(
                 f"<li class='checkpoint {phase}'>"
                 f"<span class='checkpoint-number'>{number:02d}</span><div>"
@@ -1034,16 +1462,25 @@ def markdown_delivery_view(project: Path, *, graph: bool = False) -> str:
             if rows
             else "<p class='muted'>No checkpoints outlined yet.</p>"
         )
+        progress_html = (
+            f"<div class='progress-row'>"
+            f"<progress class='ody-progress' value='{story_done}' max='{story_total}'></progress>"
+            f"<span>{story_done}/{story_total} accepted</span></div>"
+            if story_total and not graph
+            else ""
+        )
         milestones.setdefault(entry.milestone, []).append(
             f"<article id='{anchor}' class='delivery-story'><h4>{h(entry.story.title)}</h4>"
-            f"<p class='muted'>{h(entry.story.status)}</p>{checkpoint_list}</article>"
+            f"{_story_status_block(entry.story.status)}{progress_html}{checkpoint_list}"
+            "</article>"
         )
     if not milestones:
         return "<section><h2>Delivery plan</h2><p>No delivery stories found.</p></section>"
     groups = "".join(
-        f"<div class='delivery-milestone'><h3>{h(name.replace('-', ' ').title())}</h3>"
+        f"<details class='delivery-milestone' open>"
+        f"<summary><h3>{h(name.replace('-', ' ').title())}</h3></summary>"
         + "".join(cards)
-        + "</div>"
+        + "</details>"
         for name, cards in milestones.items()
     )
     focus = ""
@@ -1057,15 +1494,42 @@ def markdown_delivery_view(project: Path, *, graph: bool = False) -> str:
             )
             + "</aside>"
         )
-    heading = "Delivery map" if graph else "Delivery plan"
+    svg_panel = ""
+    if graph:
+        legend = (
+            "<div class='graph-legend'>"
+            "<span><i class='legend-dot accepted'></i>Accepted / Approved</span>"
+            "<span><i class='legend-dot active'></i>In progress</span>"
+            "<span><i class='legend-dot review'></i>Awaiting review</span>"
+            "<span><i class='legend-dot blocked'></i>Blocked</span>"
+            "<span><i class='legend-dot planned'></i>Planned / Outline</span>"
+            "</div>"
+        )
+        svg_panel = (
+            legend
+            + _zoom_bar(query or {"view": "graph", "milestone": milestone or ""})
+            + render_delivery_svg(
+                delivery.stories,
+                project,
+                phase_fn=delivery_phase,
+                url_fn=url,
+                rows_fn=_checkpoint_rows,
+                zoom=zoom,
+            )
+        )
+    heading = "Story graph" if graph else "Delivery plan"
     explanation = (
-        "<p>Milestones branch into stories. Checkpoints follow the order saved in each story.</p>"
+        "<p class='muted'>Click any checkpoint node to open it. "
+        "Teal arrows show <strong>Builds on</strong> prerequisites.</p>"
         if graph
-        else f"<p>{len(delivery.stories)} stories · {checkpoint_count} checkpoints</p>"
+        else (
+            f"<p class='muted'>{len(delivery.stories)} stories · {checkpoint_count} checkpoints</p>"
+        )
     )
     return (
         f"<section class='delivery {'delivery-map' if graph else ''}'><h2>{heading}</h2>"
         + explanation
+        + svg_panel
         + focus
         + groups
         + (
@@ -1078,16 +1542,58 @@ def markdown_delivery_view(project: Path, *, graph: bool = False) -> str:
     )
 
 
+def _step_phase(linked_work) -> str:
+    if not linked_work:
+        return "planned"
+    phases = [delivery_phase(item.status.replace("_", " "))[0] for item in linked_work]
+    if any(p == "blocked" or i.status.casefold().startswith("on hold")
+           for p, i in zip(phases, linked_work, strict=True)):
+        return "blocked"
+    if all(p == "accepted" for p in phases):
+        return "accepted"
+    if any(p == "review" for p in phases):
+        return "review"
+    if any(p in {"active", "accepted", "approved"} for p in phases):
+        return "active"
+    return "planned"
+
+
 def feature_map_view(project: Path, store: ProjectStore, query: dict[str, str]) -> str:
     delivery = read_delivery_with_feature_maps(project, store, query.get("milestone") or None)
     content = ["<section class='journey'><h2>Feature map</h2>"]
+    features = sorted({
+        path.parent.name for path in (project / "delivery").glob("*/FEATURE-MAP.json")
+        if path.is_file() and path.resolve() == path
+    })
+    active_view = query.get("view", "feature")
+    if features:
+        options = []
+        for name in ["", *features]:
+            target = url(
+                view=active_view,
+                map="feature" if active_view == "graph" else "",
+                milestone=name,
+                live=query.get("live"),
+            )
+            current = str(name == (query.get("milestone") or "")).lower()
+            options.append(f"<a href='{target}' aria-current='{current}'>{h(name or 'All')}</a>")
+        content.append("<nav aria-label='Features'>" + "".join(options) + "</nav>")
     if not delivery.feature_maps:
-        content.append("<p>No feature map saved for this selection.</p>")
+        content.append(
+            "<p class='muted'>No feature map saved yet. Run <code>/ody/plan</code> to create "
+            "a <code>FEATURE-MAP.json</code>.</p>"
+        )
     for feature in delivery.feature_maps:
         anchors = [h(f"journey-{feature.milestone}-{step.id}") for step in feature.steps]
+        step_phases = [_step_phase(step.linked_work) for step in feature.steps]
+        done_count = sum(1 for p in step_phases if p == "accepted")
+        total_steps = len(feature.steps)
         content.append(
             f"<div class='journey-intro'><h3>{h(feature.title)}</h3>"
-            f"<p>{h(feature.outcome)}</p></div>"
+            f"<p>{h(feature.outcome)}</p>"
+            "<div class='progress-row'>"
+            f"<progress class='ody-progress' value='{done_count}' max='{total_steps}'></progress>"
+            f"<span>{done_count} of {total_steps} steps done</span></div></div>"
         )
         index = "".join(
             f"<a href='#{anchor}'>{number}. {h(step.action)}</a>"
@@ -1095,10 +1601,13 @@ def feature_map_view(project: Path, store: ProjectStore, query: dict[str, str]) 
         )
         content.append(f"<nav class='journey-index' aria-label='Journey steps'>{index}</nav>")
         content.append("<ol class='journey-steps' role='list'>")
-        for number, (anchor, step) in enumerate(zip(anchors, feature.steps, strict=True), 1):
+        for number, (anchor, step, s_phase) in enumerate(
+            zip(anchors, feature.steps, step_phases, strict=True), 1
+        ):
+            marker = "✓" if s_phase == "accepted" else str(number)
             content.append(
                 f"<li class='journey-step' id='{anchor}'>"
-                f"<span class='journey-number' aria-hidden='true'>{number}</span>"
+                f"<span class='journey-number {s_phase}' aria-hidden='true'>{marker}</span>"
                 f"<div class='journey-card'><h4>{h(step.action)}</h4>"
                 "<dl class='journey-outcomes'>"
                 f"<div><dt>What you should see</dt><dd>{h(step.expected)}</dd></div>"
@@ -1121,11 +1630,15 @@ def feature_map_view(project: Path, store: ProjectStore, query: dict[str, str]) 
                 badge = entry.status if phase == "other" else short
                 if entry.status.casefold().startswith("on hold"):
                     phase, badge = "blocked", "On hold"
-                if entry.builds_on:
-                    title += f"<br><small>Builds on — {h(entry.builds_on)}</small>"
+                builds_on_html = _builds_on_chips(
+                    project, entry.checkpoint_path or "", entry.builds_on
+                )
+                summary_html = _summary_snippet(
+                    entry.built_summary, entry.how_summary, entry.verified_commit
+                )
                 work.append(
-                    f"<span>{title}</span><span class='badge {phase}' "
-                    f"title='{h(entry.status)}'>{h(badge)}</span>"
+                    f"<div class='work-main'>{title}{builds_on_html}{summary_html}</div>"
+                    f"<span class='badge {phase}' title='{h(entry.status)}'>{h(badge)}</span>"
                 )
             content.append(
                 "<div class='journey-work'><h5>Work behind this step</h5>"
@@ -1158,7 +1671,12 @@ def feature_map_view(project: Path, store: ProjectStore, query: dict[str, str]) 
 
 
 def render(
-    project: Path, store: ProjectStore, query: dict[str, str], *, _legacy: bool = False
+    project: Path,
+    store: ProjectStore,
+    query: dict[str, str],
+    *,
+    _legacy: bool = False,
+    action_token: str | None = None,
 ) -> str:
     summary = store.get_summary()
     if Path(summary.repository_root).resolve() != project:
@@ -1179,7 +1697,10 @@ def render(
             "milestone",
             "delivery_story",
             "checkpoint",
+            "notice",
             "map",
+            "all_tabs",
+            "zoom",
         )
         if key in query
     }
@@ -1212,16 +1733,32 @@ def render(
             offset=offset,
             graph_revision=summary.graph_revision,
         )
+    has_native = (not _legacy) and bool(list_native_delivery_story_ids(store, 1, 0))
+    show_all_tabs = _legacy or has_native or query.get("all_tabs") == "1"
+    visible_keys = (
+        list(TABS.keys())
+        if show_all_tabs
+        else [k for k in ("pipeline", "feature", "graph") if k in TABS]
+        + ([view] if view in {"delivery", "stories"} else [])
+    )
     tabs = [
-        f'<a href="{url(view=key, live=query.get("live"))}" '
-        f'aria-current="{"page" if key == view else "false"}">{h(name)}</a>'
-        for key, name in TABS.items()
+        f'<a href="{url(view=key, live=query.get("live"), all_tabs=query.get("all_tabs"))}" '
+        f'aria-current="{"page" if key == view else "false"}">{h(TABS[key])}</a>'
+        for key in visible_keys
     ]
+    if not _legacy and not has_native:
+        toggle_tabs_href = url(
+            view=view,
+            live=query.get("live"),
+            all_tabs="" if show_all_tabs else "1",
+        )
+        toggle_tabs_label = "Compact tabs" if show_all_tabs else "Show all tabs"
+        tabs.append(f'<a class="tab-toggle" href="{toggle_tabs_href}">{toggle_tabs_label}</a>')
     query["view"] = view
     if _legacy and view == "pipeline":
         content = pipeline(project, store, summary, details, stories, query.get("live"))
     elif view == "checkpoint":
-        content = checkpoint_review_view(project, query)
+        content = checkpoint_review_view(project, query, action_token=action_token)
     elif view == "pipeline":
         content = kanban_view(project, query)
     elif view == "delivery":
@@ -1282,7 +1819,7 @@ def render(
             + pagination(query, proposals, offset)
             + "</section>"
         )
-    elif view == "graph" and query.get("map") == "feature":
+    elif view == "feature" or (view == "graph" and query.get("map") == "feature"):
         content = feature_map_view(project, store, query)
     else:
         if (
@@ -1296,64 +1833,89 @@ def render(
                 pass
         approved_graph = story_graph(store, stories, query) + pagination(query, stories, offset)
         proposed_graph = draft_graph(details, query) if _legacy else ""
-        content = (
-            "<section><h2>Story graph</h2>"
-            + (
-                proposed_graph + approved_graph
-                if "draft" in query
-                else approved_graph + proposed_graph
-            )
-            + "</section>"
-        )
         if not _legacy and read_markdown_delivery(project).stories:
-            content = markdown_delivery_view(project, graph=True) + (
-                content if stories.total else ""
+            delivery_map = markdown_delivery_view(
+                project,
+                graph=True,
+                milestone=query.get("milestone"),
+                zoom=query.get("zoom", "normal"),
+                query=query,
+            )
+            kg_panel = (
+                f"<section class='kg-section'><h3>Knowledge graph "
+                f"(SQLite · rev {summary.graph_revision})</h3>"
+                + approved_graph
+                + "</section>"
+                if stories.total
+                else ""
+            )
+            content = delivery_map + kg_panel
+        else:
+            content = (
+                "<section><h2>Story graph</h2>"
+                + (
+                    proposed_graph + approved_graph
+                    if "draft" in query
+                    else approved_graph + proposed_graph
+                )
+                + "</section>"
             )
 
-    if view == "graph":
-        graph_tabs = []
-        for key, name in (("", "Story relationships"), ("feature", "Feature map")):
-            href = url(
-                view="graph", map=key, live=query.get("live"), milestone=query.get("milestone")
-            )
-            current = "true" if query.get("map", "") == key else "false"
-            graph_tabs.append(f"<a href='{href}' aria-current='{current}'>{name}</a>")
-        content = "<nav aria-label='Graph views'>" + "".join(graph_tabs) + "</nav>" + content
+    if view == "graph" and not _legacy:
+        milestone_names = sorted(
+            {entry.milestone for entry in read_markdown_delivery(project).stories}
+        )
+        if len(milestone_names) > 1:
+            opts = []
+            for name in ["", *milestone_names]:
+                href = url(
+                    view="graph",
+                    map=query.get("map", ""),
+                    milestone=name,
+                    live=query.get("live"),
+                )
+                current = "true" if name == (query.get("milestone") or "") else "false"
+                opts.append(
+                    f"<a href='{href}' aria-current='{current}'>{h(name or 'All milestones')}</a>"
+                )
+            content = "<nav aria-label='Milestones'>" + "".join(opts) + "</nav>" + content
 
+    nav_query = {k: v for k, v in query.items() if k not in {"token", "notice"}}
     refresh = '<meta http-equiv="refresh" content="20">' if live else ""
-    toggle = url(**(query | {"live": "" if live else "1"}))
+    toggle = url(**(nav_query | {"live": "" if live else "1"}))
     toggle_label = "Pause auto-refresh" if live else "Auto-refresh every 20s"
     count_label = {
         "stories": "Delivery stories",
     }.get(view, "Withdrawn proposals" if history else "Active and approved proposals")
     checked = datetime.now().astimezone().strftime("%H:%M:%S %Z")
+    mode_label = "Local · actions enabled" if action_token else "Local · read-only"
     technical_status = (
-        "Local · read-only"
+        mode_label
         if view == "stories"
-        else f"Local · read-only · Ody schema {summary.schema_version} "
-        f"· graph revision {summary.graph_revision}"
+        else f"{mode_label} · schema {summary.schema_version} "
+        f"· graph rev {summary.graph_revision} · Read at {checked}"
     )
     counts = (
         f"Stories {proposals.total}"
         if view == "stories"
         else f"Approved stories {stories.total} · {count_label} {proposals.total}"
     )
-    if not _legacy:
-        counts = "Project delivery board"
+    meta_line = h(technical_status) if not _legacy else f"{h(technical_status)} · {h(counts)}"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ODy Engineering Board</title>{refresh}<style>{STYLE}</style></head>
 <body><main class="{"kanban-shell" if view == "pipeline" else ""}">
-<header><h1>{h(summary.project)} Engineering Board</h1>
-<p>{h(technical_status)}</p>
-<p>{h(counts)} · Read at {h(checked)}</p>
+<header><div class="header-brand"><h1>{h(summary.project)} Engineering Board</h1>
+<p class="header-meta">{meta_line}</p></div>
 <div class="actions">
-<a href="{url(**query)}">Refresh now</a><a href="{toggle}">{toggle_label}</a></div>
+<a href="{url(**nav_query)}">Refresh now</a><a href="{toggle}">{toggle_label}</a></div>
 </header><nav aria-label="Board views">{"".join(tabs)}</nav>{content}</main></body></html>"""
 
 
-def make_handler(project: Path, store: ProjectStore) -> type[BaseHTTPRequestHandler]:
+def make_handler(
+    project: Path, store: ProjectStore, *, action_token: str | None = None
+) -> type[BaseHTTPRequestHandler]:
     class BoardHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             authority = f"127.0.0.1:{self.server.server_port}"
@@ -1370,6 +1932,12 @@ def make_handler(project: Path, store: ProjectStore) -> type[BaseHTTPRequestHand
                     key: values[-1]
                     for key, values in parse_qs(request.query, max_num_fields=12).items()
                 }
+                authenticated, set_cookie = is_valid_session(
+                    action_token,
+                    query_token=query.get("token"),
+                    cookie_header=self.headers.get("Cookie"),
+                )
+                active_token = action_token if authenticated else None
                 if request.path == "/brief":
                     if query.get("kind") == "proposal":
                         self.send_error(
@@ -1380,7 +1948,9 @@ def make_handler(project: Path, store: ProjectStore) -> type[BaseHTTPRequestHand
                     body = read_brief(project, store, query).encode("utf-8")
                 else:
                     content_type = "text/html; charset=utf-8"
-                    body = render(project, store, query).encode("utf-8")
+                    body = render(
+                        project, store, query, action_token=active_token
+                    ).encode("utf-8")
             except (FileNotFoundError, ValueError, KeyError, ProposalStoreError):
                 self.send_error(404, "This view or brief is unavailable.")
                 return
@@ -1392,6 +1962,11 @@ def make_handler(project: Path, store: ProjectStore) -> type[BaseHTTPRequestHand
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            if set_cookie and action_token:
+                self.send_header(
+                    "Set-Cookie",
+                    f"{SESSION_COOKIE}={action_token}; HttpOnly; SameSite=Strict; Path=/",
+                )
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
@@ -1401,6 +1976,37 @@ def make_handler(project: Path, store: ProjectStore) -> type[BaseHTTPRequestHand
             self.end_headers()
             self.wfile.write(body)
 
+        def do_POST(self):
+            authority = f"127.0.0.1:{self.server.server_port}"
+            request = urlsplit(self.path)
+            if request.path != "/action":
+                self.send_error(404)
+                return
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_error(400, "Invalid Content-Length header.")
+                return
+            raw_body = self.rfile.read(min(max(content_length, 0), 16_385))
+            status_code, message, headers = handle_action_post(
+                project,
+                action_token=action_token,
+                host=self.headers.get("Host"),
+                origin=self.headers.get("Origin"),
+                authority=authority,
+                cookie_header=self.headers.get("Cookie"),
+                raw_body=raw_body,
+                state_path=store.database_path,
+            )
+            if status_code >= 400:
+                self.send_error(status_code, message)
+                return
+            self.send_response(status_code)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
         def log_request(self, code="-", size="-"):
             if str(code).startswith("5"):
                 super().log_request(code, size)
@@ -1408,18 +2014,27 @@ def make_handler(project: Path, store: ProjectStore) -> type[BaseHTTPRequestHand
     return BoardHandler
 
 
-def create_server(project: Path, store: ProjectStore, port: int) -> ThreadingHTTPServer:
+def create_server(
+    project: Path,
+    store: ProjectStore,
+    port: int,
+    *,
+    action_token: str | None = None,
+) -> ThreadingHTTPServer:
     if not 0 <= port <= 65535:
         raise BoardError("The board port must be between 0 and 65535.")
 
     try:
-        return ThreadingHTTPServer(("127.0.0.1", port), make_handler(project, store))
+        return ThreadingHTTPServer(
+            ("127.0.0.1", port), make_handler(project, store, action_token=action_token)
+        )
     except OSError as error:
         raise BoardError(f"Cannot listen on port {port}: {error}.") from error
 
 
-def _board_address(server: ThreadingHTTPServer) -> str:
-    return f"http://127.0.0.1:{server.server_port}/?live=1"
+def _board_address(server: ThreadingHTTPServer, *, token: str | None = None) -> str:
+    base = f"http://127.0.0.1:{server.server_port}/?live=1"
+    return f"{base}&token={token}" if token else base
 
 
 @contextmanager
@@ -1448,7 +2063,14 @@ def serve_board_in_background(project: Path, state: Path, port: int) -> Iterator
             worker.join()
 
 
-def run_board(*, project: Path | None, state: Path | None, port: int, open_browser: bool) -> None:
+def run_board(
+    *,
+    project: Path | None,
+    state: Path | None,
+    port: int,
+    open_browser: bool,
+    enable_actions: bool = False,
+) -> None:
     """Find an existing project and serve the board until the process stops."""
     if state is None:
         try:
@@ -1462,10 +2084,13 @@ def run_board(*, project: Path | None, state: Path | None, port: int, open_brows
     if project is not None and project.expanduser().resolve() != registered_root:
         raise ProjectMismatchError("Database belongs to a different project.")
 
-    server = create_server(registered_root, store, port)
+    action_token = secrets.token_urlsafe(32) if enable_actions else None
+    server = create_server(registered_root, store, port, action_token=action_token)
     with server:
-        address = _board_address(server)
+        address = _board_address(server, token=action_token)
         print(f"ODy board at {address} · Ctrl+C to stop", flush=True)
+        if enable_actions:
+            print("Owner approval actions enabled for this session token only.", flush=True)
         if open_browser:
             try:
                 webbrowser.open(address, new=2)

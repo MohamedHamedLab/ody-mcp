@@ -203,6 +203,11 @@ def _build_parser(*, _legacy: bool = False) -> argparse.ArgumentParser:
     board_parser.add_argument(
         "--no-open", action="store_true", help="Print the link without opening your browser."
     )
+    board_parser.add_argument(
+        "--enable-actions",
+        action="store_true",
+        help="Enable session-token-protected Approve/Accept buttons for Markdown checkpoints.",
+    )
     register_review_parser(commands)
 
     sync_parser = commands.add_parser(
@@ -2077,6 +2082,7 @@ def main(argv: Sequence[str] | None = None, *, _legacy: bool = False) -> None:
                 state=args.state,
                 port=args.port,
                 open_browser=not args.no_open,
+                enable_actions=args.enable_actions,
             )
             return
 
