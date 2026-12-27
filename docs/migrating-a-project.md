@@ -3,6 +3,25 @@
 A runbook for taking a real Ody project database from an older schema to the
 current one. Rehearse on a copy. There is no down migration.
 
+## Clean-machine install and upgrade
+
+Install Ody MCP cleanly with [uv](https://docs.astral.sh/uv/):
+
+```bash
+# Install from a checkout or built wheel
+uv tool install --from /path/to/ody-mcp ody-mcp
+
+# Or build and run from the wheel directly without touching a venv
+uv build
+uvx --from dist/ody_mcp-*.whl ody-mcp --help
+
+# Upgrade later (after taking a backup below)
+uv tool upgrade ody-mcp
+```
+
+After upgrading the package, back up your database with `VACUUM INTO`, verify
+the backup, and run `ody-mcp migrate --state "$ODY_STATE"` using the steps below.
+
 ## 1. Stop writers and back up
 
 Stop every process that can write to the database: Ody servers, clients,

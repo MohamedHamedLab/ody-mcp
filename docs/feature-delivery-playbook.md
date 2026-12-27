@@ -22,34 +22,23 @@ create or approve proposals.
 
 ## Choose the path first
 
-| Work | Path | Stop when |
-| --- | --- | --- |
-| Question, explanation, investigation | Read-only. Use the engineering handoff and the relevant records. | The question is answered. No story. |
-| Small, low-risk defect or copy change | One story, one checkpoint. | The owner accepts the candidate. |
-| New observable behavior | One story, one to three checkpoints. | The owner accepts the last candidate. |
-| Architectural or cross-cutting change | Story, architecture comparison, staged checkpoints. | The owner accepts, or explicitly stops. |
+| Lane | Work | Path | Stop when |
+| --- | --- | --- | --- |
+| **Quick** | Bugfix, copy change, small refactor | Inspect code → 5-line diff plan + check command in chat → owner "go" → `builder` + `verify_checkpoint`. No story file. | Checks pass and owner sees the diff. |
+| **Standard** *(default — 2 touchpoints)* | New observable behavior and features | `/ody/plan` once (1 story + minimal checkpoints + `FEATURE-MAP.json`) → `/ody/build` runs `builder`, `verify_checkpoint` (auto-syncing `Built`/`How` to the SQLite Knowledge Graph), silent fresh-context `reviewer`, and PR creation in one shot. | Owner merges the PR or moves to the next checkpoint. |
+| **Strict** *(opt-in)* | Auth, billing, migrations, breaking API, core architecture | Native story + checkpoint plans → owner CLI approvals → `builder` + `verify_checkpoint` → mandatory `reviewer` (`record_checkpoint_review`). | Owner accepts each immutable candidate. |
 
-Do not use the full path for a question. Do not skip the owner decisions for
-code that changes agreed behavior.
+Do not use the full path for a question or tiny fix. Do not skip owner decisions for code that changes agreed behavior.
 
 ## Command sequence
 
-The README section `## From requirement to merged story` is the full walkthrough. In short:
+In short (see `WORKING-WITH-ODY.md` for the overview):
 
-1. Write the requirement under `delivery/<milestone>/REQUIREMENTS.md` (or paste it).
-2. `/ody/start` drafts native stories with checkpoint outlines.
-3. `/ody/story` or `/ody/discuss` refines the draft; discussion stays read-only.
-4. `/ody/approve <story>` shows the owner's `approve-story` command. Story approval comes first.
-5. `/ody/checkpoint` plans the next checkpoint after story approval.
-6. `/ody/approve <checkpoint>` shows the owner's `approve-checkpoint` command.
-7. `/ody/build` builds in the approved scope; `--dry-run` stops before edits.
-8. `/ody/verify` and `/ody/review` check the evidence and findings.
-9. `/ody/accept` shows the owner's `accept-implementation` command.
-10. Repeat steps 5-9 for each remaining checkpoint; the final one verifies the end-to-end check.
-11. `/ody/pr` prepares the story PR after end-to-end verification.
-12. `/ody/ci` explains the actual CI result.
-13. `/ody/merge` checks merge readiness; the owner decides.
-14. `/ody/resume` recovers the next action in a fresh chat.
+1. `/ody/resume` — short live snapshot of what is **Built**, **Stopped at**, and **Next**.
+2. `/ody/plan <feature>` — updates `FEATURE-MAP.json` and 1 lean story with minimal checkpoints.
+3. `/ody/build <target>` — runs build → `verify_checkpoint` (`.ody.toml`, auto-syncing the SQLite Knowledge Graph) → silent `reviewer` check → PR in one shot (no separate approve/review/accept pauses in Standard lane).
+4. Optional owner tools: `ody-mcp sync --state <db>`, `ody-mcp review --batch`, `ody-mcp board --enable-actions`.
+5. Opt-in `Strict` native gates: `approve-story`, `approve-checkpoint`, `accept-implementation`.
 
 Story approval precedes checkpoint planning. `/ody/approve` and `/ody/accept` only show the owner CLI command; they do not record the decision. `authorize-implementation` is only for a material revision of an approved checkpoint scope.
 

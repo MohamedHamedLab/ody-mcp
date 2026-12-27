@@ -2,22 +2,27 @@
 
 ## Where this stands
 
-Phases 1–4, 6, 7, 8 and 9 are complete. Phase 5 and Phases 10–12 are
-deliberately deferred:
+Phases 1–9 are complete (including Phase 5's trusted check runner via `.ody.toml`
+and `verify_checkpoint`). Phases 10–12 remain partially open:
 
-- **Phase 5 — check identity and a trusted runner.** Ody records observations,
-  not executions. Turning a check into a stable identity and running it with
-  trustworthy provenance changes the evidence contract and needs a runner
-  boundary decision.
+- **Phase 5 — trusted check runner (delivered).** `verify_checkpoint` executes
+  project-declared checks from `.ody.toml` with `shell=False`, records real exit
+  codes and SHA-256 output digests, runs scope checks, and updates Markdown
+  `## Result` fields atomically (refusing to stamp dirty working trees).
+  Caller-supplied `record_implementation_evidence` remains available for
+  manual observations.
 - **Phase 10 — client portability and confirmed MCP discovery.** OpenCode is the
   only verified end-to-end client. A second client needs real registration,
   discovery and permission sessions, not another document.
 - **Phase 11 — a real end-to-end lifecycle.** This requires a real
   owner-selected feature to travel from proposal through acceptance; a framework
   exercise cannot establish it.
-- **Phase 12 — distribution and packaging.** Interfaces and schemas are still
-  settling. Release/version discipline, a licence decision, CI and a
-  clean-machine install test are not yet in place.
+- **Phase 12 — distribution and packaging (in progress).** MIT `LICENSE`,
+  GitHub Actions CI (`.github/workflows/ci.yml` with `uv build` and `uvx` wheel
+  smoke check), warning-free wheel/sdist build (`ody_mcp-0.1.0`), clean-machine
+  `uvx` CLI + 16-tool stdio MCP trial, and install/upgrade/backup docs
+  (`README.md`, `docs/migrating-a-project.md`) are complete. Tagging `v0.1.0`
+  and publishing to a package registry remain open for the owner.
 
 ## What is built
 
@@ -25,10 +30,9 @@ Phase 1 established the principles: the owner authorizes, a proposal is not a
 record, and evidence is not approval. The application keeps those distinctions
 in its transactions and the owner CLI rather than only in prose.
 
-Phase 2 built the eight-role team: orchestrator, product analyst, research
-specialist, independent reviewer, engineering lead, software architect,
-implementation engineer and quality engineer, each with an operating profile,
-permission boundary and delegation path.
+Phase 2 consolidated delivery around three roles (`lead`, `builder`,
+`reviewer`) with Quick/Standard/Strict risk lanes, explicit permission
+boundaries, and single-hop delegation.
 
 Phase 3 made the instructions reusable and shared: canonical agent and skill
 definitions, instruction-ownership rules, generated-document pointers and drift
@@ -39,9 +43,13 @@ modelling, behaviour specification, architecture evaluation and explanation,
 research, evidence assessment, proposal authoring, implementation, verification,
 impact analysis, independent challenge and code review.
 
-Phase 6 built the MCP foundation: a local stdio server with 42 tools, five
-launch profiles, schema 21, read-only operation and a handoff bundle for a fresh
-session.
+Phase 5 delivered the trusted check runner (`.ody.toml` + `verify_checkpoint`)
+so Ody runs declared checks directly and stores real exit codes and output
+digests.
+
+Phase 6 built the MCP foundation: a local stdio server with 40 tools, six
+launch profiles (including the lean 16-tool `workflow` profile), schema 22,
+read-only operation and a handoff bundle for a fresh session.
 
 Phase 7 built engineering knowledge: revisioned requirements, stories,
 behaviours and decisions; temporal relationships; impact analysis; traceability;
@@ -58,8 +66,8 @@ acceptance readiness, and owner acceptance with drift reporting.
 
 ## Known limits
 
-- Evidence is recorded, not executed. Ody stores what a caller reports; it does
-  not run tests, builds or scans.
+- `verify_checkpoint` runs declared `.ody.toml` checks directly; manual
+  `record_implementation_evidence` still stores caller-reported observations.
 - Identities are unauthenticated local input. Approver and reviewer names are
   cooperative attribution, not an authentication boundary.
 - Profiles limit which tools a server exposes. They do not stop the same OS
@@ -68,18 +76,18 @@ acceptance readiness, and owner acceptance with drift reporting.
   Historical reads are supported only where the recorded data allows them.
 - OpenCode is the verified client. Other clients have discovery evidence at
   most; end-to-end roles, permissions and handoff are not proven.
-- There is no packaging or release process: no published distribution,
-  companion asset packaging, CI release pipeline or clean-machine installation
-  trial.
+- Local wheel/sdist packaging and an isolated `uvx` clean-wheel trial (CLI +
+  16-tool stdio MCP handshake + `verify_checkpoint`) are verified; tagging a
+  release and publishing to a package registry remain open.
 
 ## The next three things, in order
 
-1. Phase 5: define check identity and a trusted runner, separating observed
-   execution from caller assertion.
-2. Confirm MCP discovery and role behaviour in a second client, including the
-   permissions that client actually enforces.
-3. Package and distribute: versioned release, licence, CI, clean-machine
-   install, backup and upgrade, and the companion agents and skills.
+1. Confirm MCP discovery, annotations, progress updates, and role behavior in a
+   second client (Claude Code or Codex), including enforced permissions.
+2. Run one real end-to-end feature lifecycle from plan through `verify_checkpoint`,
+   review, and owner acceptance.
+3. Package and distribute: versioned release, clean-machine install (`uv tool install`
+   / `uvx`), backup and upgrade guide, and companion agents/skills.
 
 ## How to resume
 
