@@ -340,6 +340,10 @@ def test_board_feature_map_resolves_saved_and_unplanned_steps(running_board, pro
     )
     checkpoint = folder / "01-read.md"
     checkpoint.write_text("# Read draft\n\n**Status** — Accepted by owner\n")
+    (folder / "03-follow-up.md").write_text(
+        "# Show gaps\n\n**Status** — Draft\n"
+        "**Builds on** — [Read the saved draft](01-read.md)\n"
+    )
     (folder.parent / "FEATURE-MAP.json").write_text(
         json.dumps(
             {
@@ -350,7 +354,7 @@ def test_board_feature_map_resolves_saved_and_unplanned_steps(running_board, pro
                         "id": "review",
                         "action": "Open review",
                         "expected": "See draft",
-                        "proof": "Open Sam",
+                        "proof": "Open Sam. " * 65,
                         "engineering": {"database": "Reuse the draft table"},
                         "later": "Capture one answer",
                         "work": [
@@ -394,6 +398,8 @@ def test_board_feature_map_resolves_saved_and_unplanned_steps(running_board, pro
     ):
         assert expected in html
     assert "view=checkpoint" in html
+    _, _, graph = get(server, "/?view=graph&milestone=demo")
+    assert "Read the saved draft</a>" in graph
     checkpoint.write_text("# Read draft\n\n**Status** — Awaiting review\n")
     _, _, updated = get(server, "/?view=graph&map=feature")
     assert "Awaiting review" in updated
@@ -433,3 +439,419 @@ def test_checkpoint_pr_panel_keeps_github_lifecycle_distinct(monkeypatch):
     )
     assert "Merged into main · CI passed" in board.checkpoint_pull_request(url)
     assert not board.checkpoint_pull_request("javascript:alert(1)")
+
+
+def test_read_only_board_rejects_post_action_with_405(running_board):
+    server, _, _ = running_board
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    try:
+        connection.request(
+            "POST",
+            "/action",
+            body="action=approve&checkpoint=delivery/a/b/01.md",
+            headers={
+                "Host": f"127.0.0.1:{server.server_port}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        response = connection.getresponse()
+        assert response.status == 405
+    finally:
+        connection.close()
+
+
+def test_action_enabled_board_enforces_session_token_csrf_and_updates_markdown(project_store):
+    project = Path(project_store.get_summary().repository_root).resolve()
+    folder = project / "delivery" / "demo" / "story"
+    folder.mkdir(parents=True)
+    (folder / "STORY.md").write_text("# Story\n\n**Status** — Draft\n", encoding="utf-8")
+    checkpoint = folder / "01-plan.md"
+    checkpoint.write_text("# Plan\n\n**Status** — Draft\n", encoding="utf-8")
+    cp_rel = "delivery/demo/story/01-plan.md"
+
+    store = ProjectStore(project_store.database_path, read_only=True)
+    token = "test-session-token-123"
+    server = board.create_server(project, store, 0, action_token=token)
+    worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    worker.start()
+    authority = f"127.0.0.1:{server.server_port}"
+    try:
+        # Unauthenticated GET shows no action button.
+        status, _, anon_body = get(server, f"/?view=checkpoint&checkpoint={cp_rel}")
+        assert status == 200
+        assert "action='/action'" not in anon_body
+
+        # Tokenized GET sets HttpOnly; SameSite=Strict cookie and renders Approve form.
+        status, headers, auth_body = get(
+            server, f"/?view=checkpoint&checkpoint={cp_rel}&token={token}"
+        )
+        assert status == 200
+        assert f"ody_session={token}" in headers["set-cookie"]
+        assert "HttpOnly" in headers["set-cookie"]
+        assert "SameSite=Strict" in headers["set-cookie"]
+        assert "Approve plan" in auth_body
+
+        def post_action(body: str, *, cookie: str = "", origin: str | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            req_headers = {
+                "Host": authority,
+                "Content-Type": "application/x-www-form-urlencoded",
+            }
+            if cookie:
+                req_headers["Cookie"] = cookie
+            if origin is not None:
+                req_headers["Origin"] = origin
+            try:
+                conn.request("POST", "/action", body=body, headers=req_headers)
+                resp = conn.getresponse()
+                resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+                return resp.status, resp_headers, resp.read().decode("utf-8", "replace")
+            finally:
+                conn.close()
+
+        from urllib.parse import urlencode
+
+        bad_csrf = urlencode({"csrf_token": "wrong", "checkpoint": cp_rel, "action": "approve"})
+        code, _, _ = post_action(bad_csrf, cookie=f"ody_session={token}")
+        assert code == 403
+
+        good_body = urlencode(
+            {"csrf_token": token, "checkpoint": cp_rel, "action": "approve", "actor": "Owner"}
+        )
+        code, _, _ = post_action(good_body, cookie="")
+        assert code == 403
+
+        code, _, _ = post_action(
+            good_body, cookie=f"ody_session={token}", origin="https://evil.example"
+        )
+        assert code == 403
+
+        code, resp_headers, _ = post_action(
+            good_body, cookie=f"ody_session={token}", origin=f"http://{authority}"
+        )
+        assert code == 303
+        assert "notice=" in resp_headers["location"]
+        assert "**Status** — Approved" in checkpoint.read_text(encoding="utf-8")
+        # Board action also synced the SQLite Knowledge Graph automatically.
+        assert project_store.get_summary().graph_revision >= 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
+
+
+def test_board_styles_action_controls_and_renders_built_how_summaries(running_board, project_store):
+    for css_selector in (".owner-actions", ".owner-action", ".notice", ".checkpoint-summary"):
+        assert css_selector in board.STYLE
+
+    project = Path(project_store.get_summary().repository_root).resolve()
+    folder = project / "delivery" / "demo" / "flow"
+    folder.mkdir(parents=True)
+    (folder / "STORY.md").write_text("# Flow\n\n**Status** — Active\n", encoding="utf-8")
+    cp = folder / "01-step.md"
+    sha = "b" * 40
+    cp.write_text(
+        "# Build step\n\n**Status** — Accepted by the owner\n\n"
+        "## Result\n\n"
+        "- **Built** — Live graph sync\n"
+        "- **How** — Upserts in knowledge_sync.py\n"
+        f"- **Verified commit** — `{sha}`\n",
+        encoding="utf-8",
+    )
+    (folder.parent / "FEATURE-MAP.json").write_text(
+        json.dumps(
+            {
+                "title": "Demo journey",
+                "outcome": "Stay synced",
+                "steps": [
+                    {
+                        "id": "sync",
+                        "action": "Sync",
+                        "expected": "Updated graph",
+                        "proof": "Check board",
+                        "work": [
+                            {
+                                "kind": "markdown",
+                                "story": "delivery/demo/flow/STORY.md",
+                                "checkpoint": 1,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    server, _, _ = running_board
+    for path in (
+        "/?view=pipeline",
+        "/?view=checkpoint&checkpoint=delivery/demo/flow/01-step.md",
+        "/?view=graph&map=feature&milestone=demo",
+    ):
+        status, _, html = get(server, path)
+        assert status == 200
+        assert "Live graph sync" in html
+        assert "Upserts in knowledge_sync.py" in html
+        assert sha[:8] in html
+
+
+def test_board_feature_tab_svg_graphs_and_no_duplicate_headings(running_board, project_store):
+    from ody_mcp.application.knowledge_sync import sync_markdown_to_knowledge_graph
+
+    project = Path(project_store.get_summary().repository_root).resolve()
+    folder = project / "delivery" / "demo" / "journey"
+    folder.mkdir(parents=True)
+    (folder / "STORY.md").write_text("# Journey story\n\n**Status** — Active\n", encoding="utf-8")
+    (folder / "01-base.md").write_text(
+        "# Base <step>\n\n**Status** — Accepted by the owner\n**Builds on** — Independent\n",
+        encoding="utf-8",
+    )
+    (folder / "02-next.md").write_text(
+        "# Next step\n\n**Status** — In progress\n**Builds on** — [Base](01-base.md)\n",
+        encoding="utf-8",
+    )
+    (folder.parent / "FEATURE-MAP.json").write_text(
+        json.dumps(
+            {
+                "title": "Demo journey",
+                "outcome": "Visual clarity",
+                "steps": [
+                    {
+                        "id": "base",
+                        "action": "Set up base",
+                        "expected": "Ready",
+                        "proof": "Check it",
+                        "work": [
+                            {
+                                "kind": "markdown",
+                                "story": "delivery/demo/journey/STORY.md",
+                                "checkpoint": 1,
+                            }
+                        ],
+                    },
+                    {
+                        "id": "next",
+                        "action": "Run next",
+                        "expected": "Working",
+                        "proof": "Try it",
+                        "work": [
+                            {
+                                "kind": "markdown",
+                                "story": "delivery/demo/journey/STORY.md",
+                                "checkpoint": 2,
+                            }
+                        ],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    writable = ProjectStore(project_store.database_path)
+    sync_markdown_to_knowledge_graph(writable, project)
+
+    server, _, _ = running_board
+    status, headers, feature_html = get(server, "/?view=feature&milestone=demo")
+    assert status == 200
+    assert "default-src 'none'" in headers["content-security-policy"]
+    assert "<script" not in feature_html.lower()
+    assert "1 of 2 steps done" in feature_html
+    assert "ody-progress" in feature_html
+    assert "journey-number accepted" in feature_html
+    assert "journey-number active" in feature_html
+
+    status, _, graph_html = get(server, "/?view=graph&milestone=demo")
+    assert status == 200
+    assert "<script" not in graph_html.lower()
+    assert graph_html.count("<h2>Story graph</h2>") == 1
+    assert '<svg class="svg-graph"' in graph_html
+    assert "Base &lt;step&gt;" in graph_html
+    assert "view=checkpoint&amp;checkpoint=delivery%2Fdemo%2Fjourney%2F01-base.md" in graph_html
+    assert "Knowledge graph (SQLite · rev" in graph_html
+
+
+def test_board_handles_real_world_verbose_statuses_and_dep_chips(tmp_path):
+    assert board.delivery_phase(
+        "Owner result accepted by the owner on 2026-12-19 at `070e557`."
+    ) == ("accepted", "Accepted")
+    assert board.delivery_phase(
+        "Story signed off by the owner on 2026-12-16 after walkthrough."
+    ) == ("accepted", "Accepted")
+    assert board.delivery_phase(
+        "Checkpoint 01 accepted by the owner on 2026-12-15 at `fa7af07`."
+    ) == ("accepted", "Accepted")
+    assert board.delivery_phase(
+        "Built and independently verified at `070e557`."
+    ) == ("review", "Awaiting review")
+
+    folder = tmp_path / "delivery" / "frontend" / "proto"
+    folder.mkdir(parents=True)
+    long_status = (
+        "Checkpoint 01 accepted by the owner on 2026-12-15 at `fa7af07` and merged via "
+        "[PR #48](https://github.com/example/repo/pull/48). "
+        "Click [bad](javascript:alert(1)) — extra audit notes. " * 2
+    )
+    (folder / "STORY.md").write_text(
+        f"# Retire prototypes\n\n**Status** — {long_status}\n", encoding="utf-8"
+    )
+    (folder / "01-move.md").write_text(
+        "# Move directory\n\n**Status** — Accepted by the owner\n"
+        "**Builds on** — Independent.\n",
+        encoding="utf-8",
+    )
+    (folder / "02-delete.md").write_text(
+        "# Delete prototypes\n\n**Status** — Accepted by the owner\n"
+        "**Builds on** — [Checkpoint 01](01-move.md) supplies the moved directory.\n",
+        encoding="utf-8",
+    )
+
+    graph_html = board.markdown_delivery_view(tmp_path, graph=True)
+    assert "<details class='status-notes'><summary>Status notes</summary>" in graph_html
+    assert "<code>fa7af07</code>" in graph_html
+    assert 'href="https://github.com/example/repo/pull/48"' in graph_html
+    assert 'href="javascript:' not in graph_html
+    assert "Independent." not in graph_html
+    assert "class='dep-chip'" in graph_html
+    assert "Checkpoint 01</a>" in graph_html
+
+
+def test_board_compact_tabs_toggle_and_copyable_build_box(running_board, project_store):
+    project = Path(project_store.get_summary().repository_root).resolve()
+    folder = project / "delivery" / "demo" / "ux"
+    folder.mkdir(parents=True)
+    (folder / "STORY.md").write_text("# UX Story\n\n**Status** — Planned\n", encoding="utf-8")
+    (folder / "01-step.md").write_text(
+        "# Build UX\n\n**Status** — Planned\n**Builds on** — Independent\n", encoding="utf-8"
+    )
+    server, _, _ = running_board
+
+    status, headers, compact_html = get(server, "/?view=pipeline")
+    assert status == 200
+    assert "default-src 'none'" in headers["content-security-policy"]
+    assert "<script" not in compact_html.lower()
+    assert "Show all tabs" in compact_html
+    assert ">Delivery files<" not in compact_html
+    assert ">Stories<" not in compact_html
+    assert "/ody/build delivery/demo/ux/01-step.md" in compact_html
+    assert "class='cmd-select'" in compact_html
+
+    status, _, expanded_html = get(server, "/?view=pipeline&all_tabs=1")
+    assert status == 200
+    assert "Compact tabs" in expanded_html
+    assert ">Delivery files<" in expanded_html
+    assert ">Stories<" in expanded_html
+
+
+def test_board_shows_live_runner_status_and_ignores_stale_or_symlink(running_board, project_store):
+    project = Path(project_store.get_summary().repository_root).resolve()
+    folder = project / "delivery" / "demo" / "live"
+    folder.mkdir(parents=True)
+    (folder / "STORY.md").write_text("# Live Story\n\n**Status** — Active\n", encoding="utf-8")
+    (folder / "01-run.md").write_text(
+        "# Run checks\n\n**Status** — In progress\n", encoding="utf-8"
+    )
+    status_file = project / ".ody" / "runner" / "status.json"
+    status_file.parent.mkdir(parents=True)
+    status_file.write_text(
+        json.dumps(
+            {
+                "status": "running",
+                "checkpoint_path": "delivery/demo/live/01-run.md",
+                "current_check": "pytest",
+                "completed_checks": 0,
+                "total_checks": 2,
+                "updated_at": time.time(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    server, _, _ = running_board
+    _, _, html = get(server, "/?view=pipeline")
+    assert "Running checks… (1/2: pytest)" in html
+
+    _, _, cp_html = get(server, "/?view=checkpoint&checkpoint=delivery/demo/live/01-run.md")
+    assert "Running checks… (1/2: pytest)" in cp_html
+
+    # Stale runner status is ignored.
+    status_file.write_text(
+        json.dumps(
+            {
+                "status": "running",
+                "checkpoint_path": "delivery/demo/live/01-run.md",
+                "current_check": "stale-check",
+                "completed_checks": 0,
+                "total_checks": 1,
+                "updated_at": time.time() - 7200,
+            }
+        ),
+        encoding="utf-8",
+    )
+    _, _, stale_html = get(server, "/?view=pipeline")
+    assert "stale-check" not in stale_html
+
+
+def test_board_foldable_milestones_svg_zoom_and_node_subtitles(running_board, project_store):
+    project = Path(project_store.get_summary().repository_root).resolve()
+    folder = project / "delivery" / "demo" / "zoom"
+    folder.mkdir(parents=True)
+    (folder / "STORY.md").write_text("# Zoom Story\n\n**Status** — Active\n", encoding="utf-8")
+    (folder / "01-sub.md").write_text(
+        "# Node test\n\n**Status** — Accepted by the owner\n\n"
+        "## Result\n\n"
+        "- **Built** — Visible SVG subtitle\n",
+        encoding="utf-8",
+    )
+    server, _, _ = running_board
+    _, _, normal_html = get(server, "/?view=graph")
+    _, _, compact_html = get(server, "/?view=graph&zoom=compact")
+    _, _, wide_html = get(server, "/?view=graph&zoom=wide")
+
+    assert "<details class='delivery-milestone' open>" in normal_html
+    assert "Built: Visible SVG subtitle" in normal_html
+    assert "Compact 75%" in normal_html
+    assert "Wide 125%" in normal_html
+
+    import re
+
+    w_normal = int(re.search(r'<svg class="svg-graph"[^>]*width="(\d+)"', normal_html).group(1))
+    w_compact = int(re.search(r'<svg class="svg-graph"[^>]*width="(\d+)"', compact_html).group(1))
+    w_wide = int(re.search(r'<svg class="svg-graph"[^>]*width="(\d+)"', wide_html).group(1))
+    assert w_compact < w_normal < w_wide
+
+
+def test_board_action_surfaces_knowledge_graph_sync_error(project_store, monkeypatch):
+    from urllib.parse import unquote_plus, urlencode
+
+    from ody_mcp import board_actions
+
+    project = Path(project_store.get_summary().repository_root).resolve()
+    folder = project / "delivery" / "demo" / "syncerr"
+    folder.mkdir(parents=True)
+    (folder / "STORY.md").write_text("# Sync Story\n\n**Status** — Draft\n", encoding="utf-8")
+    (folder / "01-plan.md").write_text("# Plan\n\n**Status** — Draft\n", encoding="utf-8")
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("sqlite busy")
+
+    monkeypatch.setattr(board_actions, "sync_markdown_to_knowledge_graph", boom)
+    token = "tok-123"
+    body = urlencode(
+        {
+            "csrf_token": token,
+            "checkpoint": "delivery/demo/syncerr/01-plan.md",
+            "action": "approve",
+            "actor": "Owner",
+        }
+    ).encode("utf-8")
+    code, _, headers = board_actions.handle_action_post(
+        project,
+        action_token=token,
+        host="127.0.0.1:8344",
+        origin="http://127.0.0.1:8344",
+        authority="127.0.0.1:8344",
+        cookie_header=f"ody_session={token}",
+        raw_body=body,
+        state_path=project_store.database_path,
+    )
+    assert code == 303
+    assert "Warning: Knowledge Graph sync failed" in unquote_plus(headers["Location"])

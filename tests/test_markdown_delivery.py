@@ -66,7 +66,7 @@ def test_delivery_map_includes_outlines_and_uses_saved_checkpoint_status(tmp_pat
         assert "In progress" in document
         assert "Outline" in document
     assert "Needs attention" in pipeline
-    assert "Delivery map" in graph
+    assert "Story graph" in graph
 
 
 def test_kanban_groups_checkpoint_cards_and_filters_by_story(tmp_path):
