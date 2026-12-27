@@ -5,7 +5,7 @@ boundary, not a security sandbox: it does not stop the same OS account from
 opening the database or editing files directly.
 """
 
-PROFILE_NAMES = ("reader", "drafter", "implementer", "reviewer", "full")
+PROFILE_NAMES = ("reader", "drafter", "implementer", "reviewer", "workflow", "full")
 
 
 class ProfileError(Exception):
@@ -31,6 +31,7 @@ READER_TOOLS = frozenset(
         "get_project_summary",
         "get_engineering_handoff",
         "get_markdown_delivery",
+        "get_story_build_readiness",
         "get_record",
         "list_records",
         "search_records",
@@ -80,6 +81,7 @@ IMPLEMENTER_TOOL_ADDITIONS = frozenset(
         "record_implementation_checkpoint_update",
         "attach_implementation_candidate",
         "complete_implementation_checkpoint",
+        "verify_checkpoint",
     }
 )
 
@@ -88,8 +90,61 @@ REVIEWER_TOOL_ADDITIONS = frozenset(
         "record_implementation_review",
         "record_review_finding",
         "update_review_finding",
+        "record_checkpoint_review",
     }
 )
+
+WORKFLOW_TOOLS = frozenset(
+    {
+        "get_project_summary",
+        "get_engineering_handoff",
+        "get_markdown_delivery",
+        "get_story_build_readiness",
+        "get_delivery_story",
+        "get_implementation_contract",
+        "get_implementation_checkpoint",
+        "search_records",
+        "analyze_impact",
+        "check_implementation_scope",
+        "save_delivery_story",
+        "start_implementation_checkpoint",
+        "complete_implementation_checkpoint",
+        "verify_checkpoint",
+        "record_checkpoint_review",
+        "get_acceptance_readiness",
+    }
+)
+
+
+def tool_annotations(tool_name: str) -> dict[str, bool]:
+    """Return MCP ToolAnnotations flags derived from the canonical profile manifest."""
+    if tool_name in READER_TOOLS or tool_name == "validate_proposal":
+        return {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        }
+    if tool_name == "verify_checkpoint":
+        return {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        }
+    if tool_name == "withdraw_proposal":
+        return {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        }
+    return {
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    }
 
 
 def _build_manifest() -> dict[str, tuple[str, ...]]:
@@ -98,6 +153,7 @@ def _build_manifest() -> dict[str, tuple[str, ...]]:
         "drafter": set(READER_TOOLS) | DRAFTER_TOOL_ADDITIONS,
         "implementer": set(READER_TOOLS) | IMPLEMENTER_TOOL_ADDITIONS,
         "reviewer": set(READER_TOOLS) | REVIEWER_TOOL_ADDITIONS,
+        "workflow": set(WORKFLOW_TOOLS),
         "full": (
             set(READER_TOOLS)
             | DRAFTER_TOOL_ADDITIONS

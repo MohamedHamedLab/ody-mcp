@@ -45,6 +45,7 @@ READ_MCP_TOOLS = [
     "get_record_provenance",
     "get_relationships",
     "get_story",
+    "get_story_build_readiness",
     "get_story_graph",
     "get_traceability_report",
     "list_implementation_checkpoints",

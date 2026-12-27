@@ -168,8 +168,8 @@ def test_skill_directories_and_manifests():
 
 def test_read_tools_match_reader_profile():
     generator = _load_generator()
-    assert len(generator.READ_MCP_TOOLS) == 26
-    assert len(set(generator.READ_MCP_TOOLS)) == 26
+    assert len(generator.READ_MCP_TOOLS) == 27
+    assert len(set(generator.READ_MCP_TOOLS)) == 27
     assert set(generator.READ_MCP_TOOLS) == set(tools_for_profile("reader"))
 
 

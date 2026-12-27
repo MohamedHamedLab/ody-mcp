@@ -76,6 +76,7 @@ from .application.implementation_contract_revocation import (
     preview_contract_revision_revocation,
     revoke_contract_revision,
 )
+from .application.knowledge_sync import sync_markdown_to_knowledge_graph
 from .application.native_delivery import approve_native_story, get_native_story
 from .application.project_status import render_project_status_for
 from .application.proposal_approval import (
@@ -89,9 +90,11 @@ from .application.proposal_document import (
     render_proposal_document,
     verify_proposal_brief_matches,
 )
+from .application.story_build_readiness import BuildStep, resolve_feature, story_build_readiness
 from .application.story_graph import get_story_graph
 from .application.traceability_document import render_traceability_document_for
 from .board import DEFAULT_BOARD_PORT, BoardError, run_board, serve_board_in_background
+from .cli_review import register_review_parser, run_review_command
 from .domain.checkpoints import ImplementationPlan
 from .domain.evidence import SourceCommit
 from .domain.implementation import (
@@ -168,6 +171,18 @@ def _build_parser(*, _legacy: bool = False) -> argparse.ArgumentParser:
     status_parser = commands.add_parser("status")
     status_parser.add_argument("--state", type=Path, required=True)
 
+    readiness_parser = commands.add_parser(
+        "story-build-readiness", help="Read readiness for a Markdown story build"
+    )
+    readiness_parser.add_argument("--project", type=Path, default=Path.cwd())
+    readiness_scope = readiness_parser.add_mutually_exclusive_group(required=True)
+    readiness_scope.add_argument("--story")
+    readiness_scope.add_argument("--feature")
+    context_parser = commands.add_parser("feature-context", help="Locate a delivery feature")
+    context_parser.add_argument("--project", type=Path, default=Path.cwd())
+    context_parser.add_argument("--feature", required=True)
+    context_parser.add_argument("--new", action="store_true")
+
     board_parser = commands.add_parser(
         "board",
         help="Open the local, read-only engineering board.",
@@ -188,6 +203,14 @@ def _build_parser(*, _legacy: bool = False) -> argparse.ArgumentParser:
     board_parser.add_argument(
         "--no-open", action="store_true", help="Print the link without opening your browser."
     )
+    register_review_parser(commands)
+
+    sync_parser = commands.add_parser(
+        "sync",
+        help="Sync Markdown delivery records into the SQLite Knowledge Graph.",
+    )
+    sync_parser.add_argument("--state", type=Path, required=True)
+    sync_parser.add_argument("--project", type=Path, help="Project repository root.")
 
     handoff_parser = commands.add_parser(
         "handoff",
@@ -2030,12 +2053,40 @@ def main(argv: Sequence[str] | None = None, *, _legacy: bool = False) -> None:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "feature-context":
+            try:
+                folder = resolve_feature(
+                    args.project.resolve(), args.feature, must_exist=not args.new
+                )
+            except ValueError as error:
+                parser.error(str(error))
+            print(folder)
+            return
+
+        if args.command == "story-build-readiness":
+            try:
+                steps = story_build_readiness(args.project, args.story, feature=args.feature)
+            except ValueError as error:
+                parser.error(str(error))
+            print(TypeAdapter(list[BuildStep]).dump_json(steps, indent=2).decode())
+            return
+
         if args.command == "board":
             run_board(
                 project=args.project,
                 state=args.state,
                 port=args.port,
                 open_browser=not args.no_open,
+            )
+            return
+
+        if args.command == "review":
+            run_review_command(
+                parser,
+                args,
+                require_tty=_require_interactive_terminal,
+                resolve_actor=_resolve_approver,
+                confirm=_confirm,
             )
             return
 
@@ -2055,6 +2106,11 @@ def main(argv: Sequence[str] | None = None, *, _legacy: bool = False) -> None:
 
         elif args.command == "status":
             print(store.get_summary().model_dump_json(indent=2))
+
+        elif args.command == "sync":
+            print(
+                sync_markdown_to_knowledge_graph(store, args.project).model_dump_json(indent=2)
+            )
 
         elif args.command == "migrate":
             version = store.migrate_schema()

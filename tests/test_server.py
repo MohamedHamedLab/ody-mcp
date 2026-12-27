@@ -199,3 +199,37 @@ async def test_populated_graph_through_mcp(store):
         assert context["requirements"][0]["kind"] == "requirement"
         assert len(context["relationships"]) == 1
         assert context["graph_revision"] == 3
+
+
+@pytest.mark.anyio
+async def test_mcp_resources_and_prompts_work_in_reader_and_workflow_profiles(store):
+    import json
+
+    read_only = ProjectStore(store.database_path, read_only=True)
+    for prof, target_store in (("reader", read_only), ("workflow", store)):
+        async with Client(build_server(target_store, profile=prof)) as client:
+            res_list = await client.list_resources()
+            uris = {str(r.uri) for r in res_list.resources}
+            assert {
+                "ody://project/summary",
+                "ody://engineering/handoff",
+                "ody://delivery/overview",
+            }.issubset(uris)
+
+            summary_res = await client.read_resource("ody://project/summary")
+            summary_data = json.loads(summary_res.contents[0].text)
+            assert summary_data["project"] == "ODyseAI"
+            assert summary_data["profile"] == prof
+
+            handoff_res = await client.read_resource("ody://engineering/handoff")
+            assert json.loads(handoff_res.contents[0].text)["project"]["name"] == "ODyseAI"
+
+            delivery_res = await client.read_resource("ody://delivery/overview")
+            assert "stories" in json.loads(delivery_res.contents[0].text)
+
+            prompts = await client.list_prompts()
+            prompt_names = {p.name for p in prompts.prompts}
+            assert {"ody_resume", "ody_plan", "ody_build", "ody_review"}.issubset(prompt_names)
+
+            got = await client.get_prompt("ody_plan", {"feature": "billing"})
+            assert "billing" in got.messages[0].content.text

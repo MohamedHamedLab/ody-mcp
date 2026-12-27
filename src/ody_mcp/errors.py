@@ -43,6 +43,8 @@ class PublicFailure(BaseModel):
     code: ErrorCode
     message: str
     retryable: bool
+    hint: str | None = None
 
     def render(self) -> str:
-        return f"{self.code.value}: {self.message}"
+        base = f"{self.code.value}: {self.message}"
+        return f"{base} Hint: {self.hint}" if self.hint else base

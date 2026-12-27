@@ -27,6 +27,7 @@ tools:
   - mcp__ody__get_record_provenance
   - mcp__ody__get_relationships
   - mcp__ody__get_story
+  - mcp__ody__get_story_build_readiness
   - mcp__ody__get_story_graph
   - mcp__ody__get_traceability_report
   - mcp__ody__list_implementation_checkpoints

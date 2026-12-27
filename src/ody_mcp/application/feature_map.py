@@ -39,7 +39,7 @@ class JourneyStep(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9-]+$", max_length=80)
     action: str = Field(min_length=1, max_length=240)
     expected: str = Field(min_length=1, max_length=500)
-    proof: str = Field(min_length=1, max_length=500)
+    proof: str = Field(min_length=1, max_length=4_000)
     work: list[WorkLink] = Field(default_factory=list, max_length=20)
     engineering: EngineeringLayers = Field(default_factory=EngineeringLayers)
     later: str = Field(default="", max_length=500)
@@ -64,6 +64,9 @@ class LinkedWork(BaseModel):
     checkpoint_path: str | None = None
     builds_on: str = ""
     story_id: UUID | None = None
+    built_summary: str = ""
+    how_summary: str = ""
+    verified_commit: str = ""
 
 
 class ResolvedStep(JourneyStep):
@@ -99,6 +102,9 @@ def _markdown_work(entry: MarkdownStory, number: int | None) -> LinkedWork:
                 story_path=story_path,
                 checkpoint_path=item.path,
                 builds_on=item.builds_on,
+                built_summary=item.built_summary,
+                how_summary=item.how_summary,
+                verified_commit=item.verified_commit,
             )
     for outline in entry.outlines:
         if outline.number == number:
@@ -163,7 +169,12 @@ def read_delivery_with_feature_maps(
             if len(document) > 64_000:
                 raise ValueError("Feature map exceeds 64 KB.")
             plan = FeaturePlan.model_validate_json(document)
-        except (OSError, ValidationError, ValueError):
+        except ValidationError as error:
+            field = ".".join(str(part) for part in error.errors()[0]["loc"])
+            message = error.errors()[0]["msg"]
+            errors.append(f"{name}/FEATURE-MAP.json · {field or 'document'} · {message}")
+            continue
+        except (OSError, ValueError):
             errors.append(f"{name}/FEATURE-MAP.json is unreadable or invalid.")
             continue
         maps.append(
