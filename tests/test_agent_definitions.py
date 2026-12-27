@@ -12,7 +12,7 @@ import asyncio
 import re
 from pathlib import Path
 
-from ody_mcp.profiles import PROFILE_NAMES
+from ody_mcp.profiles import PROFILE_NAMES, tools_for_profile
 from ody_mcp.server import build_server
 
 AGENTS_DIR = Path(__file__).resolve().parent.parent / ".opencode" / "agents"
@@ -28,7 +28,7 @@ ODY_TOOL = re.compile(r"\body_([a-z][a-z0-9_]*)\b")
 BACKTICKED = re.compile(r"`([^`]+)`")
 TOOL_NAME = re.compile(
     r"^(get|list|search|analyze|draft|revise|validate|withdraw|record|register"
-    r"|start|complete|attach|check|compare|update)_[a-z0-9_]+$"
+    r"|start|complete|attach|check|compare|update|verify)_[a-z0-9_]+$"
 )
 PROFILE_HEADING = re.compile(r"^## Operating profile\s*$", re.MULTILINE)
 NEXT_HEADING = re.compile(r"^## ", re.MULTILINE)
@@ -102,6 +102,19 @@ def test_agent_tool_mentions_are_registered(project_store):
             if name not in registered:
                 unknown.append(f"{path.name}: {name}")
     assert unknown == [], "Agents reference tools that are not registered: " + ", ".join(unknown)
+
+
+def test_agent_tool_mentions_exist_in_workflow_profile():
+    workflow = tools_for_profile("workflow")
+    missing: list[str] = []
+    for path in _agent_files():
+        text = path.read_text(encoding="utf-8")
+        for name in sorted(_mentions(text)):
+            if name not in workflow:
+                missing.append(f"{path.name}: {name}")
+    assert missing == [], "Agents reference tools missing from workflow profile: " + ", ".join(
+        missing
+    )
 
 
 def test_each_agent_declares_one_operating_profile():

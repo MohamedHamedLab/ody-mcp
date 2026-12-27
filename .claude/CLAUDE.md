@@ -3,11 +3,11 @@
 
 @../AGENTS.md
 
-Use the `product-orchestrator` agent for Ody delivery work. It can delegate to
-the product analyst, research specialist, independent reviewer and engineering
-lead. The engineering lead can delegate to the software architect,
-implementation engineer and quality engineer.
+Use the `lead` agent for Ody delivery work. It routes work through Quick,
+Standard, or Strict risk lanes, drafts directly in `delivery/`, and delegates
+to `builder` (implementation + trusted `verify_checkpoint`) and `reviewer`
+(fresh-context review + `record_checkpoint_review`).
 
-The owner runs story approval, checkpoint approval, implementation
-authorization/revocation and candidate acceptance in an interactive terminal.
-Agents must not run those commands.
+The owner runs interactive review, story approval, checkpoint approval,
+implementation authorization/revocation, and candidate acceptance. Agents must
+not run those commands.

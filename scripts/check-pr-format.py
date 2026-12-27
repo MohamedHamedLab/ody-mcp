@@ -16,7 +16,7 @@ HEADING = re.compile(r"^## (\S.*?)\s*$", re.M)
 FENCED_BLOCK = re.compile(r"^```[^\n]*\n.*?^```\s*$", re.M | re.S)
 
 
-def check_format(markdown: str) -> list[str]:
+def check_format(markdown: str, *, title: str | None = None) -> list[str]:
     markdown = re.sub(r"<!--.*?-->", "", markdown, flags=re.S)
     markdown = FENCED_BLOCK.sub("", markdown)
     headings = list(HEADING.finditer(markdown))
@@ -49,18 +49,34 @@ def check_format(markdown: str) -> list[str]:
 
     if not BULLET.search(sections[SECTIONS[2]]):
         issues.append("List the observed or pending verification as bullets.")
+    if title is not None:
+        words = re.findall(r"\S+", title)
+        if not 3 <= len(words) <= 12 or len(title) > 75:
+            issues.append("Use a title of 3–12 words and at most 75 characters.")
+        if re.match(r"^(sam |story |checkpoint |c\d+[: ])", title, re.I):
+            issues.append("Lead the title with the behavior, not the delivery label.")
+        prose = re.sub(r"\]\([^)]+\)", "]", markdown)
+        if len(prose.split()) > 175:
+            issues.append("Keep the PR body to 175 words. Link detailed evidence.")
+        if not 1 <= len(steps) - 1 <= 3:
+            issues.append("Use one to three solution steps.")
+        if any(len(BULLET.findall(step)) > 2 for step in steps[1:]):
+            issues.append("Use at most two short bullets per solution step.")
+        if not sections[SECTIONS[2]].startswith("1. "):
+            issues.append("Start verification with numbered steps the reviewer can try.")
     return issues
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("body", type=Path)
+    parser.add_argument("--title", help="Check the exact title and body before publication.")
     args = parser.parse_args()
     try:
         text = args.body.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as error:
         parser.exit(1, f"{error}\n")
-    if issues := check_format(text):
+    if issues := check_format(text, title=args.title):
         for issue in issues:
             print(f"- {issue}")
         return 1

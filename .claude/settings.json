@@ -15,7 +15,10 @@
       "Bash(python -m ody_mcp revoke-implementation:*)",
       "Bash(ody-mcp accept-implementation:*)",
       "Bash(uv run ody-mcp accept-implementation:*)",
-      "Bash(python -m ody_mcp accept-implementation:*)"
+      "Bash(python -m ody_mcp accept-implementation:*)",
+      "Bash(ody-mcp review:*)",
+      "Bash(uv run ody-mcp review:*)",
+      "Bash(python -m ody_mcp review:*)"
     ]
   }
 }

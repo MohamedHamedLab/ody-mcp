@@ -1,6 +1,6 @@
 ---
 description: "<story or checkpoint> — Prepare the next checkpoint plan"
-agent: product-orchestrator
+agent: lead
 ---
 
 Run this only after the owner approves the story.

@@ -5,30 +5,21 @@ Ody-governed engineering work.
 
 ## Agents
 
-| Agent | Mode | Responsibility |
-| --- | --- | --- |
-| `product-orchestrator` | primary | Owner-facing coordination, adaptive delegation, synthesis |
-| `product-analyst` | subagent | Product discovery, requirements, outcomes, ambiguity |
-| `research-specialist` | subagent | Focused investigation, source assessment, evidence |
-| `independent-reviewer` | subagent | Independent challenge of interpretations and proposed work |
-| `engineering-lead` | subagent | Native story and checkpoint planning, impact analysis, delivery |
-| `software-architect` | subagent | Technical design, alternatives, trade-offs |
-| `implementation-engineer` | subagent | Authorized implementation and test-driven development |
-| `quality-engineer` | subagent | Independent verification and evidence assessment |
+| Agent | Mode | Profile | Responsibility |
+| --- | --- | --- | --- |
+| `lead` | primary | `workflow` | Risk-lane routing, direct drafting under `delivery/`, owner synthesis, delegation |
+| `builder` | subagent | `implementer` | Scoped TDD implementation in worktrees, trusted `verify_checkpoint` runs |
+| `reviewer` | subagent | `reviewer` | Fresh-context diff, scope, and evidence review (`record_checkpoint_review`) |
 
 Use OpenCode V2. Synchronize the agent definitions, skills and
 [`opencode.jsonc`](opencode.jsonc) together into the consuming project's
 `.opencode/` directory. The configuration supplies the shared permission
-baseline and makes `product-orchestrator` the primary agent. Merge it into
-an existing `.opencode/opencode.json(c)` and review any rules or agents the
-consumer adds.
+baseline, re-enables `explore` for quick read-only questions, and makes `lead`
+the primary agent. Merge it into an existing `.opencode/opencode.json(c)` and
+review any rules or agents the consumer adds.
 
-The orchestrator can delegate to the Product Analyst, Research Specialist,
-Independent Reviewer and Engineering Lead. The Engineering Lead can delegate
-to the Software Architect, Implementation Engineer and Quality Engineer.
-OpenCode's `experimental.subagent_depth` setting allows these two levels.
-The other agents work within their assigned scope and return findings to
-their caller.
+`lead` can delegate directly to `builder` and `reviewer` (`subagent_depth: 1`).
+The other agents work within their assigned scope and return findings to `lead`.
 
 ## Skills
 
@@ -71,7 +62,7 @@ Add the server to the consuming project's OpenCode configuration:
           "ody-mcp", "serve",
           "--project", "/path/to/project",
           "--state", "/path/to/engineering.sqlite3",
-          "--profile", "full"
+          "--profile", "workflow"
         ]
       }
     }
@@ -89,22 +80,17 @@ The shared permission baseline also denies OpenCode's generic Code Mode
 
 | Role | Ody access | File editing and shell |
 | --- | --- | --- |
-| Orchestrator, Analyst, Researcher, Reviewer, Architect | Knowledge reads and delivery reads | Denied |
-| Engineering Lead | Reads, native story drafting, checkpoint planning | Edits limited to delivery Markdown. Shell limited to `git status`, `git diff --stat` and the checkpoint format check. |
-| Implementation Engineer | Knowledge reads, checkpoint and evidence tools | Per-operation confirmation within authorized implementation scope |
-| Quality Engineer | Knowledge reads, evidence and review tools | Per-operation confirmation for edits in test paths and for verification commands |
+| `lead` | `workflow` profile (12 tools) | Edits limited to `delivery/**`. Shell limited to `git status`, `git diff --stat`, and format checks. Web read allowed. |
+| `builder` | `implementer` profile + `verify_checkpoint` | Scoped edits (workflow controls denied by policy). Read-only git allowed; other shell asks. |
+| `reviewer` | `reviewer` profile + `verify_checkpoint`, `record_checkpoint_review` | Denied (read-only code and diff review). Web read allowed. |
 
-The owner reviews and approves an exact native story revision and each
-checkpoint plan interactively:
+The owner reviews and approves plans and accepts results interactively:
 
 ```bash
+uv run ody-mcp review --batch
+uv run ody-mcp board --enable-actions
 uv run ody-mcp approve-story --state "$ody_state" --story "$ody_story_id" --revision "$ody_revision"
 uv run ody-mcp approve-checkpoint --state "$ody_state" --checkpoint "$ody_checkpoint_id"
-```
-
-After implementation and review, the owner accepts the exact candidate:
-
-```bash
 uv run ody-mcp accept-implementation --state "$ody_state" --candidate "$ody_candidate_id" --checkpoint "$ody_checkpoint_id"
 ```
 

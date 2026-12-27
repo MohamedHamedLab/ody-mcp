@@ -1,6 +1,6 @@
 ---
 description: "<run-or-commit> — Explain the actual CI result"
-agent: product-orchestrator
+agent: lead
 ---
 
 Investigate this CI result.
