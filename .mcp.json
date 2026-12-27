@@ -9,7 +9,7 @@
         "--state",
         ".ody/state/engineering.sqlite3",
         "--profile",
-        "full"
+        "workflow"
       ]
     }
   }

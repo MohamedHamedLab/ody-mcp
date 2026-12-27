@@ -1,6 +1,6 @@
 ---
 description: "<change> — Assess a change to accepted work and route it"
-agent: product-orchestrator
+agent: lead
 ---
 
 Use story-delivery. Read the current requirement, accepted stories, evidence

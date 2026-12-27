@@ -116,8 +116,8 @@ def test_render_is_deterministic():
 def test_agent_counts_and_stems():
     claude = sorted((ROOT / ".claude" / "agents").glob("*.md"))
     codex = sorted((ROOT / ".codex" / "agents").glob("*.toml"))
-    assert len(claude) == 8
-    assert len(codex) == 8
+    assert len(claude) == 3
+    assert len(codex) == 3
     assert {path.stem for path in claude} == _agent_stems()
     assert {path.stem for path in codex} == _agent_stems()
 
@@ -191,7 +191,7 @@ def test_settings_deny_every_decision_command():
         expected.append(f"Bash(uv run ody-mcp {command}:*)")
         expected.append(f"Bash(python -m ody_mcp {command}:*)")
     assert deny == expected
-    assert len(deny) == 15
+    assert len(deny) == 18
 
 
 def test_opencode_policy_denies_every_decision_command_both_forms():
@@ -680,7 +680,7 @@ def test_mcp_server_arguments_exact():
         "--state",
         ".ody/state/engineering.sqlite3",
         "--profile",
-        "full",
+        "workflow",
     ]
     mcp = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
     ody = mcp["mcpServers"]["ody"]

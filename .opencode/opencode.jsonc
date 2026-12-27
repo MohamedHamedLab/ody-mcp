@@ -1,20 +1,20 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "default_agent": "product-orchestrator",
+  "default_agent": "lead",
   "experimental": {
-    "subagent_depth": 2
+    "subagent_depth": 1
   },
   "agents": {
-  "build": {
-    "disabled": false,
-    "permissions": [
-      { "action": "edit",  "resource": "*", "effect": "allow" },
-      { "action": "shell", "resource": "*", "effect": "allow" }
-    ]
-  },
+    "build": {
+      "disabled": false,
+      "permissions": [
+        { "action": "edit",  "resource": "*", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "allow" }
+      ]
+    },
     "plan": { "disabled": true },
     "general": { "disabled": true },
-    "explore": { "disabled": true }
+    "explore": { "disabled": false }
   },
   "permissions": [
     // Shared baseline. Agents add only the capabilities their role needs.
@@ -25,7 +25,7 @@
     { "action": "read", "resource": "*.env.example", "effect": "allow" },
     { "action": "glob", "resource": "*", "effect": "allow" },
     { "action": "grep", "resource": "*", "effect": "allow" },
-    // These tools read engineering knowledge or simulate validation.
+    // Read-only engineering knowledge, readiness, and delivery tools.
     { "action": "ody_get_project_summary", "resource": "*", "effect": "allow" },
     { "action": "ody_get_record", "resource": "*", "effect": "allow" },
     { "action": "ody_list_records", "resource": "*", "effect": "allow" },
@@ -55,7 +55,7 @@
     { "action": "ody_list_implementation_checkpoints", "resource": "*", "effect": "allow" }
   ],
   "policies": [
-    // Block recognizable approval commands and direct edits to workflow controls.
+    // Block recognizable owner decision commands and direct edits to workflow controls.
     { "action": "tool.use", "resource": "shell:*ody-mcp approve *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:*ody-mcp approve-story *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:*ody-mcp approve-checkpoint *", "effect": "deny" },
@@ -68,6 +68,8 @@
     { "action": "tool.use", "resource": "shell:* -m ody_mcp authorize-implementation *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:*ody-mcp revoke-implementation *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:* -m ody_mcp revoke-implementation *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:*ody-mcp review *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* -m ody_mcp review *", "effect": "deny" },
     { "action": "tool.use", "resource": "edit:*.opencode/*", "effect": "deny" },
     { "action": "tool.use", "resource": "edit:opencode.json*", "effect": "deny" },
     { "action": "tool.use", "resource": "edit:*/opencode.json*", "effect": "deny" },

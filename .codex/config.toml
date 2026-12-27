@@ -4,4 +4,4 @@ enabled = true
 
 [mcp_servers.ody]
 command = "ody-mcp"
-args = ["serve", "--project", ".", "--state", ".ody/state/engineering.sqlite3", "--profile", "full"]
+args = ["serve", "--project", ".", "--state", ".ody/state/engineering.sqlite3", "--profile", "workflow"]

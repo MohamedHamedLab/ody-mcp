@@ -1,6 +1,6 @@
 ---
 description: "<pull request> — Check whether the reviewed story is ready to merge"
-agent: product-orchestrator
+agent: lead
 ---
 
 Check the pull request base, current head, accepted checkpoint commits,

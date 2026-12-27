@@ -1,40 +1,28 @@
-<!-- Write a scannable walkthrough. Use one example, short bullets and numbered actions. Summarize what the checks proved on this commit, and link the full evidence. -->
+<!-- Title: name the behavior in 3–12 words. Body: at most 175 words. -->
 
 ## Problem and outcome
 
-- **Feature** — [Name the capability or workflow being changed.]
-- **Problem today** — [Name the existing action and the specific result it cannot deliver. Include the extra step it requires if that is the problem.]
-- **After this PR** — [Give a concrete starting state, the action or check to run, and the exact result to expect.]
+- **Problem today** — [What happens today for the user.]
+- **Feature** — [What this adds.]
+- **After this PR** — [What the user can now do or see.]
 
 ## How the solution works
 
-<!-- Use the same example as the outcome above. Repeat this block for the
-parts of the solution the reviewer needs to understand. Replace each heading
-and bold lead-in with words that describe the actual step. -->
+### 1. [What happens first]
 
-### 1. [What this step achieves]
+- [Explain the step in plain English. Name a file or function when it explains the rule.]
 
-- **Starts with** — [Name the input, user action, or prior result.]
-- **[What the code does]** — [Explain the actual rule in plain English. Link the important file and function here, with why this step needs them.]
-- **Hands off** — [Say what the next part receives or what a person sees.]
+### 2. [How the result reaches the user]
 
-<!-- Match displayed labels and messages to the code. Explain a refusal when
-it matters. Include a consequential design choice, alternative, and trade-off
-when those help the reviewer. Group wiring and generated files with the
-behavior they support. -->
+- [Say what gets saved or shown. Include the important failure behavior if it affects review.]
 
 ## How to verify it
 
-- **[Behavior or boundary]** — [Name the scenario, exact check and observed result. Mark a manual walkthrough as pending if it has not run.]
-- **Review here** — [Point to the most important rule or boundary in the diff.]
+1. [Open the screen and perform the action.]
+2. [Check what should appear or persist. Mark the walkthrough pending if unrun.]
 
-<!-- Link commands, tests or CI evidence. State failing, blocked, or unrun checks
-that matter, and identify the revision verified. -->
+- **Automated evidence** — [One line on what passed or what blocks review. Link the full evidence.]
 
 ## Handoff and review status
 
-- **Handoff** — [State what later work can use or which responsibility it still owns.]
-- **Review status** — [Name the current decision and any blocker. For stacked work, link the prerequisite and identify the target base.]
-
-<!-- Link the requirement, story, or checkpoint when available. Include
-migration, rollout, or screenshots only when they help the reviewer act. -->
+- [Link the checkpoint or base PR when relevant and say what the reviewer needs to decide.]
