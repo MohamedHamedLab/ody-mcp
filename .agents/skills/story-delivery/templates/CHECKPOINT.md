@@ -9,49 +9,13 @@
 - **Adds** — [The part of the story’s user journey this delivers. Name the action and visible result, or the concrete input and output for backend-only work].
 - **Key behavior** — [What is saved or shown for this example. When one item fails, say what happens to the other items and the original input].
 
-## How you can verify it
-
-- **Proof** — [What to try and what should happen. For owner-run work, add **Run by** — Owner to the metadata and link the setup guide in the story’s `guides/` directory, with the expected evidence].
-- **User-testable now?** — [Yes, read-only, or no. Say what can be tried in the app or where it can be verified instead].
-
-## What this does
-- **Today** — [What happens today in business terms].
-
-## How it behaves
-
-### [Normal case named in plain English]
-
-- **Given** [Concrete starting situation with an example a colleague can follow].
-- **When** [Someone acts or something happens].
-- **Then** [Observable outcome in plain English].
-
-### [Important exception, if applicable]
-
-- **Given** [Starting situation].
-- **When** [Failure or boundary case].
-- **Then** [Expected result or refusal].
-
-## What proves it
-
-- **Business behavior** — [Use the same example. Give the rule, exact check and expected result].
-- **Design and integration** — [Which connection, data boundary or failure case the check exercises].
-- **Owner walkthrough** — [What to try and what to see, when this checkpoint has an app surface].
-- **Before the change** — [Known baseline or expected failure]. Give exact commands beside the relevant checks.
-
 ## Solution design
 
-### What we need to achieve
-- [Use the same example. Explain the result this checkpoint needs to produce and why it matters to the story].
+1. **[First action]** — [Say what triggers the step and what it produces. Name the file and function where that helps explain the step].
+2. **[Next action]** — [Follow the same example through the backend, database, frontend, or cloud as applicable. Say what is read or saved and what the next part receives].
+3. **[Visible or verifiable result]** — [Finish with what the user sees or what the next checkpoint can use].
 
-### What we’ll build and why
-
-1. **[Layer · file]** — [Name the frontend, backend, database or cloud work that changes. Say what this checkpoint adds or reuses and why].
-   - **[Function or component]** — [Explain what it receives, does and passes on in plain English. Name the screen, field or saved fact it serves. Mark new names as proposed].
-
-### How the pieces connect
-1. **On screen** — [Name what the person opens, enters, or selects.]
-2. **In the backend** — [Follow that action to the rule and the actual file and function that apply it.]
-3. **Read or saved** — [Name what is saved and what the screen reads. If the screen shows evidence, say how it gets the original words. Label any later connection.]
+- **Engineering notes** — [Link detailed checks, commands and implementation constraints when they would interrupt the walkthrough].
 
 ## New in this checkpoint — [Concept, if applicable]
 
@@ -59,6 +23,11 @@
 - **Why we need it** — [Connect it to the behavior above. For a substantial new concept, link the design guide in the story’s `guides/` directory].
 - **What it costs** — [Relevant trade-off].
 - **Alternative considered** — [What else could work and why this approach fits].
+
+## How you can verify it
+
+- **Proof** — [Give up to three short actions and expected results. Name the screen or one backend check. Link owner-run setup and detailed commands when needed.]
+- **User-testable now?** — [Say when and where the owner can try it. Name a local fixture if needed. For owner-run work, add **Run by** — Owner to the metadata and link the setup guide and expected evidence].
 
 ## What we do not build
 

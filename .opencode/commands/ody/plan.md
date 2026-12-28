@@ -1,16 +1,14 @@
 ---
-description: "<story or checkpoint> — Save draft plans for review"
-agent: product-orchestrator
+description: "[target] — Plan the next feature or requirement (no file paths needed)"
+agent: lead
 ---
 
-Use story-delivery and follow **Plan a story for one review**.
+Use story-delivery. Read saved state with `get_markdown_delivery` and `get_story_build_readiness`, plus any roadmap/board file under `delivery/` (such as `delivery/PROGRESS.md` or `delivery/**/BOARD.md`).
 
-For a story, have the Engineering Lead prepare the remaining checkpoint drafts
-together in this request. Verify the saved files, then summarize **Where
-you are**, **What you need to decide**, and **Next**. Link the saved plans
-for the user journey, technical design, checks and build order.
-For one checkpoint, prepare its detailed plan. For either scope, verify and
-link any required design or owner-run setup guide from the story. Respect read-only requests and
-the saved workflow's approvals.
+- **No argument or `"next"`?** Automatically pick up the next unplanned item from `delivery/` and locate its requirement docs yourself — never ask the owner to paste file paths.
+- Default to **1 story and minimal checkpoints** under `delivery/<feature>/` — do not split a single feature into multiple stories unless truly multi-day.
+- Update `FEATURE-MAP.json` so every journey step links to its checkpoint work.
+- Ask **only** real product/design decisions that block building; skip ceremony questions.
+- End in short bullets: **Where you are**, **Decide** (if anything is open), and **Next** (simply `/ody/build` — no separate approve step or path copying needed for Standard work).
 
 $ARGUMENTS

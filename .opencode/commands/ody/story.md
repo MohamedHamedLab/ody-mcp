@@ -1,6 +1,6 @@
 ---
 description: "<story or requirement> — Discuss or revise a native story draft"
-agent: product-orchestrator
+agent: lead
 ---
 
 Use story-delivery. Check the relevant requirements, prior evidence and

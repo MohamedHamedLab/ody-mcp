@@ -1,65 +1,19 @@
 ---
-description: "[milestone, story, or checkpoint] — See where you are and what to type next"
-agent: product-orchestrator
+description: "[target] — Short live snapshot of where you stopped and what's next (no arguments needed)"
+agent: lead
 ---
 
-Use story-delivery. For named work such as `sam`, read `delivery/PROGRESS.md`
-if present and follow its link to the current checkpoint. Read that checkpoint's
-status and result before you recommend an action. Use `get_markdown_delivery`
-to locate named Markdown records when needed. For an explicit native story ID
-or a saved native link, read the native record. With no target, inspect the
-active story or progress record.
+Use story-delivery. Read `get_markdown_delivery`, `get_story_build_readiness`, and `get_engineering_handoff` (plus `ody-mcp feature-context` if given `feature <slug>`). Also check any roadmap or board file under `delivery/` (such as `delivery/PROGRESS.md` or `delivery/**/BOARD.md`) when work is tracked there. Prefer recorded checkpoint results over older outlines and respect explicit holds.
 
-Prefer the checkpoint's recorded result over an older story outline when both
-describe the same work. Finish the current pending review or decision before
-recommending later work. A checkpoint on hold stays out of the next action
-until the hold is lifted in the saved record. If the current state cannot be
-established, name the missing fact. Use the feature map when it explains the
-next user outcome.
+Keep this reply **read-only and ~8 short lines max** — no essays, no long paths the user has to copy, and no nagging for separate approve, accept, or progress-update steps on Standard work:
 
-Use these four Markdown headings, in this order. Put a blank line after each
-heading. Keep the checkpoint status, behavior, and evidence in their own
-sections so the owner can scan the reply.
-
-### Where you are
-
-One sentence. Name the current checkpoint, link its saved record, and state
-the current stage in plain English. Report sign-off only if the owner recorded
-it.
-
-### What’s working
-
-Use separate bullets for the main behaviors. Start with what happens when the
-user or backend does something, and say what can be tried now. If work is
-still planned, say so and describe the expected result.
-
-### What we verified
-
-Use short bullets for what the evidence actually proves and what still needs
-checking. Lead with the behavior verified. Say whether verification used a test double, real infrastructure,
-or an end-to-end walkthrough when the distinction matters. Keep routine
-counts, dates, file inventories, line counts, and hashes in the saved record. Include a
-detail here when it affects the current decision or the owner asks for it.
-
-### Next
-
-Give one immediate action and explain what it does. For an Ody action, always
-put the full command with the actual checkpoint path or ID on its own line.
-
-Use the actual delivery state. For an outline, point to `/ody/plan`. For a
-saved plan awaiting approval, point to `/ody/approve` with the exact target,
-or the interactive owner command for native work. For approved work that is
-ready to start, point to `/ody/build`. If an implementation needs review,
-point to `/ody/review`. When a Markdown result has been reviewed, use the
-read-only `/ody/accept <checkpoint>` readiness check if acceptance is pending
-and readiness has not been established. Use the saved Markdown path as the
-command argument so the owner can copy it directly. If the exact Markdown result is ready
-for acceptance, show the explicit owner acceptance command. For a ready native
-result, use its interactive owner command. If a PR already exists, use its
-current status and name the action that actually remains. Follow saved holds and
-prerequisites. Keep this command read-only.
-
-Before replying, check the four headings, remove routine implementation
-counts, and make sure the next Ody command includes the resolved target.
+- **Built** — 1 short phrase per completed checkpoint using its saved `Built` and `How` summary (plus commit SHA when present).
+- **Stopped at** — exact current in-progress checkpoint, pending task, blocker, or open PR (in plain words).
+- **Next** — one simple action the owner can just type:
+  - Small remaining task → `Reply "go" to finish <short task name>`
+  - Unplanned / next roadmap item → `/ody/plan` (or `Say "continue"`)
+  - Planned or ready (Standard) → `/ody/build`
+  - Open PR ready to merge → PR link + next `/ody/build` if independent
+  - `Strict` work awaiting owner gate → exact CLI command (`ody-mcp approve-story`, `ody-mcp approve-checkpoint`, or `ody-mcp accept-implementation`)
 
 $ARGUMENTS

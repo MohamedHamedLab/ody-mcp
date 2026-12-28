@@ -1,16 +1,31 @@
 [project]
 name = "ody-mcp"
 version = "0.1.0"
-description = "Add your description here"
+description = "Behavior-first engineering ledger, trusted check runner, and local delivery board for AI coding agents over MCP."
 readme = "README.md"
+license = "MIT"
 authors = [
     { name = "Mohamed Hamed", email = "mohamed.hamed@outlook.co.nz" }
 ]
 requires-python = ">=3.12"
+keywords = ["mcp", "agentic", "coding-agents", "verification", "engineering-ledger"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+]
 dependencies = [
     "mcp>=2.3.0",
     "pydantic>=2.14.4",
 ]
+
+[project.urls]
+Homepage = "https://github.com/MohamedHamedLab/ody-mcp"
+Repository = "https://github.com/MohamedHamedLab/ody-mcp"
+Issues = "https://github.com/MohamedHamedLab/ody-mcp/issues"
 
 [project.scripts]
 ody-mcp = "ody_mcp:main"

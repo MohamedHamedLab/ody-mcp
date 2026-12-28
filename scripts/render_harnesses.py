@@ -58,90 +58,24 @@ READ_MCP_TOOLS = [
 ]
 
 AGENT_CAPABILITIES: dict[str, dict[str, object]] = {
-    "product-orchestrator": {
-        "edit": False,
-        "shell": False,
-        "web": False,
+    "lead": {
+        "edit": True,
+        "shell": True,
+        "web": True,
         "subagents": [
-            "product-analyst",
-            "research-specialist",
-            "independent-reviewer",
-            "engineering-lead",
+            "builder",
+            "reviewer",
         ],
-        "skills": [
-            "product-discovery",
-            "requirements-analysis",
-            "behavior-specification",
-            "independent-challenge",
-            "evidence-assessment",
-            "impact-analysis",
-            "story-delivery",
-        ],
-        "mcp_extra": [],
-    },
-    "product-analyst": {
-        "edit": False,
-        "shell": False,
-        "web": False,
-        "subagents": [],
         "skills": [
             "product-discovery",
             "requirements-analysis",
             "domain-modelling",
             "behavior-specification",
-            "independent-challenge",
-        ],
-        "mcp_extra": [],
-    },
-    "research-specialist": {
-        "edit": False,
-        "shell": False,
-        "web": True,
-        "subagents": [],
-        "skills": [
+            "architecture-evaluation",
+            "architecture-explanation",
             "research-methodology",
             "evidence-assessment",
-            "requirements-analysis",
-            "architecture-explanation",
-        ],
-        "mcp_extra": [],
-    },
-    "independent-reviewer": {
-        "edit": False,
-        "shell": False,
-        "web": True,
-        "subagents": [],
-        "skills": [
-            "independent-challenge",
-            "evidence-assessment",
-            "requirements-analysis",
-            "behavior-specification",
-            "architecture-evaluation",
-        ],
-        "mcp_extra": [
-            "record_implementation_review",
-            "record_review_finding",
-            "update_review_finding",
-        ],
-    },
-    "engineering-lead": {
-        "edit": True,
-        "shell": True,
-        "web": False,
-        "subagents": [
-            "software-architect",
-            "implementation-engineer",
-            "quality-engineer",
-        ],
-        "skills": [
-            "product-discovery",
-            "requirements-analysis",
-            "behavior-specification",
-            "architecture-evaluation",
-            "architecture-explanation",
             "impact-analysis",
-            "evidence-assessment",
-            "verification",
             "story-delivery",
         ],
         "mcp_extra": [
@@ -149,55 +83,40 @@ AGENT_CAPABILITIES: dict[str, dict[str, object]] = {
             "start_implementation_checkpoint",
         ],
     },
-    "software-architect": {
-        "edit": False,
-        "shell": False,
-        "web": False,
-        "subagents": [],
-        "skills": [
-            "architecture-explanation",
-            "architecture-evaluation",
-            "requirements-analysis",
-            "behavior-specification",
-            "impact-analysis",
-            "domain-modelling",
-        ],
-        "mcp_extra": [],
-    },
-    "implementation-engineer": {
+    "builder": {
         "edit": True,
         "shell": True,
         "web": False,
         "subagents": [],
         "skills": [
             "implementation-engineering",
-            "requirements-analysis",
             "behavior-specification",
             "verification",
             "story-delivery",
         ],
         "mcp_extra": [
             "start_implementation_checkpoint",
-            "record_implementation_checkpoint_update",
-            "register_implementation_candidate",
-            "attach_implementation_candidate",
-            "record_implementation_evidence",
+            "complete_implementation_checkpoint",
+            "verify_checkpoint",
         ],
     },
-    "quality-engineer": {
-        "edit": True,
-        "shell": True,
-        "web": False,
+    "reviewer": {
+        "edit": False,
+        "shell": False,
+        "web": True,
         "subagents": [],
         "skills": [
+            "code-review",
             "verification",
-            "behavior-specification",
+            "independent-challenge",
             "evidence-assessment",
-            "requirements-analysis",
-            "implementation-engineering",
-            "story-delivery",
+            "behavior-specification",
+            "architecture-evaluation",
         ],
-        "mcp_extra": [],
+        "mcp_extra": [
+            "verify_checkpoint",
+            "record_checkpoint_review",
+        ],
     },
 }
 
@@ -207,20 +126,21 @@ DECISION_COMMANDS = [
     "authorize-implementation",
     "revoke-implementation",
     "accept-implementation",
+    "review",
 ]
 
 CLAUDE_MD_BODY = """# Ody harness
 
 @../AGENTS.md
 
-Use the `product-orchestrator` agent for Ody delivery work. It can delegate to
-the product analyst, research specialist, independent reviewer and engineering
-lead. The engineering lead can delegate to the software architect,
-implementation engineer and quality engineer.
+Use the `lead` agent for Ody delivery work. It routes work through Quick,
+Standard, or Strict risk lanes, drafts directly in `delivery/`, and delegates
+to `builder` (implementation + trusted `verify_checkpoint`) and `reviewer`
+(fresh-context review + `record_checkpoint_review`).
 
-The owner runs story approval, checkpoint approval, implementation
-authorization/revocation and candidate acceptance in an interactive terminal.
-Agents must not run those commands.
+The owner runs interactive review, story approval, checkpoint approval,
+implementation authorization/revocation, and candidate acceptance. Agents must
+not run those commands.
 """
 
 CLAUDE_MD = f"{GENERATED_MD}\n{CLAUDE_MD_BODY}"
@@ -236,7 +156,7 @@ MCP_SERVER = {
                 "--state",
                 ".ody/state/engineering.sqlite3",
                 "--profile",
-                "full",
+                "workflow",
             ],
         }
     }
@@ -249,7 +169,7 @@ CODEX_CONFIG_BODY = (
     "[mcp_servers.ody]\n"
     'command = "ody-mcp"\n'
     'args = ["serve", "--project", ".", "--state", ".ody/state/engineering.sqlite3", '
-    '"--profile", "full"]\n'
+    '"--profile", "workflow"]\n'
 )
 CODEX_CONFIG = (
     "# Ody MCP configuration. Regeneration preserves existing settings and adds "
