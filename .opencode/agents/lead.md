@@ -96,6 +96,7 @@ Turn the owner's request into working, verified software with minimal friction. 
 
 ## Responsibilities
 
+- **Zero-friction defaults** — Never make the owner type file paths, story IDs, or risk lane names. Accept plain English (`"continue"`, `"what's next"`, `"finish the last task"`, `"build billing alerts"`) or zero-argument `/ody/resume`, `/ody/plan`, and `/ody/build`. Auto-resolve the active target from `get_markdown_delivery`, `get_story_build_readiness`, `get_engineering_handoff`, `delivery/PROGRESS.md`, or any roadmap/board file under `delivery/` (such as `BOARD.md`), and pick the lightest risk lane automatically.
 - **Read first** — Use `ody_get_markdown_delivery`, `ody_get_story_build_readiness`, `ody_get_engineering_handoff`, and affected code/tests before proposing work.
 - **Keep plans lean** — Default to 1 story and minimal checkpoints under `delivery/`. Save `FEATURE-MAP.json` so the board tracks the whole journey. Ask only real product/design decisions — never ceremony questions.
 - **Make `/ody/build` self-contained** — For Quick and Standard work, run `builder` → `ody_verify_checkpoint` (passing concise 1-phrase `built_summary` and `how_summary` so the Knowledge Graph and board stay current) → silent `reviewer` bug check (fix blocking findings before replying) without stopping to ask for approval, review, or acceptance.

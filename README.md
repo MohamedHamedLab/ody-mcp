@@ -1,91 +1,80 @@
-<h1 align="center">Ody MCP</h1>
+<div align="center">
 
-<p align="center"><strong>The local memory, real test verifier, and visual board for any AI coding agent.</strong></p>
+# Ody MCP
 
-<p align="center">
-Ody MCP is <strong>not</strong> another AI model, chat app, or IDE. It plugs into the AI coding tool you already use (OpenCode, Claude Code, Codex, or any MCP client) so your AI remembers what you built across chats, runs real tests instead of claiming they passed, and updates a live local board — without making you click approve ten times.
-</p>
+**The local memory, real test verifier, and live board for any AI coding agent.**
 
-<p align="center">
-  <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue">
-  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green">
-  <img alt="Local-first SQLite" src="https://img.shields.io/badge/local--first-SQLite-purple">
-  <img alt="MCP stdio" src="https://img.shields.io/badge/transport-MCP%20stdio-lightgrey">
-  <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-supported-blueviolet">
-  <img alt="Claude Code" src="https://img.shields.io/badge/Claude_Code-supported-blueviolet">
-  <img alt="Codex" src="https://img.shields.io/badge/Codex-supported-blueviolet">
-</p>
+Ody MCP works **with** the AI coding tool you already use — OpenCode, Claude Code, Codex, or any MCP client.<br>
+Your AI stops forgetting context between chats, stops claiming broken tests passed, and stops burying progress in chat scrollback.
 
-## Why Ody MCP? (vs. Plain AI Chat or Built-In Agentic Coding)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-158055)](LICENSE)
+[![Local-first SQLite](https://img.shields.io/badge/storage-SQLite%20WAL-0F766E)](docs/technical-reference.md)
+[![MCP stdio](https://img.shields.io/badge/protocol-MCP%20stdio-2563EB)](docs/tool-inventory.md)
+[![Clients](https://img.shields.io/badge/clients-OpenCode%20%7C%20Claude%20Code%20%7C%20Codex-6D28D9)](docs/harnesses.md)
 
-Most AI coding tools are great at writing code inside one chat window — and messy the moment a project grows past one session. Ody MCP keeps the AI you already love and fixes the parts chat alone cannot:
+[Why Ody](#why-ody-mcp) · [How It Works](#how-it-works) · [Board](#live-board--cli) · [Quickstart](#quickstart) · [Docs](#documentation)
 
-| Problem | Plain AI Chat / Provider Agent | Your AI + Ody MCP |
+</div>
+
+---
+
+## Why Ody MCP?
+
+Modern AI coding tools write code quickly inside a single chat — and lose track the moment a project spans days, features, or multiple chats. Ody MCP adds the missing engineering layer locally, without replacing your model or IDE.
+
+| | Plain AI Chat / Provider Agent | Your AI + Ody MCP |
 | --- | --- | --- |
-| **Memory across chats** | Start a new chat and explain the project all over again. | Run `/ody/resume` for a 1-call snapshot from your saved records and SQLite Knowledge Graph. |
-| **Did the tests really pass?** | The AI *says* "all tests pass!" even when it skipped or misread a run. | `verify_checkpoint` runs your real `.ody.toml` commands directly (`shell=False`), records exit codes and SHA-256 digests, and refuses to stamp dirty working trees. |
-| **Where are we right now?** | Progress is buried inside hundreds of chat messages. | Live local Kanban Board, Feature Map, and zoomable SVG Story & Knowledge Graph update automatically. |
-| **Too many approvals vs. chaos** | Either micromanage every edit or let the agent run blind. | Pick a **risk lane**: Quick (1 "go"), Standard (2 touchpoints, default), or Strict (explicit owner CLI gates). |
-| **Provider lock-in** | Your plans, decisions, and history stay trapped inside one vendor's app. | Everything lives locally in Markdown + SQLite over open MCP — switch between OpenCode, Claude Code, Codex, or any MCP client anytime. |
-| **Catching real bugs** | The same agent grades its own homework. | `builder` writes code and runs checks; a fresh-context `reviewer` silently checks the real diff and output before replying. |
+| **Cross-chat memory** | Re-explain your project every new session. | Type `/ody/resume` (or *"what's next?"*) for an instant snapshot from saved records and SQLite. |
+| **Real test proof** | The AI claims *"all tests pass!"* even after skipping checks. | `verify_checkpoint` runs real `.ody.toml` commands (`shell=False`), records exit codes and SHA-256 digests, and refuses dirty trees. |
+| **Live visual board** | Status is buried hundreds of messages up. | Local Kanban board, Feature Map, and zoomable SVG Story & Knowledge Graphs update automatically. |
+| **No approval fatigue** | Either click approve on every edit or let agents run blind. | The agent picks the lightest lane automatically — Quick (1 *"go"*), Standard (2 touchpoints), or Strict (opt-in CLI gates). |
+| **Zero vendor lock-in** | Plans and history stay trapped inside one provider's app. | Everything lives locally in Markdown + SQLite over open MCP — switch clients anytime. |
+| **Independent review** | The same agent grades its own homework. | `builder` codes and runs checks; a fresh-context `reviewer` audits the real diff and test output silently. |
 
-### When *not* to use Ody MCP
+> **When plain chat is better:** Throwaway scripts, one-file experiments, or teams looking for a hosted cloud SaaS tracker. Ody MCP is intentionally local-first — no accounts, no telemetry, no remote server.
 
-- **Throwaway scripts or one-file experiments** — plain chat is faster.
-- **Hosted cloud SaaS tracking** — Ody MCP is intentionally local-first (no cloud account, no telemetry, no remote database).
-- **Replacing your AI provider** — keep using the model and coding client you prefer; Ody MCP gives it memory, proof, and a board.
+---
 
-## How You Use It Day to Day (No Endless Approving)
+## How It Works
 
-For normal features, you do **not** have to sit through *plan → review → approve → build → review → accept*. Ody MCP uses **3 simple flows**:
+You never have to memorize file paths, story IDs, or lane names. Type plain English or three short commands — `lead` finds where you left off automatically.
 
-### 1. Normal feature — Standard lane *(default, only 2 touchpoints)*
+| You type | What happens |
+| --- | --- |
+| `/ody/resume` *(or "what's next?")* | Returns an 8-line live snapshot: **Built**, **Stopped at**, and one simple **Next** step. |
+| `/ody/plan` *(or "plan \<feature\>")* | Finds the next unplanned item from your `delivery/` docs, saves 1 lean story + minimal checkpoints, and asks only real design decisions. |
+| `/ody/build` *(or just "go")* | Builds, runs real `.ody.toml` checks with live progress, silently reviews & fixes bugs, auto-updates the Board & Knowledge Graph, opens/updates a PR, and replies in ~8 lines. |
 
-```text
-/ody/plan billing-alerts
-```
-Saves **1 lean story** with minimal checkpoints and updates `FEATURE-MAP.json`. It only asks real product/design decisions — no ceremony questions.
+### Automatic risk lanes
 
-```text
-/ody/build billing-alerts
-```
-Requesting `/ody/build` **is** your approval. From there, Ody MCP runs uninterrupted:
-1. `builder` implements each eligible checkpoint (using separate git worktrees when independent).
-2. `verify_checkpoint` runs your `.ody.toml` commands asynchronously with live progress, stamps the verified commit plus short **Built** and **How** summaries, and auto-syncs the Board, Feature Map, and SQLite Knowledge Graph.
-3. `reviewer` checks the real diff and test evidence silently in a fresh context (any blocking bug is fixed and re-verified before replying).
-4. You get back **8–10 short lines**: **Built**, **How** (+ key files), **Checks** (real pass/fail + PR link), and **Next**.
+`lead` picks the lightest lane for each task automatically so you only see heavy gates when risk actually calls for them:
 
-### 2. Tiny bugfix or tweak — Quick lane *(1 "go")*
+| Lane | Used for | What you do |
+| --- | --- | --- |
+| **Quick** | Bugfixes, copy tweaks, small remaining tasks | Read a 5-line plan → reply **"go"** → get a verified summary. |
+| **Standard** *(default)* | Normal features and milestones | `/ody/plan` once → `/ody/build` runs everything → merge PR. |
+| **Strict** *(opt-in)* | Auth, billing, DB migrations, breaking APIs | Explicit owner CLI gates (`approve-story`, `approve-checkpoint`, `accept-implementation`). |
 
-```text
-Quick lane: fix the empty-state crash on the settings page
-```
-Read a 5-line plan in chat → reply **"go"** → get a 6-line verified summary. No story file needed.
+---
 
-### 3. Coming back tomorrow — instant resume
+## Live Board & CLI
 
-```text
-/ody/resume
-```
-Get a short read-only snapshot: what is **Built**, where you **Stopped at**, and the single **Next** command.
+- **Clean by default:** Compact tabs (`Pipeline`, `Feature map`, `Story graph`) with a `Show all tabs` toggle for `Delivery files` and `Stories`.
+- **Easy to scan:** Foldable milestones, zoomable inline SVG Delivery & Knowledge Graphs with visible `Built` / `How` node summaries, and live *"Running checks…"* badges while `verify_checkpoint` runs.
+- **One-second handoff:** Selectable `/ody/build <target>` snippets on planned cards and optional session-token-protected Approve/Accept buttons (`--enable-actions`).
 
-### 4. High-risk changes — Strict lane *(opt-in only)*
+[![Ody checkpoint board showing four status columns](./docs/images/ody-checkpoint-board.png)](./docs/images/ody-checkpoint-board.png)
 
-For auth, billing, database migrations, or breaking APIs, owner approvals stay explicit CLI commands: `ody-mcp approve-story`, `ody-mcp approve-checkpoint`, and `ody-mcp accept-implementation`.
+[![Ody CLI reporting project status](./docs/images/ody-cli.png)](./docs/images/ody-cli.png)
 
-## Visual Board & CLI
+---
 
-Standard-only projects open to clean, compact tabs (`Pipeline`, `Feature map`, `Story graph`) with a `Show all tabs` toggle, foldable milestones, zoomable inline SVG graphs with visible `Built`/`How` node summaries, live "running checks…" badges during `verify_checkpoint`, and selectable `/ody/build <target>` snippets on planned cards.
+## Quickstart
 
-[![Ody checkpoint board showing a fictional library project across four status columns](./docs/images/ody-checkpoint-board.png)](./docs/images/ody-checkpoint-board.png)
+Requires **Python 3.12+** and **[uv](https://docs.astral.sh/uv/)**.
 
-[![Ody CLI reporting status for the fictional Library Lending project](./docs/images/ody-cli.png)](./docs/images/ody-cli.png)
-
-## Get Started in 3 Steps
-
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
-
-### Step 1 — Install
+### 1. Install
 
 ```sh
 # Install globally as a uv tool (puts the CLI on PATH)
@@ -93,12 +82,9 @@ uv tool install --from . ody-mcp
 
 # Or develop straight from this checkout
 uv sync --locked
-
-# Or run from a built wheel without installing
-uvx --from dist/ody_mcp-0.1.0-py3-none-any.whl ody-mcp --help
 ```
 
-### Step 2 — Initialize your project and add `.ody.toml`
+### 2. Initialize your project & add `.ody.toml`
 
 ```sh
 ody-mcp init \
@@ -107,7 +93,7 @@ ody-mcp init \
   --name "My project"
 ```
 
-Create `.ody.toml` in your project root so `verify_checkpoint` runs real checks instead of trusting prose:
+Add `.ody.toml` in your project root so `verify_checkpoint` runs your real checks:
 
 ```toml
 [checks]
@@ -118,38 +104,43 @@ commands = [
 ]
 ```
 
-### Step 3 — Connect your AI tool and open the board
+### 3. Connect your AI tool & open the board
 
 ```sh
-# Start the MCP server (with the live local board alongside it)
+# Serve MCP over stdio alongside the live local board
 ody-mcp serve \
   --project /path/to/your-project \
   --state /path/to/engineering.sqlite3 \
   --profile workflow --board
 
-# Or open the board on its own (add --enable-actions for Approve/Accept buttons)
+# Or launch the board standalone (add --enable-actions for Approve/Accept buttons)
 ody-mcp board --state /path/to/engineering.sqlite3
 ```
 
 See the [harness setup guide](docs/harnesses.md) for OpenCode registration and generated Claude Code and Codex configs.
 
 <details>
-<summary>Under the hood (MCP surface & architecture)</summary>
+<summary><strong>Under the hood — architecture & MCP surface</strong></summary>
 
-- **Profiles:** Lean 16-tool `workflow` profile (default for all 3 roles: `lead`, `builder`, `reviewer`) covering Quick, Standard, and Strict lanes; `--profile full` exposes all 40 tools.
-- **Modern MCP primitives:** `ToolAnnotations` on all 40 tools, lean output schemas, actionable error recovery hints, async `verify_checkpoint` with `Context.report_progress`, 3 read-only MCP Resources (`ody://project/summary`, `ody://engineering/handoff`, `ody://delivery/overview`), and 4 reusable MCP Prompts (`ody_resume`, `ody_plan`, `ody_build`, `ody_review`).
-- **Storage & verification:** Local SQLite schema 22 with WAL mode for smooth concurrent board + agent access. OpenCode is verified end-to-end; local wheel packaging and an isolated `uvx` clean-wheel trial are also verified.
+- **Profiles:** Default 16-tool `workflow` profile shared by `lead`, `builder`, and `reviewer` across Quick, Standard, and Strict lanes; `--profile full` exposes all 40 tools.
+- **MCP primitives:** `ToolAnnotations` on all 40 tools, lean output schemas (71–87% smaller than auto-generated Pydantic schemas), actionable recovery hints on failures, async `verify_checkpoint` with `Context.report_progress`, 3 read-only resources (`ody://project/summary`, `ody://engineering/handoff`, `ody://delivery/overview`), and 4 prompts (`ody_resume`, `ody_plan`, `ody_build`, `ody_review`).
+- **Storage & verification:** Local SQLite schema 22 with WAL mode for smooth concurrent board + agent access. OpenCode is verified end-to-end; local wheel packaging (`uv build`) and an isolated `uvx` clean-wheel trial are also verified.
 
 </details>
 
-## Learn more
+---
 
-- [Quick workflow guide](WORKFLOW.md) and [Working with Ody](WORKING-WITH-ODY.md)
-- [Agentic standard roadmap](docs/agentic-standard-roadmap.md)
-- [Feature delivery playbook](docs/feature-delivery-playbook.md)
-- [Harness setup](docs/harnesses.md) and [agents, skills, and permissions](.opencode/README.md)
-- [CLI and technical reference](docs/technical-reference.md) and [MCP tool inventory](docs/tool-inventory.md)
-- [Migration runbook](docs/migrating-a-project.md) and [roadmap](docs/roadmap-status.md)
+## Documentation
+
+| Guide | What it covers |
+| --- | --- |
+| [WORKFLOW.md](WORKFLOW.md) · [WORKING-WITH-ODY.md](WORKING-WITH-ODY.md) | Day-to-day flows, risk lanes, and owner commands |
+| [Harness setup](docs/harnesses.md) · [Agents & skills](.opencode/README.md) | OpenCode, Claude Code, and Codex setup and permissions |
+| [MCP tool inventory](docs/tool-inventory.md) · [Technical reference](docs/technical-reference.md) | All 40 tools, annotations, resources, prompts, and CLI flags |
+| [Agentic standard roadmap](docs/agentic-standard-roadmap.md) · [Roadmap status](docs/roadmap-status.md) | Completed upgrades, observed evidence, and open items |
+| [Feature delivery playbook](docs/feature-delivery-playbook.md) · [Migration runbook](docs/migrating-a-project.md) | Larger milestones, backups, and schema upgrades |
+
+---
 
 ## Development
 
@@ -160,4 +151,8 @@ python3 scripts/render_harnesses.py --check
 uv run pytest -q
 ```
 
+<div align="center">
+
 Released under the [MIT License](LICENSE).
+
+</div>
